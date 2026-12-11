@@ -590,6 +590,9 @@ def test_web_api_endpoints_and_static_assets():
     assert r_matchup.status_code == 200
     m_json = r_matchup.json()
     assert "decisions" in m_json and "lineup" in m_json
+    if m_json.get("win_prob") is not None:
+        assert "win_prob_low" in m_json and "win_prob_high" in m_json and "margin_sd" in m_json
+        assert 0.0 <= m_json["win_prob_low"] <= m_json["win_prob"] <= m_json["win_prob_high"] <= 1.0
 
     r_guide = client.post("/api/guide", json={"user": user, "locked_overrides": {}})
     assert r_guide.status_code == 200

@@ -398,11 +398,25 @@ def create_app() -> FastAPI:
                 }
             )
 
+        wp_low = None
+        wp_high = None
+        margin_sd = None
+        if opp_res and opp_team and wp is not None:
+            diff = np.asarray(my_res["total_draws"], dtype=float) - np.asarray(opp_res["total_draws"], dtype=float)
+            margin_sd = float(np.std(diff))
+            shift = 0.35 * margin_sd
+            wp_low = round(float(np.mean((diff - shift) > 0.0)), 4)
+            wp_high = round(float(np.mean((diff + shift) > 0.0)), 4)
+            margin_sd = round(margin_sd, 1)
+
         return _sanitize(
             {
                 "week": snap.week,
                 "win_prob": wp,
+                "win_prob_low": wp_low,
+                "win_prob_high": wp_high,
                 "margin_mean": matchup["margin_mean"],
+                "margin_sd": margin_sd,
                 "my": {
                     "display_name": my_team.display_name,
                     "wins": my_team.wins,

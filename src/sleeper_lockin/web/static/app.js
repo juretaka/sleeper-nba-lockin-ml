@@ -12,6 +12,7 @@
     bootstrap: null,
     activeTab: "gameday",
     lockedOverrides: {},
+    simBusy: false,
     cache: {},
     // Tab-specific UI states
     guideDayIdx: 0,
@@ -47,26 +48,138 @@
     setTimeout(() => { el.remove(); }, 3800);
   }
 
-  async function apiGet(url) {
-    const res = await fetch(url);
-    if (!res.ok) {
-      const errTxt = await res.text();
-      throw new Error(`${res.status}: ${errTxt}`);
-    }
-    return res.json();
+  let _lastRetryFn = null;
+
+  function showErrorBanner(msg, retryFn = null) {
+    const banner = document.getElementById("global-error-banner");
+    const txt = document.getElementById("error-banner-text");
+    const retryBtn = document.getElementById("error-retry-btn");
+    if (!banner || !txt) return;
+    _lastRetryFn = typeof retryFn === "function" ? retryFn : null;
+    txt.textContent = msg;
+    if (retryBtn) retryBtn.classList.toggle("hidden", !_lastRetryFn);
+    banner.classList.remove("hidden");
   }
 
-  async function apiPost(url, body) {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body || {}),
-    });
-    if (!res.ok) {
-      const errTxt = await res.text();
-      throw new Error(`${res.status}: ${errTxt}`);
+  function clearErrorBanner() {
+    const banner = document.getElementById("global-error-banner");
+    if (banner) banner.classList.add("hidden");
+    _lastRetryFn = null;
+  }
+
+  function friendlyErrorMessage(err) {
+    if (!err) return "Unknown error occurred.";
+    if (err.name === "AbortError") {
+      return "Request timed out while waiting for analytics computation. Try Retry or check the local server.";
     }
-    return res.json();
+    const raw = String(err.message || err);
+    if (err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(raw)) {
+      return "Cannot reach local server (http://127.0.0.1:8050). Make sure `.venv\\Scripts\\sleeper-lockin.exe serve` is running, then click Retry.";
+    }
+    return raw;
+  }
+
+  async function _parseFetchError(res) {
+    const rawTxt = await res.text();
+    try {
+      const parsed = JSON.parse(rawTxt);
+      if (parsed && parsed.detail) return `HTTP ${res.status}: ${parsed.detail}`;
+    } catch (_) {
+      // ignore non-JSON body
+    }
+    return `HTTP ${res.status}: ${rawTxt || res.statusText || "Request failed"}`;
+  }
+
+  async function apiGet(url, opts = {}) {
+    const timeoutMs = opts.timeoutMs ?? 25000;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, { signal: ctrl.signal });
+      if (!res.ok) throw new Error(await _parseFetchError(res));
+      clearErrorBanner();
+      return await res.json();
+    } catch (err) {
+      throw new Error(friendlyErrorMessage(err));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function apiPost(url, body, opts = {}) {
+    const timeoutMs = opts.timeoutMs ?? 25000;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body || {}),
+        signal: ctrl.signal,
+      });
+      if (!res.ok) throw new Error(await _parseFetchError(res));
+      clearErrorBanner();
+      return await res.json();
+    } catch (err) {
+      throw new Error(friendlyErrorMessage(err));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const METHODOLOGIES = {
+    gameday: [
+      ["NYT-Style Win Odds & Range", "40,000 correlated Monte Carlo matchup draws simulate your roster vs opponent using shared NBA game shock (rho=0.20) plus asymmetric Skew-Normal outcomes. Likely Range = Win% under a +/-0.35 * margin SD regime shift."],
+      ["Two-Stage v6 Projection Model", "Stage 1 predicts minutes from rolling role, starter status, B2B/rest & Vegas blowout spread; Stage 2 multiplies predicted minutes by smoothed efficiency + opponent Defense-vs-Position (DvP) + Vegas implied points."],
+      ["Skew Dynamic Programming Cutoffs", "EV Cutoff uses backward induction V[i] = E[max(Game_i, V[i+1])] using conformal 16th/84th percentile tails. Win% Cutoff finds the exact threshold q(-diff, P_win_pass) optimizing H2H win probability."],
+      ["Optimal Lineup Assignment", "Players are assigned to legal Sleeper starter slots (PG, SG, G, SF, PF, F, C, UTIL, UTIL) via the Hungarian bipartite solver maximizing weekly Lock-In EV."],
+    ],
+    guide: [
+      ["Gameplan Posture Heuristic", "Classifies your matchup as Protect the Floor (>=62% win odds -> lock safe solid scores) vs Hunt Ceiling (<42% -> pass mid-tier scores for upside) vs Balanced DP (42%–62%)."],
+      ["Positional Strength vs League Avg", "Maps each player's weekly EV to primary position buckets (Guards, Forwards, Centers, Bench Depth) and compares your team sum against the league mean."],
+      ["Daily Leverage & DP Targets", "Combines number of your active starters vs opponent starters with Vegas O/U, DvP boost, and remaining DP cutoffs for every NBA game day."],
+    ],
+    waivers: [
+      ["Bipartite Swap Valuation", "Every active free agent is paired with your weakest legally replaceable rostered slot via Hungarian assignment rather than comparing raw FPTS in a vacuum."],
+      ["EV + & Matchup Win% +", "EV + measures net remaining-week Lock-In gain this week; Win% + re-simulates your H2H distribution with the add swapped in."],
+      ["Carryover Horizon", "Next Wk EV solves Skew DP over next week's NBA schedule so multi-week holds separate from 1-week streamers."],
+    ],
+    trade: [
+      ["Injury-Adjusted vs Healthy Talent", "ROS values each player across the remaining regular season + Playoff Wks 22–24, weighting active per-game projections by injury return probabilities (customizable with sliders)."],
+      ["Replacement-Level Fairness", "When evaluating uneven N-for-M trades, empty roster spots created by sending away extra players are backfilled at league Waiver Replacement EV."],
+    ],
+    rankings: [
+      ["10,000-Season Correlated Simulator", "Samples weekly team totals around each roster's regular-season and playoff EV using team weekly variance across remaining Sleeper schedule pairings."],
+      ["Bracket Simulation", "Simulates full regular-season final standings, Top-2 First-Round Byes, 6-team single-elimination Playoff bracket, and Championship odds."],
+    ],
+    history: [
+      ["Round-Robin All-Play & Schedule Luck", "Every manager is paired against every other manager each scoring week. Expected Wins = sum(All-Play Win% per week); Luck = Actual H2H Wins minus Expected Wins."],
+      ["Starter Timing vs Full-Roster Slot Max", "Starter Oracle picks each started player's peak NBA game that week (isolating Lock-In timing -> Timing Left). Full-Roster Max evaluates ALL starters + bench enforcing positional slots via optimize_lineup (Bench Left)."],
+      ["Passive Baseline & Skill Grade", "Passive = last NBA game of each starter's week. Skill% measures how much of the (Starter Oracle - Passive) upside gap you captured relative to league peers."],
+    ],
+    draft: [
+      ["3-Lens Draft Evaluation", "Combined WAR backfills missed weeks with Waiver Replacement R (~Top-15 FA average) so injured stars aren't scored as 0-pt busts; Healthy Talent scores active weeks only; Raw tracks unadjusted total."],
+      ["Isotonic Pick Curve", "Monotonically decreasing Isotonic Regression fits expected value at every Draft Pick # against league outcomes; Surplus = Actual minus Expected Curve."],
+      ["ADP vs Pick Deltas", "vs ADP = Preseason ADP minus Actual Rank (+ = outperforming draft position); Rd.Pk preserves exact Round.Pick order (e.g. 1.9)."],
+    ],
+    backtest: [
+      ["Chronological Walk-Forward Audit", "Models train strictly on past game weeks before predicting out-of-sample future weeks (zero future leakage)."],
+      ["Conformal Coverage & Policy Edge", "Splits residual errors asymmetrically by scoring tier into 16th/84th quantiles targeting ~68% empirical coverage, and compares Skew DP Lock-In EV vs Passive & Naive heuristics."],
+    ],
+  };
+
+  function renderMethodologyHtml(tabKey) {
+    const cards = METHODOLOGIES[tabKey];
+    if (!cards || !cards.length) return "";
+    return `
+      <details class="method-drawer">
+        <summary>📐 Methodology, Formulas &amp; Audit Notes</summary>
+        <div class="method-body">
+          <div class="method-grid">
+            ${cards.map(([h, p]) => `<div class="method-card"><h4>${escapeHtml(h)}</h4><p>${escapeHtml(p)}</p></div>`).join("")}
+          </div>
+        </div>
+      </details>`;
   }
 
   function qs(params) {
@@ -90,11 +203,15 @@
     if (matchupData.win_prob === null || matchupData.win_prob === undefined) {
       pill.textContent = "BYE WEEK";
       pill.className = "win-pill";
+      pill.removeAttribute("title");
       return;
     }
     const wp = matchupData.win_prob * 100;
     pill.textContent = `WIN ${wp.toFixed(1)}%`;
     pill.className = `win-pill${wp >= 58 ? "" : (wp >= 42 ? " mid" : " low")}`;
+    if (matchupData.win_prob_low != null && matchupData.win_prob_high != null) {
+      pill.title = `Range: ${Math.round(matchupData.win_prob_low * 100)}% – ${Math.round(matchupData.win_prob_high * 100)}%`;
+    }
   }
 
   function applyBootstrapUI(boot) {
@@ -164,35 +281,71 @@
   }
 
   // ------------------------------------------------------------------ TAB 1: GAME-DAY CENTER
-  async function loadGameDay(force = false) {
+  async function loadGameDay(force = false, prevOverrides = null) {
     const key = `gameday:${state.leagueId}:${state.week}:${state.user}:${JSON.stringify(state.lockedOverrides)}`;
     if (!force && state.cache[key]) {
       renderGameDay(state.cache[key]);
       return;
     }
+    if (state.simBusy) return;
+    state.simBusy = true;
+
     const view = document.getElementById("view-gameday");
     const hasExisting = Boolean(view && view.querySelector(".hero-grid"));
+    const pill = document.getElementById("top-win-pill");
+    const prevPillText = pill ? pill.textContent : "";
+    const prevPillClass = pill ? pill.className : "win-pill hidden";
+
     if (!hasExisting) {
       setSkeleton("gameday");
     } else {
-      const pill = document.getElementById("top-win-pill");
       if (pill) pill.textContent = "⏳ Updating...";
+      view.querySelectorAll(".sim-lock-btn, .st-checkbox").forEach((el) => { el.disabled = true; });
     }
     const openStates = hasExisting
       ? [...view.querySelectorAll("details")].map((d) => d.open)
       : [];
-    const data = await apiPost("/api/matchup", {
-      league_id: state.leagueId,
-      week: state.week || null,
-      user: state.user,
-      locked_overrides: state.lockedOverrides,
-    });
-    state.cache[key] = data;
-    renderGameDay(data);
-    if (openStates.length) {
-      [...view.querySelectorAll("details")].forEach((d, i) => {
-        if (openStates[i]) d.open = true;
+
+    try {
+      const data = await apiPost("/api/matchup", {
+        league_id: state.leagueId,
+        week: state.week || null,
+        user: state.user,
+        locked_overrides: state.lockedOverrides,
       });
+      state.cache[key] = data;
+      renderGameDay(data);
+      if (openStates.length) {
+        [...view.querySelectorAll("details")].forEach((d, i) => {
+          if (openStates[i]) d.open = true;
+        });
+      }
+    } catch (err) {
+      if (prevOverrides !== null) state.lockedOverrides = prevOverrides;
+      if (pill) {
+        pill.textContent = prevPillText || "WIN —";
+        pill.className = prevPillClass;
+      }
+      if (hasExisting) {
+        const lastGood = state.cache[`gameday:${state.leagueId}:${state.week}:${state.user}:${JSON.stringify(state.lockedOverrides)}`];
+        if (lastGood) {
+          renderGameDay(lastGood);
+          if (openStates.length) {
+            [...view.querySelectorAll("details")].forEach((d, i) => {
+              if (openStates[i]) d.open = true;
+            });
+          }
+        }
+      } else if (view) {
+        view.innerHTML = `<div class="glass-card"><div class="kpi-lbl kpi-neg">Load Error</div><div class="call-why">${escapeHtml(err.message)}</div></div>`;
+      }
+      showErrorBanner(err.message, () => loadGameDay(true, prevOverrides));
+      showToast(err.message, true);
+    } finally {
+      state.simBusy = false;
+      if (view) {
+        view.querySelectorAll(".sim-lock-btn, .st-checkbox").forEach((el) => { el.disabled = false; });
+      }
     }
   }
 
@@ -272,24 +425,27 @@
         <summary>📋 Full Optimal 9-Man Lineup &amp; Bench Breakdown (${data.lineup.length} Players)</summary>
         <div class="pro-details-body" id="gd-lineup-table"></div>
       </details>
+      ${renderMethodologyHtml("gameday")}
     `;
 
-    Charts.renderWinGauge("#gd-gauge", data.win_prob);
+    Charts.renderWinGauge("#gd-gauge", data.win_prob, data.win_prob_low, data.win_prob_high, data.margin_sd);
     if (data.opp) Charts.plotMatchupDist("gd-dist-chart", data);
 
     view.querySelectorAll(".sim-lock-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const pid = btn.dataset.pid;
+        const prev = { ...state.lockedOverrides };
         if (state.lockedOverrides[pid]) delete state.lockedOverrides[pid];
         else state.lockedOverrides[pid] = true;
-        loadGameDay(true);
+        loadGameDay(true, prev);
       });
     });
     const resetBtn = document.getElementById("clear-sim-locks-btn");
     if (resetBtn) {
       resetBtn.addEventListener("click", () => {
+        const prev = { ...state.lockedOverrides };
         state.lockedOverrides = {};
-        loadGameDay(true);
+        loadGameDay(true, prev);
       });
     }
 
@@ -313,9 +469,10 @@
       ],
       onCheckboxChange: (row, checked) => {
         const pid = String(row.player_id);
+        const prev = { ...state.lockedOverrides };
         if (checked) state.lockedOverrides[pid] = true;
         else delete state.lockedOverrides[pid];
-        loadGameDay(true);
+        loadGameDay(true, prev);
       },
       legend: [
         ["Lock?", "Toggle checkbox to simulate locking this score in Sleeper right now"],
@@ -463,6 +620,7 @@
           <summary>🚨 Opponent Remaining Ceiling Threats (${guide.opp_threats.length})</summary>
           <div class="pro-details-body" id="guide-threats-table"></div>
         </details>` : ""}
+      ${renderMethodologyHtml("guide")}
     `;
 
     Charts.plotPosComparison("guide-pos-chart", guide.my_team, tp.pos_comparison);
@@ -685,6 +843,7 @@
       </div>
       <div class="calls-grid">${cardsHtml}</div>
       <div id="waivers-table"></div>
+      ${renderMethodologyHtml("waivers")}
     `;
 
     function paintWaiverTable() {
@@ -790,6 +949,7 @@
         <div class="section-title">Rest-of-Season Player Value Board</div>
       </div>
       <div id="ros-board-table"></div>
+      ${renderMethodologyHtml("trade")}
     `;
 
     function renderChips() {
@@ -852,36 +1012,41 @@
       Object.entries(state.tradeHealthPct).forEach(([pid, pct]) => {
         if (state.tradeGiveA.has(pid) || state.tradeGiveB.has(pid)) healthOverrides[pid] = pct / 100;
       });
-      const res = await apiPost("/api/trade/evaluate", {
-        league_id: state.leagueId,
-        week: state.week || null,
-        user: state.user,
-        partner: state.tradePartner,
-        give_a_ids: [...state.tradeGiveA],
-        give_b_ids: [...state.tradeGiveB],
-        use_healthy_only: state.tradeLensHealthy,
-        health_overrides: state.tradeLensHealthy ? {} : healthOverrides,
-      });
-      const aCls = res.a_delta_weekly_ev >= 0 ? "kpi-pos" : "kpi-neg";
-      const bCls = res.b_delta_weekly_ev >= 0 ? "kpi-pos" : "kpi-neg";
-      box.innerHTML = `
-        <div class="kpi-grid" style="margin-bottom:0;">
-          <div class="kpi-card">
-            <div class="kpi-lbl">${escapeHtml(res.team_a)} Weekly EV Δ</div>
-            <div class="kpi-val ${aCls}">${res.a_delta_weekly_ev >= 0 ? "+" : ""}${res.a_delta_weekly_ev.toFixed(2)}</div>
-            <div class="kpi-sub">Playoff Wks 22–24 Δ: ${res.a_delta_playoff_ev >= 0 ? "+" : ""}${res.a_delta_playoff_ev.toFixed(2)}</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-lbl">${escapeHtml(res.team_b)} Weekly EV Δ</div>
-            <div class="kpi-val ${bCls}">${res.b_delta_weekly_ev >= 0 ? "+" : ""}${res.b_delta_weekly_ev.toFixed(2)}</div>
-            <div class="kpi-sub">Playoff Wks 22–24 Δ: ${res.b_delta_playoff_ev >= 0 ? "+" : ""}${res.b_delta_playoff_ev.toFixed(2)}</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-lbl">Waiver Replacement Baseline</div>
-            <div class="kpi-val kpi-cyan">${res.replacement_weekly_ev.toFixed(1)} / wk</div>
-            <div class="kpi-sub">Mode: ${escapeHtml(res.mode)}</div>
-          </div>
-        </div>`;
+      try {
+        const res = await apiPost("/api/trade/evaluate", {
+          league_id: state.leagueId,
+          week: state.week || null,
+          user: state.user,
+          partner: state.tradePartner,
+          give_a_ids: [...state.tradeGiveA],
+          give_b_ids: [...state.tradeGiveB],
+          use_healthy_only: state.tradeLensHealthy,
+          health_overrides: state.tradeLensHealthy ? {} : healthOverrides,
+        });
+        const aCls = res.a_delta_weekly_ev >= 0 ? "kpi-pos" : "kpi-neg";
+        const bCls = res.b_delta_weekly_ev >= 0 ? "kpi-pos" : "kpi-neg";
+        box.innerHTML = `
+          <div class="kpi-grid" style="margin-bottom:0;">
+            <div class="kpi-card">
+              <div class="kpi-lbl">${escapeHtml(res.team_a)} Weekly EV Δ</div>
+              <div class="kpi-val ${aCls}">${res.a_delta_weekly_ev >= 0 ? "+" : ""}${res.a_delta_weekly_ev.toFixed(2)}</div>
+              <div class="kpi-sub">Playoff Wks 22–24 Δ: ${res.a_delta_playoff_ev >= 0 ? "+" : ""}${res.a_delta_playoff_ev.toFixed(2)}</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-lbl">${escapeHtml(res.team_b)} Weekly EV Δ</div>
+              <div class="kpi-val ${bCls}">${res.b_delta_weekly_ev >= 0 ? "+" : ""}${res.b_delta_weekly_ev.toFixed(2)}</div>
+              <div class="kpi-sub">Playoff Wks 22–24 Δ: ${res.b_delta_playoff_ev >= 0 ? "+" : ""}${res.b_delta_playoff_ev.toFixed(2)}</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-lbl">Waiver Replacement Baseline</div>
+              <div class="kpi-val kpi-cyan">${res.replacement_weekly_ev.toFixed(1)} / wk</div>
+              <div class="kpi-sub">Mode: ${escapeHtml(res.mode)}</div>
+            </div>
+          </div>`;
+      } catch (err) {
+        showErrorBanner(err.message, evaluateCurrentTrade);
+        showToast(err.message, true);
+      }
     }
 
     function paintRosTable() {
@@ -973,6 +1138,7 @@
       <div class="kpi-grid">${top3Html}</div>
       <div id="rankings-table"></div>
       <div class="chart-card"><div id="rankings-chart" class="chart-box"></div></div>
+      ${renderMethodologyHtml("rankings")}
     `;
 
     view.querySelectorAll("#po-lens-seg .seg-btn").forEach((b) => {
@@ -1153,6 +1319,7 @@
           </div>
         </details>
       ` : ""}
+      ${renderMethodologyHtml("history")}
     `;
 
     view.querySelectorAll("#hist-season-seg .seg-btn").forEach((b) => {
@@ -1402,6 +1569,7 @@
           <div id="draft-round-table"></div>
         </div>
       </div>
+      ${renderMethodologyHtml("draft")}
     `;
 
     Charts.plotDraftQuadrant("draft-quad-chart", picks);
@@ -1623,6 +1791,7 @@
         </div>
         <div class="chart-card" style="margin-bottom:0;"><div id="bt-imp-chart" class="chart-box"></div></div>
       </div>
+      ${renderMethodologyHtml("backtest")}
     `;
 
     document.getElementById("run-bt-btn").addEventListener("click", triggerBacktestRun);
@@ -1653,11 +1822,12 @@
     const btn = document.getElementById("run-bt-btn");
     if (btn) { btn.disabled = true; btn.textContent = "⏳ Running Walk-Forward..."; }
     try {
-      const rep = await apiPost(`/api/backtest/run?${qs({ league_id: state.leagueId })}`, {});
+      const rep = await apiPost(`/api/backtest/run?${qs({ league_id: state.leagueId })}`, {}, { timeoutMs: 90000 });
       state.cache.backtest = rep;
       renderBacktest(rep);
       showToast("Walk-forward backtest updated.");
     } catch (err) {
+      showErrorBanner(err.message, triggerBacktestRun);
       showToast(err.message, true);
       if (btn) { btn.disabled = false; btn.textContent = "🔄 Re-Run Backtest"; }
     }
@@ -1665,6 +1835,15 @@
 
   // ------------------------------------------------------------------ EVENT WIRING
   async function boot() {
+    document.getElementById("error-dismiss-btn").addEventListener("click", clearErrorBanner);
+    document.getElementById("error-retry-btn").addEventListener("click", () => {
+      if (typeof _lastRetryFn === "function") {
+        const fn = _lastRetryFn;
+        clearErrorBanner();
+        fn();
+      }
+    });
+
     document.querySelectorAll(".nav-item").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
@@ -1683,14 +1862,24 @@
       state.lockedOverrides = {};
       state.tradeGiveA.clear();
       state.tradeGiveB.clear();
-      initBootstrap().then(() => loadTab(state.activeTab, true));
+      initBootstrap()
+        .then(() => loadTab(state.activeTab, true))
+        .catch((err) => {
+          showErrorBanner(err.message, () => initBootstrap().then(() => loadTab(state.activeTab, true)));
+          showToast(err.message, true);
+        });
     });
 
     document.getElementById("week-input").addEventListener("change", (e) => {
       state.week = Math.max(0, Number(e.target.value) || 0);
       state.cache = {};
       state.lockedOverrides = {};
-      initBootstrap().then(() => loadTab(state.activeTab, true));
+      initBootstrap()
+        .then(() => loadTab(state.activeTab, true))
+        .catch((err) => {
+          showErrorBanner(err.message, () => initBootstrap().then(() => loadTab(state.activeTab, true)));
+          showToast(err.message, true);
+        });
     });
 
     const settingsPop = document.getElementById("settings-popover");
@@ -1711,7 +1900,12 @@
       state.cache = {};
       state.lockedOverrides = {};
       settingsPop.classList.add("hidden");
-      initBootstrap().then(() => loadTab(state.activeTab, true)).catch((err) => showToast(err.message, true));
+      initBootstrap()
+        .then(() => loadTab(state.activeTab, true))
+        .catch((err) => {
+          showErrorBanner(err.message, () => initBootstrap().then(() => loadTab(state.activeTab, true)));
+          showToast(err.message, true);
+        });
     });
 
     document.getElementById("refresh-btn").addEventListener("click", async () => {
@@ -1719,12 +1913,13 @@
       btn.disabled = true;
       btn.textContent = "⏳ Syncing...";
       try {
-        await apiPost(`/api/refresh?${qs({ league_id: state.leagueId })}`, {});
+        await apiPost(`/api/refresh?${qs({ league_id: state.leagueId })}`, {}, { timeoutMs: 90000 });
         state.cache = {};
         await initBootstrap();
         await loadTab(state.activeTab, true);
         showToast("Live Sleeper & ESPN boxscores refreshed.");
       } catch (err) {
+        showErrorBanner(err.message, () => document.getElementById("refresh-btn").click());
         showToast(err.message, true);
       } finally {
         btn.disabled = false;
@@ -1736,6 +1931,7 @@
       await initBootstrap();
       await loadGameDay(false);
     } catch (err) {
+      showErrorBanner(err.message, boot);
       showToast(err.message, true);
       document.getElementById("view-gameday").innerHTML =
         `<div class="glass-card"><div class="kpi-lbl kpi-neg">Startup Error</div><div class="call-why">${escapeHtml(err.message)}</div></div>`;

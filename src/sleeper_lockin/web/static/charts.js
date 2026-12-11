@@ -27,42 +27,94 @@
     };
   }
 
-  function renderWinGauge(container, winProb) {
+  function renderWinGauge(container, winProb, lowProb, highProb, marginSd) {
     const el = typeof container === "string" ? document.querySelector(container) : container;
     if (!el) return;
     if (winProb === null || winProb === undefined) {
       el.innerHTML = `<div class="kpi-lbl">Matchup Win Odds</div><div class="kpi-val kpi-cyan">BYE WEEK</div><div class="kpi-sub">No opponent this week</div>`;
       return;
     }
-    const pct = Math.max(0, Math.min(100, Number(winProb) * 100));
+    const p = Math.max(0, Math.min(1, Number(winProb)));
+    const pct = p * 100;
+    const pLo = (lowProb !== null && lowProb !== undefined) ? Math.max(0, Math.min(p, Number(lowProb))) : p;
+    const pHi = (highProb !== null && highProb !== undefined) ? Math.min(1, Math.max(p, Number(highProb))) : p;
+    const pctLo = Math.round(pLo * 100);
+    const pctHi = Math.round(pHi * 100);
+
+    const cx = 120, cy = 110, r = 78;
+    const pt = (prob, rad) => {
+      const a = Math.PI * (1 - prob);
+      return [cx + rad * Math.cos(a), cy - rad * Math.sin(a)];
+    };
+
+    const [x0, y0] = pt(0, r);
+    const [x1, y1] = pt(1, r);
+    const [xp, yp] = pt(p, r);
+    const [xLo, yLo] = pt(pLo, r);
+    const [xHi, yHi] = pt(pHi, r);
+
+    // Uncertainty cone wedge + highlight arc
+    const hasCone = (pHi - pLo) >= 0.008;
+    const wedgePath = hasCone
+      ? `M ${cx} ${cy} L ${xLo.toFixed(1)} ${yLo.toFixed(1)} A ${r} ${r} 0 0 1 ${xHi.toFixed(1)} ${yHi.toFixed(1)} Z`
+      : "";
+    const rangeArcPath = hasCone
+      ? `M ${xLo.toFixed(1)} ${yLo.toFixed(1)} A ${r} ${r} 0 0 1 ${xHi.toFixed(1)} ${yHi.toFixed(1)}`
+      : "";
+
+    const needleDeg = (p - 0.5) * 180;
+    const spreadPct = Math.max(0, (pHi - pLo) * 100);
+    const jitterDeg = spreadPct >= 1 ? Math.min(4.2, Math.max(0.5, spreadPct * 0.14)) : 0;
     const color = pct >= 58 ? "#10B981" : (pct >= 42 ? "#F59E0B" : "#F43F5E");
-    const glow = pct >= 58 ? "rgba(16,185,129,0.28)" : (pct >= 42 ? "rgba(245,158,11,0.28)" : "rgba(244,63,94,0.28)");
-    const r = 68;
-    const cx = 100, cy = 100;
-    const circ = Math.PI * r;
-    const dashOffset = circ * (1 - pct / 100);
+
+    const ticks = [0, 0.25, 0.5, 0.75, 1.0].map((tp) => {
+      const [tx1, ty1] = pt(tp, r + 5);
+      const [tx2, ty2] = pt(tp, r + 10);
+      const [lx, ly] = pt(tp, r + 20);
+      const anchor = tp < 0.2 ? "end" : (tp > 0.8 ? "start" : "middle");
+      return `
+        <line x1="${tx1.toFixed(1)}" y1="${ty1.toFixed(1)}" x2="${tx2.toFixed(1)}" y2="${ty2.toFixed(1)}" stroke="rgba(148,163,184,0.45)" stroke-width="1.3" />
+        <text x="${lx.toFixed(1)}" y="${(ly + 3).toFixed(1)}" text-anchor="${anchor}" fill="#7C8EA6" font-size="9.5" font-family="JetBrains Mono, monospace">${Math.round(tp * 100)}%</text>
+      `;
+    }).join("");
+
+    const rangeTxt = `Range: ${pctLo}% – ${pctHi}%`;
+    const sdTxt = (marginSd !== null && marginSd !== undefined) ? `Margin SD ±${Number(marginSd).toFixed(1)} pts` : "";
 
     el.innerHTML = `
       <div style="text-align:center;width:100%;">
-        <div class="kpi-lbl" style="margin-bottom:4px;">Matchup Win Odds</div>
-        <svg viewBox="0 0 200 122" style="width:100%;max-width:225px;overflow:visible;">
+        <div class="kpi-lbl" style="margin-bottom:2px;">Matchup Win Odds &amp; Uncertainty</div>
+        <svg viewBox="0 0 240 128" style="width:100%;max-width:240px;overflow:visible;">
           <defs>
-            <filter id="gaugeGlow" x="-20%" y="-20%" width="140%" height="140%">
-              <feDropShadow dx="0" dy="0" stdDeviation="4" flood-color="${glow}" />
-            </filter>
+            <linearGradient id="nytWinGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stop-color="#F43F5E" />
+              <stop offset="46%" stop-color="#F59E0B" />
+              <stop offset="68%" stop-color="#38BDF8" />
+              <stop offset="100%" stop-color="#10B981" />
+            </linearGradient>
           </defs>
-          <path d="M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}"
-                fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="13" stroke-linecap="round" />
-          <path d="M ${cx - r} ${cy} A ${r} ${r} 0 0 1 ${cx + r} ${cy}"
-                fill="none" stroke="${color}" stroke-width="13" stroke-linecap="round"
-                stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${dashOffset.toFixed(1)}"
-                filter="url(#gaugeGlow)" />
-          <text x="${cx}" y="${cy - 8}" text-anchor="middle" fill="#F8FAFC"
-                font-family="Plus Jakarta Sans, sans-serif" font-weight="800" font-size="30">${pct.toFixed(1)}%</text>
-          <text x="26" y="${cy + 16}" text-anchor="middle" fill="#64748B" font-size="10" font-family="JetBrains Mono, monospace">0%</text>
-          <text x="100" y="13" text-anchor="middle" fill="#64748B" font-size="10" font-family="JetBrains Mono, monospace">50%</text>
-          <text x="174" y="${cy + 16}" text-anchor="middle" fill="#64748B" font-size="10" font-family="JetBrains Mono, monospace">100%</text>
+          <!-- Muted full gradient track -->
+          <path d="M ${x0.toFixed(1)} ${y0.toFixed(1)} A ${r} ${r} 0 0 1 ${x1.toFixed(1)} ${y1.toFixed(1)}"
+                fill="none" stroke="url(#nytWinGrad)" stroke-opacity="0.28" stroke-width="13" stroke-linecap="round" />
+          <!-- Active gradient arc up to winProb -->
+          ${p > 0.01 ? `<path d="M ${x0.toFixed(1)} ${y0.toFixed(1)} A ${r} ${r} 0 0 1 ${xp.toFixed(1)} ${yp.toFixed(1)}"
+                fill="none" stroke="url(#nytWinGrad)" stroke-opacity="0.92" stroke-width="13" stroke-linecap="round" />` : ""}
+          <!-- Uncertainty Cone Wedge + Highlighted Range Band -->
+          ${hasCone ? `<path d="${wedgePath}" fill="${color}" fill-opacity="0.14" />` : ""}
+          ${hasCone ? `<path d="${rangeArcPath}" fill="none" stroke="#F8FAFC" stroke-opacity="0.72" stroke-width="4" stroke-linecap="round" />` : ""}
+          ${ticks}
+          <!-- NYT Animated Needle -->
+          <g style="transform: rotate(${needleDeg.toFixed(2)}deg); transform-origin: ${cx}px ${cy}px;">
+            <g class="nyt-needle-jitter" style="transform-origin: ${cx}px ${cy}px; --jitter-deg: ${jitterDeg.toFixed(2)}deg;">
+              <polygon points="${cx - 2.6},${cy} ${cx + 2.6},${cy} ${cx},${cy - r + 4}" fill="#F8FAFC" />
+              <circle cx="${cx}" cy="${cy - r + 5}" r="2.6" fill="${color}" stroke="#F8FAFC" stroke-width="1" />
+            </g>
+          </g>
+          <circle cx="${cx}" cy="${cy}" r="6" fill="#0F172A" stroke="#F8FAFC" stroke-width="2.2" />
         </svg>
+        <div class="gauge-headline" style="color:${color};">${pct.toFixed(1)}%</div>
+        <div class="gauge-range-pill">${rangeTxt}</div>
+        ${sdTxt ? `<div class="gauge-sd-sub">${sdTxt}</div>` : ""}
       </div>`;
   }
 
