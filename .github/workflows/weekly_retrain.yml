@@ -26,7 +26,7 @@ jobs:
           pip install -r requirements.txt
           pip install -e . --no-deps
 
-      - name: Sync boxscores, retrain v5, and run backtest
+      - name: Sync boxscores, retrain v6, and run backtest
         run: |
           python -m sleeper_lockin fetch-data
           python -m sleeper_lockin train
@@ -38,6 +38,6 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data/ artifacts/
           if ! git diff --cached --quiet; then
-            git commit -m "chore: weekly v5 model retrain & backtest"
+            git commit -m "chore: weekly v6 model retrain & backtest"
             git push
           fi

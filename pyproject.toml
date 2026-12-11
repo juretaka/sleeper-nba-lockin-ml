@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sleeper-nba-lockin-ml"
-version = "0.5.0"
+version = "0.6.0"
 description = "Sleeper NBA Lock-In ML prediction engine, dynamic programming optimizer, and fantasy basketball guidance suite."
 readme = "README.md"
 requires-python = ">=3.11"

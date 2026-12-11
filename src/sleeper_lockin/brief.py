@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from sleeper_lockin.data.sleeper import LeagueSnapshot
@@ -47,6 +48,18 @@ def generate_daily_outputs(
     margin = matchup.get("margin_mean")
     decisions: list[dict] = matchup.get("decisions", [])
 
+    win_prob_low: float | None = None
+    win_prob_high: float | None = None
+    margin_sd: float | None = None
+    if opp_res and opp_team and win_prob is not None and "total_draws" in my_res and "total_draws" in opp_res:
+        diff = np.asarray(my_res["total_draws"], dtype=float) - np.asarray(opp_res["total_draws"], dtype=float)
+        if len(diff) > 0:
+            margin_sd = float(np.std(diff))
+            shift = 0.35 * margin_sd
+            win_prob_low = round(float(np.mean((diff - shift) > 0.0)), 4)
+            win_prob_high = round(float(np.mean((diff + shift) > 0.0)), 4)
+            margin_sd = round(margin_sd, 1)
+
     # 1. JSON payload
     payload = {
         "generated_at_utc": now_utc,
@@ -75,7 +88,10 @@ def generate_daily_outputs(
             else None
         ),
         "win_prob": round(win_prob, 4) if win_prob is not None else None,
+        "win_prob_low": win_prob_low,
+        "win_prob_high": win_prob_high,
         "margin_mean": round(margin, 1) if margin is not None else None,
+        "margin_sd": margin_sd,
         "decisions": decisions,
         "top_waivers": waiver_df.head(10).to_dict(orient="records") if len(waiver_df) else [],
         "power_rankings": rankings_df.to_dict(orient="records") if len(rankings_df) else [],
@@ -97,11 +113,17 @@ def generate_daily_outputs(
         "## Matchup Outlook",
     ]
     if opp_team and opp_res and win_prob is not None:
+        range_md = (
+            f" (Range: **{win_prob_low * 100:.0f}%–{win_prob_high * 100:.0f}%**, "
+            f"Margin: **{margin:+.1f} ± {margin_sd:.1f}**)"
+            if (win_prob_low is not None and win_prob_high is not None and margin_sd is not None)
+            else f" (Projected Margin: **{margin:+.1f}**)"
+        )
         lines.extend(
             [
                 f"- **{my_team.display_name}** ({my_team.wins}-{my_team.losses}): **{my_res['mean']:.1f}** +/- {my_res['sd']:.1f} (10th-90th: {my_res['p10']:.1f}-{my_res['p90']:.1f})",
                 f"- **{opp_team.display_name}** ({opp_team.wins}-{opp_team.losses}): **{opp_res['mean']:.1f}** +/- {opp_res['sd']:.1f} (10th-90th: {opp_res['p10']:.1f}-{opp_res['p90']:.1f})",
-                f"- **Win Probability:** **{win_prob * 100:.1f}%** (Projected Margin: **{margin:+.1f}**)",
+                f"- **Win Probability:** **{win_prob * 100:.1f}%**{range_md}",
             ]
         )
     else:
@@ -293,7 +315,7 @@ def generate_daily_outputs(
     <div class="hero-card">
       <div class="muted">Win Probability</div>
       <div class="big-num" style="color:{win_color};">{win_pct_str}</div>
-      <div class="muted">Margin: {f"{margin:+.1f}" if margin is not None else "-"}</div>
+      <div class="muted">{f"Range: {win_prob_low*100:.0f}%–{win_prob_high*100:.0f}% • " if win_prob_low is not None and win_prob_high is not None else ""}Margin: {f"{margin:+.1f}" if margin is not None else "-"}</div>
     </div>
     <div class="hero-card">
       <div class="muted">{html.escape(my_team.display_name)} Proj</div>

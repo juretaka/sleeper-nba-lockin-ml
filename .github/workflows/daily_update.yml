@@ -32,7 +32,7 @@ jobs:
           pip install -r requirements.txt
           pip install -e . --no-deps
 
-      - name: Run daily Lock-In pipeline
+      - name: Run daily Lock-In pipeline & reports
         env:
           SLEEPER_LEAGUE_ID: ${{ vars.SLEEPER_LEAGUE_ID || '1411447269626003456' }}
           SLEEPER_USERNAME: ${{ vars.SLEEPER_USERNAME || 'jiraka' }}
@@ -42,6 +42,8 @@ jobs:
           else
             python -m sleeper_lockin run-daily
           fi
+          python -m sleeper_lockin draft-report
+          python -m sleeper_lockin manager-history
 
       - name: Commit updated data and reports
         run: |

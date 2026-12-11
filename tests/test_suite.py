@@ -716,3 +716,36 @@ def test_manager_history_optimal_locking_bench_and_slot_constraints():
     assert good["opt_rank_delta"] == -1
     assert good["opt_h2h_record"] == "0-1"
     assert opt_mat.loc["MisLocker", "GoodLocker"] == 100.0
+
+
+def test_core_imports_without_web_frameworks():
+    """Verify headless Gemini/cloud sandboxes can run core ML & engines without web frameworks."""
+    import subprocess
+    import sys
+
+    code = (
+        "import importlib.abc, sys\n"
+        "BLOCKED = {'fastapi', 'uvicorn', 'starlette', 'streamlit', 'plotly'}\n"
+        "class Blocker(importlib.abc.MetaPathFinder):\n"
+        "    def find_spec(self, fullname, path, target=None):\n"
+        "        if fullname.split('.')[0] in BLOCKED:\n"
+        "            raise ImportError(f'Blocked web package: {fullname}')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, Blocker())\n"
+        "import sleeper_lockin\n"
+        "import sleeper_lockin.cli\n"
+        "import sleeper_lockin.model\n"
+        "import sleeper_lockin.brief\n"
+        "import sleeper_lockin.engine.lockin_dp\n"
+        "import sleeper_lockin.engine.team_guide\n"
+        "import sleeper_lockin.engine.waivers\n"
+        "import sleeper_lockin.engine.trades\n"
+        "import sleeper_lockin.engine.power_rankings\n"
+        "import sleeper_lockin.engine.manager_history\n"
+        "import sleeper_lockin.engine.draft_analyzer\n"
+        "import sleeper_lockin.engine.backtest\n"
+        "print('HEADLESS_OK', sleeper_lockin.__version__)\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, f"STDERR: {proc.stderr}"
+    assert "HEADLESS_OK" in proc.stdout
