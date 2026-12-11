@@ -519,3 +519,40 @@ def test_manager_history_allplay_luck_and_lockin_skill():
     assert sm["perfect_lock_pct"] == 100.0
     assert dd["dud_trap_pct"] == 100.0
     assert dd["skill_vs_passive_wk"] == -19.0  # 10.0 - 29.0
+
+
+def test_ui_table_gradients_handles_all_modes_and_edge_cases():
+    from pandas.io.formats.style import Styler
+
+    from sleeper_lockin.ui_helpers import apply_table_gradients
+
+    df = pd.DataFrame(
+        {
+            "Rank": [1, 2, 3],
+            "Delta": [5.0, 0.0, -4.0],
+            "Score": [10.0, np.nan, 30.0],
+            "Const": [4.0, 4.0, 4.0],
+            "Grade": ["A+", "C", "OUT"],
+        }
+    )
+    styler = apply_table_gradients(
+        df,
+        diverging_cols=["Delta", "MissingCol"],
+        seq_cols=["Score", "Const"],
+        reverse_cols=["Rank"],
+        badge_cols=["Grade"],
+    )
+    assert isinstance(styler, Styler)
+    # Numeric dtypes preserved for sorting
+    assert pd.api.types.is_numeric_dtype(styler.data["Delta"])
+    assert pd.api.types.is_numeric_dtype(styler.data["Score"])
+    html_out = styler.to_html()
+    assert "rgba(16, 185, 129" in html_out
+    assert "rgba(239, 68, 68" in html_out
+    assert "rgba(56, 189, 248" in html_out
+
+    # Empty DataFrame safety
+    empty_df = pd.DataFrame(columns=["Rank", "Delta"])
+    empty_styler = apply_table_gradients(empty_df, diverging_cols=["Delta"], reverse_cols=["Rank"])
+    assert isinstance(empty_styler, Styler)
+    assert empty_styler.to_html()

@@ -25,6 +25,7 @@ from sleeper_lockin.engine.team_guide import build_weekly_team_guide, render_wee
 from sleeper_lockin.engine.trades import compute_ros_valuations, default_ros_health_prob, evaluate_trade
 from sleeper_lockin.engine.waivers import rank_waiver_targets
 from sleeper_lockin.model import LockInHybridModel
+from sleeper_lockin.ui_helpers import apply_table_gradients, render_table_legend
 
 st.set_page_config(
     page_title="Sleeper NBA Lock-In Suite",
@@ -422,18 +423,19 @@ def main() -> None:
             col_cfg_t1 = {
                 "player_id": None,
                 "Locked?": st.column_config.CheckboxColumn("Lock?", width="small", help="Check if you already locked this player in Sleeper"),
-                "Slot": st.column_config.TextColumn("Slot", width="small"),
-                "Player": st.column_config.TextColumn("Player", pinned=True),
-                "Cur": st.column_config.NumberColumn("Cur", format="%.1f", width="small"),
-                "Pred": st.column_config.NumberColumn("Pred", format="%.1f", width="small"),
-                "EV Cut": st.column_config.NumberColumn("EV Cut", format="%.1f", width="small"),
-                "Win% Cut": st.column_config.NumberColumn("Win% Cut", format="%.1f", width="small"),
-                "Call": st.column_config.TextColumn("Call", width="small"),
-                "Win% Δ": st.column_config.NumberColumn("Win% Δ", format="%+.1f%%", width="small"),
+                "Slot": st.column_config.TextColumn("Slot", width="small", help="Lineup slot (PG, SG, G, SF, PF, F, C, UTIL, BN, IR)"),
+                "Player": st.column_config.TextColumn("Player", pinned=True, help="Player name and NBA team"),
+                "Cur": st.column_config.NumberColumn("Cur", format="%.1f", width="small", help="Latest played open FPTS (or currently locked score)"),
+                "Next Game": st.column_config.TextColumn("Next Game", width="small", help="Next scheduled NBA game date and matchup"),
+                "Pred": st.column_config.NumberColumn("Pred", format="%.1f", width="small", help="v6 model projected FPTS for next game"),
+                "EV Cut": st.column_config.NumberColumn("EV Cut", format="%.1f", width="small", help="Minimum score needed to lock right now to maximize expected weekly points"),
+                "Win% Cut": st.column_config.NumberColumn("Win% Cut", format="%.1f", width="small", help="Win-probability-optimal lock cutoff (considers matchup score vs opponent)"),
+                "Call": st.column_config.TextColumn("Call", width="small", help="Recommended action: LOCK, PASS, UPCOMING, LOCKED, or OUT"),
+                "Win% Δ": st.column_config.NumberColumn("Win% Δ", format="%+.1f%%", width="small", help="Estimated matchup win% swing from locking now vs waiting"),
             }
             if show_vegas_cols:
-                col_cfg_t1["Min"] = st.column_config.NumberColumn("Min", format="%.1f", width="small")
-                col_cfg_t1["O/U"] = st.column_config.NumberColumn("O/U", format="%.1f", width="small")
+                col_cfg_t1["Min"] = st.column_config.NumberColumn("Min", format="%.1f", width="small", help="v6 Stage-1 projected minutes for next game")
+                col_cfg_t1["O/U"] = st.column_config.NumberColumn("O/U", format="%.1f", width="small", help="Vegas Over/Under game total")
             edited = st.data_editor(
                 dec_df,
                 column_config=col_cfg_t1,
@@ -450,6 +452,22 @@ def main() -> None:
             if new_ov != locked_overrides:
                 st.session_state[override_state_key] = new_ov
                 st.rerun()
+            render_table_legend(
+                st,
+                [
+                    ("Lock?", "Toggle checkbox to simulate already locking a player in Sleeper"),
+                    ("Slot", "Fantasy lineup slot (BN/IR players are bench reserves)"),
+                    ("Cur", "Current week score available to lock (or already locked)"),
+                    ("Next Game", "Upcoming NBA game date and opponent"),
+                    ("Pred", "v6 Minutes x Efficiency predicted FPTS for next game"),
+                    ("EV Cut", "Expected-value lock threshold via Skew Dynamic Programming"),
+                    ("Win% Cut", "Matchup-aware cutoff optimizing H2H win probability"),
+                    ("Call", "DP recommendation given current score and opponent state"),
+                    ("Win% Δ", "Matchup Win% change if you lock now rather than passing"),
+                    ("Min / O/U", "Projected minutes and Vegas Over/Under total (when toggled)"),
+                ],
+                color_key="This matrix uses an interactive editor so Lock? checkboxes remain clickable; read-only tables below use dark-mode color gradients.",
+            )
 
         # Score Distribution Histogram
         if opp_res and opp_team:
@@ -491,7 +509,39 @@ def main() -> None:
                         "Rem Games": len(p.remaining_games),
                     }
                 )
-            st.dataframe(pd.DataFrame(roster_rows), width="stretch", hide_index=True)
+            lineup_df = pd.DataFrame(roster_rows)
+            lineup_styled = apply_table_gradients(
+                lineup_df,
+                seq_cols=["Slot EV", "Sleeper Pts", "Rem Games"],
+                badge_cols=["Injury", "Status"],
+            )
+            st.dataframe(
+                lineup_styled,
+                column_config={
+                    "Slot": st.column_config.TextColumn("Slot", width="small", help="Assigned optimal weekly lineup slot"),
+                    "Player": st.column_config.TextColumn("Player", pinned=True, help="Player full name"),
+                    "Team": st.column_config.TextColumn("Team", width="small", help="NBA team abbreviation"),
+                    "Injury": st.column_config.TextColumn("Injury", width="small", help="Current Sleeper injury designation"),
+                    "Status": st.column_config.TextColumn("Status", width="small", help="Slot state: LOCKED, PLAYED_OPEN, UPCOMING, or OUT"),
+                    "Sleeper Pts": st.column_config.NumberColumn("Sleeper Pts", format="%.1f", width="small", help="Points already recorded or locked in Sleeper this week"),
+                    "Slot EV": st.column_config.NumberColumn("Slot EV", format="%.1f", width="small", help="DP expected weekly points from this roster slot"),
+                    "Rem Games": st.column_config.NumberColumn("Rem G", format="%d", width="small", help="Remaining NBA games this scoring week"),
+                },
+                width="stretch",
+                hide_index=True,
+            )
+            render_table_legend(
+                st,
+                [
+                    ("Slot", "Optimal starting or bench slot selected by the DP solver"),
+                    ("Injury", "Sleeper availability tag (Healthy, DTD, Out, IR)"),
+                    ("Status", "LOCKED (banked), PLAYED_OPEN (decision live), UPCOMING, or OUT"),
+                    ("Sleeper Pts", "Actual fantasy points already logged in Sleeper this week"),
+                    ("Slot EV", "Expected end-of-week contribution from this slot"),
+                    ("Rem G", "Scheduled NBA games remaining for this player this week"),
+                ],
+                color_key="Blue → Emerald gradient = higher Sleeper Pts, Slot EV, and Rem Games; Injury/Status tinted semantically.",
+            )
 
     # ------------------------------------------------------------------ TAB: WEEKLY GUIDE
     with tab_guide:
@@ -596,17 +646,23 @@ def main() -> None:
                                 for g in d_obj["my_games"]
                             ]
                         )
-                        st.dataframe(
+                        my_day_styled = apply_table_gradients(
                             my_day_df,
+                            seq_cols=["Pred", "Min", "O/U", "DvP"],
+                        )
+                        st.dataframe(
+                            my_day_styled,
                             column_config={
-                                "Slot": st.column_config.TextColumn("Slot", width="small"),
-                                "Player": st.column_config.TextColumn("Player", pinned=True),
-                                "Pred": st.column_config.NumberColumn("Pred", format="%.1f", width="small"),
-                                "Floor–Ceil": st.column_config.TextColumn("16%–84%", width="small"),
-                                "Min": st.column_config.NumberColumn("Min", format="%.0f", width="small"),
-                                "O/U": st.column_config.NumberColumn("O/U", format="%.1f", width="small"),
-                                "DvP": st.column_config.NumberColumn("DvP", format="%.2f", width="small"),
-                                "Target": st.column_config.TextColumn("DP Target", width="small"),
+                                "Slot": st.column_config.TextColumn("Slot", width="small", help="Starting or bench roster slot"),
+                                "Player": st.column_config.TextColumn("Player", pinned=True, help="Player name and NBA team"),
+                                "Matchup": st.column_config.TextColumn("Matchup", width="small", help="Home/away NBA opponent"),
+                                "Pred": st.column_config.NumberColumn("Pred", format="%.1f", width="small", help="v6 model predicted fantasy points"),
+                                "Floor–Ceil": st.column_config.TextColumn("16%–84%", width="small", help="Conformal 16th-percentile floor to 84th-percentile ceiling"),
+                                "Min": st.column_config.NumberColumn("Min", format="%.0f", width="small", help="Stage-1 projected minutes"),
+                                "O/U": st.column_config.NumberColumn("O/U", format="%.1f", width="small", help="Vegas Over/Under game total"),
+                                "DvP": st.column_config.NumberColumn("DvP", format="%.2f", width="small", help="Opponent Defense-vs-Position multiplier (>1.00 = softer defense)"),
+                                "Target": st.column_config.TextColumn("DP Target", width="small", help="DP threshold to beat in order to lock after this game"),
+                                "Context": st.column_config.TextColumn("Context", help="Situational tags (pace, rest, B2B, injuries, Vegas)"),
                             },
                             width="stretch",
                             hide_index=True,
@@ -626,7 +682,37 @@ def main() -> None:
                                     for g in d_obj["opp_games"]
                                 ]
                             )
-                            st.dataframe(opp_day_df, width="stretch", hide_index=True)
+                            opp_day_styled = apply_table_gradients(
+                                opp_day_df,
+                                seq_cols=["Cur", "Pred"],
+                            )
+                            st.dataframe(
+                                opp_day_styled,
+                                column_config={
+                                    "Slot": st.column_config.TextColumn("Slot", width="small", help="Opponent lineup slot"),
+                                    "Opponent Player": st.column_config.TextColumn("Opponent", pinned=True, help="Opponent player name and NBA team"),
+                                    "Matchup": st.column_config.TextColumn("Matchup", width="small", help="Home/away NBA opponent"),
+                                    "Cur": st.column_config.NumberColumn("Cur", format="%.1f", width="small", help="Opponent player's current open or locked FPTS"),
+                                    "Pred": st.column_config.NumberColumn("Pred", format="%.1f", width="small", help="v6 projected FPTS for today's game"),
+                                    "Floor–Ceil": st.column_config.TextColumn("16%–84%", width="small", help="Conformal 16th-to-84th percentile range"),
+                                },
+                                width="stretch",
+                                hide_index=True,
+                            )
+            render_table_legend(
+                st,
+                [
+                    ("Pred", "v6 Minutes x Efficiency expected FPTS for that day's game"),
+                    ("16%–84%", "Asymmetric conformal range (~1 SD floor to ~1 SD ceiling)"),
+                    ("Min", "Stage-1 projected minutes incorporating rest/blowout/injuries"),
+                    ("O/U", "Vegas Over/Under total (higher = faster pace/scoring environment)"),
+                    ("DvP", "Opponent Defense-vs-Position multiplier (>1.00 boosts scoring)"),
+                    ("DP Target", "Minimum FPTS needed in this game to Lock rather than pass"),
+                    ("Context", "Key drivers behind tonight's projection and lock threshold"),
+                ],
+                color_key="Blue → Emerald gradient highlights higher Pred, Min, Vegas O/U, and DvP matchup boost.",
+                title="ℹ️ Slate Column Legend & Color Key",
+            )
         else:
             st.info("No remaining games left on this week's slate.")
 
@@ -677,21 +763,41 @@ def main() -> None:
                         for g in c["games"]
                     ]
                 )
-                st.dataframe(
+                g_styled = apply_table_gradients(
                     g_df,
+                    seq_cols=["Pred", "Min", "Vegas O/U", "Imp Team", "DvP"],
+                )
+                st.dataframe(
+                    g_styled,
                     column_config={
-                        "Pred": st.column_config.NumberColumn("Pred", format="%.1f", width="small"),
-                        "Floor (16%)": st.column_config.NumberColumn("Floor", format="%.1f", width="small"),
-                        "Ceil (84%)": st.column_config.NumberColumn("Ceil", format="%.1f", width="small"),
-                        "Min": st.column_config.NumberColumn("Min", format="%.0f", width="small"),
-                        "Vegas O/U": st.column_config.NumberColumn("O/U", format="%.1f", width="small"),
-                        "Imp Team": st.column_config.NumberColumn("Imp Tm", format="%.1f", width="small"),
-                        "DvP": st.column_config.NumberColumn("DvP", format="%.2f", width="small"),
-                        "Lock Cutoff": st.column_config.TextColumn("DP Cut", width="small"),
+                        "Game": st.column_config.TextColumn("Game", pinned=True, help="Remaining scheduled NBA game date and matchup"),
+                        "Pred": st.column_config.NumberColumn("Pred", format="%.1f", width="small", help="v6 projected fantasy points"),
+                        "Floor (16%)": st.column_config.NumberColumn("Floor", format="%.1f", width="small", help="Conformal 16th-percentile downside outcome"),
+                        "Ceil (84%)": st.column_config.NumberColumn("Ceil", format="%.1f", width="small", help="Conformal 84th-percentile upside outcome"),
+                        "Min": st.column_config.NumberColumn("Min", format="%.0f", width="small", help="Projected minutes played"),
+                        "Vegas O/U": st.column_config.NumberColumn("O/U", format="%.1f", width="small", help="Vegas Over/Under game total"),
+                        "Imp Team": st.column_config.NumberColumn("Imp Tm", format="%.1f", width="small", help="Player team's Vegas implied points scored"),
+                        "DvP": st.column_config.NumberColumn("DvP", format="%.2f", width="small", help="Defense-vs-Position factor (>1.00 = favorable matchup)"),
+                        "Lock Cutoff": st.column_config.TextColumn("DP Cut", width="small", help="Future expectation threshold: lock if game exceeds this number"),
+                        "Context": st.column_config.TextColumn("Context", help="Situational flags (pace, rest, B2B, Vegas)"),
                     },
                     width="stretch",
                     hide_index=True,
                 )
+
+        if cards_filtered:
+            render_table_legend(
+                st,
+                [
+                    ("Pred / Floor / Ceil", "Expected FPTS with conformal 16th% downside and 84th% upside"),
+                    ("Min", "Stage-1 predicted minutes"),
+                    ("O/U / Imp Tm", "Vegas game Over/Under and player team's implied score"),
+                    ("DvP", "Defense-vs-Position multiplier (>1.00 favors scoring)"),
+                    ("DP Cut", "Lock threshold going into remaining future games on the slate"),
+                ],
+                color_key="Blue → Emerald shading marks stronger Pred, Min, Vegas environment, and DvP matchup.",
+                title="ℹ️ Player Per-Game Deep-Dive Legend & Color Key",
+            )
 
         if guide["opp_threats"]:
             with st.expander("🚨 Opponent Remaining Ceiling Threats", expanded=False):
@@ -711,7 +817,38 @@ def main() -> None:
                         for t in guide["opp_threats"]
                     ]
                 )
-                st.dataframe(th_df, width="stretch", hide_index=True)
+                th_styled = apply_table_gradients(
+                    th_df,
+                    seq_cols=["Max Ceil", "Slot EV", "Next Pred", "Cur"],
+                    badge_cols=["Status"],
+                )
+                st.dataframe(
+                    th_styled,
+                    column_config={
+                        "Slot": st.column_config.TextColumn("Slot", width="small", help="Opponent's lineup slot"),
+                        "Opponent": st.column_config.TextColumn("Opponent", pinned=True, help="Opponent player and NBA team"),
+                        "Status": st.column_config.TextColumn("Status", width="small", help="Slot state (PLAYED_OPEN, UPCOMING, etc.)"),
+                        "Cur": st.column_config.NumberColumn("Cur", format="%.1f", width="small", help="Opponent's current un-locked/logged score"),
+                        "Next Game": st.column_config.TextColumn("Next Game", width="small", help="Opponent player's next scheduled game"),
+                        "Next Pred": st.column_config.NumberColumn("Next Pred", format="%.1f", width="small", help="v6 projected FPTS in next game"),
+                        "Max Ceil": st.column_config.NumberColumn("Max Ceil", format="%.1f", width="small", help="Peak 84th-percentile single-game ceiling across remaining slate"),
+                        "Slot EV": st.column_config.NumberColumn("Slot EV", format="%.1f", width="small", help="Opponent slot expected final weekly score"),
+                        "Rem G": st.column_config.NumberColumn("Rem G", format="%d", width="small", help="Remaining games left for this opponent player"),
+                    },
+                    width="stretch",
+                    hide_index=True,
+                )
+                render_table_legend(
+                    st,
+                    [
+                        ("Cur", "Opponent's current open or logged score"),
+                        ("Next Pred", "Projected score in their next game"),
+                        ("Max Ceil", "Highest 84th-percentile ceiling remaining on their schedule"),
+                        ("Slot EV", "Expected final Lock-In score for this opponent slot"),
+                        ("Rem G", "Remaining games for the opponent player this week"),
+                    ],
+                    color_key="Blue → Emerald highlights the biggest opponent ceiling threats.",
+                )
 
     # ------------------------------------------------------------------ TAB 2
     with tab2:
@@ -776,19 +913,41 @@ def main() -> None:
             if show_sched:
                 wf_dict["Schedule"] = wf["schedule"]
             wf_disp = pd.DataFrame(wf_dict)
-            st.dataframe(
+            wf_styled = apply_table_gradients(
                 wf_disp,
-                column_config={
-                    "Player": st.column_config.TextColumn("Player", pinned=True),
-                    "Pos": st.column_config.TextColumn("Pos", width="small"),
-                    "G": st.column_config.NumberColumn("G", format="%d", width="small"),
-                    "Rem EV": st.column_config.ProgressColumn("Rem EV", min_value=0, max_value=float(max(30.0, wf["rem_week_ev"].max())), format="%.1f", width="small"),
-                    "EV +": st.column_config.NumberColumn("EV +", format="%+.1f", width="small"),
-                    "Next Wk": st.column_config.NumberColumn("Next Wk", format="%.1f", width="small"),
-                    "Win% +": st.column_config.NumberColumn("Win% +", format="%+.2f%%", width="small"),
-                },
+                diverging_cols=["EV +", "Win% +"],
+                seq_cols=["Next Wk", "G"],
+            )
+            col_cfg_w = {
+                "Player": st.column_config.TextColumn("Player", pinned=True, help="Free agent name and NBA team"),
+                "Pos": st.column_config.TextColumn("Pos", width="small", help="Sleeper fantasy position eligibility"),
+                "G": st.column_config.NumberColumn("G", format="%d", width="small", help="Remaining NBA games left this scoring week"),
+                "Rem EV": st.column_config.ProgressColumn("Rem EV", min_value=0, max_value=float(max(30.0, wf["rem_week_ev"].max())), format="%.1f", width="small", help="Expected Lock-In points over this week's remaining games"),
+                "EV +": st.column_config.NumberColumn("EV +", format="%+.1f", width="small", help="Net weekly EV gain after replacing your weakest legal roster spot"),
+                "Next Wk": st.column_config.NumberColumn("Next Wk", format="%.1f", width="small", help="Projected Lock-In EV across next week's full NBA schedule"),
+                "Win% +": st.column_config.NumberColumn("Win% +", format="%+.2f%%", width="small", help="Simulated H2H matchup win% boost from adding this player now"),
+                "Replaces": st.column_config.TextColumn("Replaces", help="Current roster player this pickup upgrades via legal positional swap"),
+                "Context": st.column_config.TextColumn("Context", help="Schedule/DvP/Vegas notes for the streaming window"),
+            }
+            if show_sched:
+                col_cfg_w["Schedule"] = st.column_config.TextColumn("Schedule", help="Specific remaining game dates & matchups")
+            st.dataframe(
+                wf_styled,
+                column_config=col_cfg_w,
                 width="stretch",
                 hide_index=True,
+            )
+            render_table_legend(
+                st,
+                [
+                    ("G", "Remaining games left this week"),
+                    ("Rem EV", "Projected Lock-In EV from those remaining games"),
+                    ("EV +", "Net weekly EV improvement over the player they replace"),
+                    ("Next Wk", "Projected Lock-In EV across next week's schedule (carryover value)"),
+                    ("Win% +", "H2H matchup win probability gained by making the add now"),
+                    ("Replaces", "Lowest-value legal swap candidate on your roster"),
+                ],
+                color_key="Emerald/Rose = positive vs negative EV + and Win% +; Blue → Emerald = higher Next Wk & G.",
             )
         else:
             st.info("No active waiver targets with remaining games found.")
@@ -894,21 +1053,39 @@ def main() -> None:
                 "PO G": ros_head["playoff_games"],
             }
         )
-        st.dataframe(
+        ros_styled = apply_table_gradients(
             ros_disp,
+            diverging_cols=["Inj Drag"],
+            seq_cols=["Health %", "PG", "Healthy/wk", "Adj/wk", "PO/wk", "PO G"],
+            badge_cols=["Status"],
+        )
+        st.dataframe(
+            ros_styled,
             column_config={
-                "Player": st.column_config.TextColumn("Player", pinned=True),
-                "Status": st.column_config.TextColumn("Status", width="small"),
-                "Health %": st.column_config.NumberColumn("Hlth%", format="%.0f%%", width="small"),
-                "PG": st.column_config.NumberColumn("PG", format="%.1f", width="small"),
-                "Healthy/wk": st.column_config.NumberColumn("Hlth/wk", format="%.1f", width="small"),
-                "Adj/wk": st.column_config.NumberColumn("Adj/wk", format="%.1f", width="small"),
-                "Inj Drag": st.column_config.NumberColumn("Drag", format="%+.1f", width="small"),
-                "PO/wk": st.column_config.NumberColumn("PO/wk", format="%.1f", width="small"),
-                "PO G": st.column_config.NumberColumn("PO G", format="%d", width="small"),
+                "Player": st.column_config.TextColumn("Player", pinned=True, help="Player name and NBA team"),
+                "Status": st.column_config.TextColumn("Status", width="small", help="Current injury status"),
+                "Health %": st.column_config.NumberColumn("Hlth%", format="%.0f%%", width="small", help="Expected rest-of-season game availability %"),
+                "PG": st.column_config.NumberColumn("PG", format="%.1f", width="small", help="Rest-of-season projected per-game FPTS when playing"),
+                "Healthy/wk": st.column_config.NumberColumn("Hlth/wk", format="%.1f", width="small", help="Weekly Lock-In EV assuming 100% health"),
+                "Adj/wk": st.column_config.NumberColumn("Adj/wk", format="%.1f", width="small", help="Injury-adjusted weekly Lock-In EV"),
+                "Inj Drag": st.column_config.NumberColumn("Drag", format="%+.1f", width="small", help="Weekly EV lost to expected missed games (Adj/wk minus Healthy/wk)"),
+                "PO/wk": st.column_config.NumberColumn("PO/wk", format="%.1f", width="small", help="Projected weekly Lock-In EV during Sleeper Playoffs (Wks 22–24)"),
+                "PO G": st.column_config.NumberColumn("PO G", format="%d", width="small", help="Scheduled NBA games during Sleeper Playoffs"),
             },
             width="stretch",
             hide_index=True,
+        )
+        render_table_legend(
+            st,
+            [
+                ("Hlth%", "Expected ROS availability % (adjustable for trade targets above)"),
+                ("PG", "Projected per-game FPTS when active"),
+                ("Hlth/wk", "Weekly Lock-In ceiling EV assuming full health"),
+                ("Adj/wk", "Health-discounted expected weekly Lock-In value"),
+                ("Drag", "Weekly Lock-In FPTS lost due to injury risk"),
+                ("PO/wk & PO G", "Playoff schedule Lock-In EV and total playoff games (Wks 22–24)"),
+            ],
+            color_key="Blue → Emerald = higher ROS value/volume; Rose = steeper injury drag.",
         )
 
     # ------------------------------------------------------------------ TAB 4
@@ -959,21 +1136,36 @@ def main() -> None:
                 "Title %": pr_df["champ_pct"],
             }
         )
-        st.dataframe(
+        pr_styled = apply_table_gradients(
             pr_disp,
+            seq_cols=["Weekly EV", "Playoff EV", "Proj Wins"],
+            reverse_cols=["Rank"],
+        )
+        st.dataframe(
+            pr_styled,
             column_config={
-                "Rank": st.column_config.NumberColumn("#", format="%d", width="small"),
-                "Manager": st.column_config.TextColumn("Manager", pinned=True),
-                "Record": st.column_config.TextColumn("Rec", width="small"),
-                "Weekly EV": st.column_config.NumberColumn("Wk EV", format="%.1f", width="small"),
-                "Playoff EV": st.column_config.NumberColumn("PO EV", format="%.1f", width="small"),
-                "Proj Wins": st.column_config.NumberColumn("Proj W", format="%.1f", width="small"),
-                "Playoff %": st.column_config.ProgressColumn("PO %", min_value=0, max_value=100, format="%.1f%%", width="small"),
-                "Top-2 Bye %": st.column_config.ProgressColumn("Bye %", min_value=0, max_value=100, format="%.1f%%", width="small"),
-                "Title %": st.column_config.ProgressColumn("Title %", min_value=0, max_value=100, format="%.1f%%", width="small"),
+                "Rank": st.column_config.NumberColumn("#", format="%d", width="small", help="Overall power rank (#1 = strongest championship profile)"),
+                "Manager": st.column_config.TextColumn("Manager", pinned=True, help="Sleeper manager display name"),
+                "Record": st.column_config.TextColumn("Rec", width="small", help="Current H2H win-loss record"),
+                "Weekly EV": st.column_config.NumberColumn("Wk EV", format="%.1f", width="small", help="Projected weekly optimal Lock-In score across remaining regular season"),
+                "Playoff EV": st.column_config.NumberColumn("PO EV", format="%.1f", width="small", help="Projected weekly optimal Lock-In score during Playoffs (Wks 22–24)"),
+                "Proj Wins": st.column_config.NumberColumn("Proj W", format="%.1f", width="small", help="Mean simulated end-of-regular-season H2H wins"),
+                "Playoff %": st.column_config.ProgressColumn("PO %", min_value=0, max_value=100, format="%.1f%%", width="small", help="Probability of making the 6-team playoffs"),
+                "Top-2 Bye %": st.column_config.ProgressColumn("Bye %", min_value=0, max_value=100, format="%.1f%%", width="small", help="Probability of earning a Top-2 seed and First-Round Bye"),
+                "Title %": st.column_config.ProgressColumn("Title %", min_value=0, max_value=100, format="%.1f%%", width="small", help="Championship win probability across 10,000 simulated seasons"),
             },
             width="stretch",
             hide_index=True,
+        )
+        render_table_legend(
+            st,
+            [
+                ("#", "Composite power rank ordered by championship odds"),
+                ("Wk EV / PO EV", "Roster expected weekly Lock-In output now vs Playoffs (Wks 22–24)"),
+                ("Proj W", "Expected final regular-season wins"),
+                ("PO % / Bye % / Title %", "Monte Carlo probabilities across 10,000 simulated seasons"),
+            ],
+            color_key="Blue → Emerald = top ranks (#1), highest Weekly/Playoff EV, and highest projected wins; bars show odds %.",
         )
         fig_pr = px.bar(
             pr_df,
@@ -1204,43 +1396,67 @@ def main() -> None:
                     )
 
                 h_disp = pd.DataFrame(h_dict)
+                h_styled = apply_table_gradients(
+                    h_disp,
+                    diverging_cols=["Luck (W)", "Skill +/wk"],
+                    seq_cols=[
+                        "Avg", "Norm 9", "Oracle", "Capture %",
+                        "H2H %", "Exp W", "Act Slots", "FPTS/Slot",
+                        "NBA G/wk", "FPTS/NBA G", "Skill %",
+                        "Perf Lock %", "Lineup Eff %", "Best Wk", "Worst Wk", "#1 Wks",
+                    ],
+                    reverse_cols=["Rank", "Left/wk", "Dud Trap %"],
+                    badge_cols=["Lock Grade"],
+                )
                 col_cfg_h = {
-                    "Rank": st.column_config.NumberColumn("#", format="%d", width="small"),
-                    "Manager": st.column_config.TextColumn("Manager", pinned=True),
-                    "H2H": st.column_config.TextColumn("H2H", width="small"),
-                    "All-Play": st.column_config.TextColumn("All-Play", width="small"),
-                    "AP %": st.column_config.ProgressColumn("AP %", min_value=0, max_value=100, format="%.1f%%", width="small"),
-                    "Luck (W)": st.column_config.NumberColumn("Luck", format="%+.2f", width="small"),
-                    "Avg": st.column_config.NumberColumn("Avg", format="%.1f", width="small"),
-                    "SD": st.column_config.NumberColumn("SD", format="%.1f", width="small"),
-                    "Norm 9": st.column_config.NumberColumn("Norm 9", format="%.1f", width="small"),
-                    "Oracle": st.column_config.NumberColumn("Oracle", format="%.1f", width="small"),
-                    "Capture %": st.column_config.NumberColumn("Cap %", format="%.1f%%", width="small"),
-                    "Skill +/wk": st.column_config.NumberColumn("vs Pass", format="%+.1f", width="small"),
-                    "Lock Grade": st.column_config.TextColumn("Skill", width="small"),
+                    "Rank": st.column_config.NumberColumn("#", format="%d", width="small", help="Round-Robin All-Play rank (#1 = best against every opponent weekly)"),
+                    "Manager": st.column_config.TextColumn("Manager", pinned=True, help="Manager display name"),
+                    "H2H": st.column_config.TextColumn("H2H", width="small", help="Actual Head-to-Head record across selected window"),
+                    "All-Play": st.column_config.TextColumn("All-Play", width="small", help="Round-robin record if playing every other team every week"),
+                    "AP %": st.column_config.ProgressColumn("AP %", min_value=0, max_value=100, format="%.1f%%", width="small", help="All-Play win percentage (schedule-neutral team strength)"),
+                    "Luck (W)": st.column_config.NumberColumn("Luck", format="%+.2f", width="small", help="Actual H2H Wins minus Expected H2H Wins from All-Play % (+ = lucky schedule)"),
+                    "Avg": st.column_config.NumberColumn("Avg", format="%.1f", width="small", help="Mean actual weekly fantasy points scored"),
+                    "SD": st.column_config.NumberColumn("SD", format="%.1f", width="small", help="Weekly score standard deviation (week-to-week volatility)"),
+                    "Norm 9": st.column_config.NumberColumn("Norm 9", format="%.1f", width="small", help="Weekly points normalized to 9 active starter slots"),
+                    "Oracle": st.column_config.NumberColumn("Oracle", format="%.1f", width="small", help="Theoretical maximum weekly score if manager always locked each player's highest-scoring game of the week"),
+                    "Capture %": st.column_config.NumberColumn("Cap %", format="%.1f%%", width="small", help="Actual weekly points divided by Theoretical Oracle Max %"),
+                    "Skill +/wk": st.column_config.NumberColumn("vs Pass", format="%+.1f", width="small", help="Weekly Lock-In points gained vs passively taking each starter's final game of the week"),
+                    "Lock Grade": st.column_config.TextColumn("Skill", width="small", help="Lock-In decision skill letter grade relative to league peers"),
                 }
                 if show_all_hist_cols:
                     col_cfg_h.update(
                         {
-                            "Wks": st.column_config.NumberColumn("Wks", format="%d", width="small"),
-                            "H2H %": st.column_config.NumberColumn("H2H %", format="%.1f%%", width="small"),
-                            "Exp W": st.column_config.NumberColumn("Exp W", format="%.1f", width="small"),
-                            "CV %": st.column_config.NumberColumn("CV %", format="%.1f%%", width="small"),
-                            "Act Slots": st.column_config.NumberColumn("Slots", format="%.1f", width="small"),
-                            "FPTS/Slot": st.column_config.NumberColumn("/Slot", format="%.1f", width="small"),
-                            "NBA G/wk": st.column_config.NumberColumn("NBA G", format="%.1f", width="small"),
-                            "FPTS/NBA G": st.column_config.NumberColumn("/NBA G", format="%.1f", width="small"),
-                            "Left/wk": st.column_config.NumberColumn("Left", format="%.1f", width="small"),
-                            "Skill %": st.column_config.NumberColumn("Skill %", format="%.1f%%", width="small"),
-                            "Perf Lock %": st.column_config.NumberColumn("Perf %", format="%.0f%%", width="small"),
-                            "Dud Trap %": st.column_config.NumberColumn("Dud %", format="%.0f%%", width="small"),
-                            "Lineup Eff %": st.column_config.NumberColumn("Eff %", format="%.1f%%", width="small"),
-                            "Best Wk": st.column_config.NumberColumn("Best", format="%.1f", width="small"),
-                            "Worst Wk": st.column_config.NumberColumn("Worst", format="%.1f", width="small"),
-                            "#1 Wks": st.column_config.NumberColumn("#1s", format="%d", width="small"),
+                            "Wks": st.column_config.NumberColumn("Wks", format="%d", width="small", help="Completed scoring weeks included"),
+                            "H2H %": st.column_config.NumberColumn("H2H %", format="%.1f%%", width="small", help="Actual H2H win percentage"),
+                            "Exp W": st.column_config.NumberColumn("Exp W", format="%.1f", width="small", help="Expected wins given All-Play % across weeks played"),
+                            "CV %": st.column_config.NumberColumn("CV %", format="%.1f%%", width="small", help="Coefficient of variation (SD / Avg x 100)"),
+                            "Act Slots": st.column_config.NumberColumn("Slots", format="%.1f", width="small", help="Average active starter slots per week (detects injuries/empties)"),
+                            "FPTS/Slot": st.column_config.NumberColumn("/Slot", format="%.1f", width="small", help="Average points scored per active starter slot"),
+                            "NBA G/wk": st.column_config.NumberColumn("NBA G", format="%.1f", width="small", help="Total eligible NBA games across active starters per week"),
+                            "FPTS/NBA G": st.column_config.NumberColumn("/NBA G", format="%.1f", width="small", help="Locked points divided by total NBA schedule volume"),
+                            "Left/wk": st.column_config.NumberColumn("Left", format="%.1f", width="small", help="Weekly points left on the table vs Oracle Max"),
+                            "Skill %": st.column_config.NumberColumn("Skill %", format="%.1f%%", width="small", help="Fraction of Oracle vs Passive upside gap captured by manager"),
+                            "Perf Lock %": st.column_config.NumberColumn("Perf %", format="%.0f%%", width="small", help="% of starter-weeks where manager locked the player's true weekly best game"),
+                            "Dud Trap %": st.column_config.NumberColumn("Dud %", format="%.0f%%", width="small", help="% of multi-game starter-weeks where manager locked the player's worst game"),
+                            "Lineup Eff %": st.column_config.NumberColumn("Eff %", format="%.1f%%", width="small", help="Actual points / best possible 9-slot bench-included optimal lineup %"),
+                            "Best Wk": st.column_config.NumberColumn("Best", format="%.1f", width="small", help="Highest single-week score"),
+                            "Worst Wk": st.column_config.NumberColumn("Worst", format="%.1f", width="small", help="Lowest single-week score"),
+                            "#1 Wks": st.column_config.NumberColumn("#1s", format="%d", width="small", help="Number of weeks leading the entire league in scoring"),
                         }
                     )
-                st.dataframe(h_disp, column_config=col_cfg_h, width="stretch", hide_index=True)
+                st.dataframe(h_styled, column_config=col_cfg_h, width="stretch", hide_index=True)
+                render_table_legend(
+                    st,
+                    [
+                        ("AP % & Luck", "All-Play Win% = schedule-free strength vs everyone weekly; Luck = Actual W minus Expected W"),
+                        ("SD & Norm 9", "SD = weekly volatility; Norm 9 = points normalized to a full 9-slot lineup"),
+                        ("Oracle & Cap %", "Oracle = theoretical hindsight max if always picking each player's peak game; Cap % = Actual / Oracle"),
+                        ("vs Pass & Left", "vs Pass = pts gained over passively taking final games; Left = Oracle pts missed per week"),
+                        ("Perf % & Dud %", "Perf % = % of starter-weeks locking the true #1 game; Dud % = % locking the worst game (lower is better)"),
+                        ("Eff %", "Starter selection efficiency vs optimal 9-man lineup including bench"),
+                    ],
+                    color_key="Emerald/Rose = positive vs negative Luck & Skill +/wk; Blue → Emerald = higher Avg, Norm 9, Oracle, Cap % & Perf % (reverse for Rank, Left/wk, Dud Trap %).",
+                )
 
                 # Pairwise Round-Robin Head-to-Head Matrix
                 with st.expander("🔥 Round-Robin Head-to-Head Matrix (Row Manager Win% vs Column Manager)", expanded=True):
@@ -1375,21 +1591,40 @@ def main() -> None:
                     "Biggest Miss": grades_df["biggest_bust"],
                 }
             )
-            st.dataframe(
+            g_styled = apply_table_gradients(
                 g_disp,
+                diverging_cols=["WAR +/-", "Hlth/wk", "Inj Drag"],
+                seq_cols=["Hit %"],
+                reverse_cols=["Rank"],
+                badge_cols=["Grade", "Healthy"],
+            )
+            st.dataframe(
+                g_styled,
                 column_config={
-                    "Rank": st.column_config.NumberColumn("#", format="%d", width="small"),
-                    "Manager": st.column_config.TextColumn("Manager", pinned=True),
-                    "Grade": st.column_config.TextColumn("Grade", width="small"),
-                    "Healthy": st.column_config.TextColumn("Healthy", width="small"),
-                    "WAR +/-": st.column_config.NumberColumn("WAR +/-", format="%+.1f", width="small"),
-                    "Hlth/wk": st.column_config.NumberColumn("Hlth/wk", format="%+.2f", width="small"),
-                    "Avail %": st.column_config.ProgressColumn("Avail %", min_value=0, max_value=100, format="%.0f%%", width="small"),
-                    "Inj Drag": st.column_config.NumberColumn("Inj Drag", format="%+.1f", width="small"),
-                    "Hit %": st.column_config.NumberColumn("Hit %", format="%.0f%%", width="small"),
+                    "Rank": st.column_config.NumberColumn("#", format="%d", width="small", help="Draft grade rank by Combined Replacement-Adjusted WAR +/-"),
+                    "Manager": st.column_config.TextColumn("Manager", pinned=True, help="Manager who executed the draft"),
+                    "Grade": st.column_config.TextColumn("Grade", width="small", help="Overall draft grade (Replacement-Adjusted WAR combining talent + health)"),
+                    "Healthy": st.column_config.TextColumn("Healthy", width="small", help="Talent-only draft grade ignoring missed games from injury"),
+                    "WAR +/-": st.column_config.NumberColumn("WAR +/-", format="%+.1f", width="small", help="Total surplus vs pick curve after backfilling missed weeks at replacement level"),
+                    "Hlth/wk": st.column_config.NumberColumn("Hlth/wk", format="%+.2f", width="small", help="Average per-pick surplus FPTS/wk while players were active"),
+                    "Avail %": st.column_config.ProgressColumn("Avail %", min_value=0, max_value=100, format="%.0f%%", width="small", help="Average % of league weeks drafted players were active"),
+                    "Inj Drag": st.column_config.NumberColumn("Inj Drag", format="%+.1f", width="small", help="Cumulative FPTS lost from drafted players missing weeks above replacement"),
+                    "Hit %": st.column_config.NumberColumn("Hit %", format="%.0f%%", width="small", help="% of drafted picks delivering >=0 combined surplus vs pick expectation"),
+                    "Best Steal": st.column_config.TextColumn("Best Steal", help="Draft pick with highest Combined WAR surplus"),
+                    "Biggest Miss": st.column_config.TextColumn("Biggest Miss", help="Draft pick with largest Combined WAR deficit"),
                 },
                 width="stretch",
                 hide_index=True,
+            )
+            render_table_legend(
+                st,
+                [
+                    ("Grade / WAR +/-", "Combined draft value replacing missed weeks with waiver replacement R (injuries aren't scored as 0-pt busts)"),
+                    ("Healthy / Hlth/wk", "Talent-only draft evaluation measured only across weeks players actually played"),
+                    ("Avail % / Inj Drag", "Roster durability % and cumulative opportunity cost lost to injuries"),
+                    ("Hit %", "Percentage of draft picks beating draft-slot expectations"),
+                ],
+                color_key="Emerald/Rose = positive vs negative WAR +/-, Hlth/wk & Inj Drag; Blue → Emerald = Hit % and top Rank; Grades tinted semantically.",
             )
 
             dh_col, dt_col = st.columns([3.0, 1.3])
@@ -1479,39 +1714,143 @@ def main() -> None:
             }[sort_preset]
             p_disp = p_disp.sort_values(sort_spec[0], ascending=sort_spec[1], na_position="last").reset_index(drop=True)
 
+            p_styled = apply_table_gradients(
+                p_disp,
+                diverging_cols=["vs ADP", "Surplus", "Pick vs ADP", "vs Pick", "Healthy +/-/wk", "Injury Drag", "Combined Surplus"],
+                seq_cols=["Healthy/wk", "Avg FPTS", "Proj FPTS", "GP"],
+                reverse_cols=["ADP", "Actual Rank", "Pick #"],
+                badge_cols=["Verdict"],
+            )
             col_cfg_t5 = {
-                "ADP": st.column_config.NumberColumn("ADP", format="%.1f", width="small"),
-                "Actual Rank": st.column_config.NumberColumn("Rank", format="%.0f", width="small"),
-                "vs ADP": st.column_config.NumberColumn("vs ADP", format="%+.1f", width="small", help="Positive = outperforming ADP; Negative = underperforming ADP"),
-                "Pick #": st.column_config.NumberColumn("Pick", format="%d", width="small"),
-                "Rd.Pk": st.column_config.TextColumn("Rd.Pk", width="small"),
-                "Player": st.column_config.TextColumn("Player", pinned=True),
-                "Avail %": st.column_config.ProgressColumn("Avail %", min_value=0, max_value=100, format="%.0f%%", width="small"),
-                "Healthy/wk": st.column_config.NumberColumn("Hlth/wk", format="%.1f", width="small"),
-                "Surplus": st.column_config.NumberColumn("Surplus", format="%+.1f", width="small"),
+                "ADP": st.column_config.NumberColumn("ADP", format="%.1f", width="small", help="Sleeper preseason redraft ADP"),
+                "Actual Rank": st.column_config.NumberColumn("Rank", format="%.0f", width="small", help="Actual player rank under the selected Evaluation Lens"),
+                "vs ADP": st.column_config.NumberColumn("vs ADP", format="%+.1f", width="small", help="ADP minus Actual Rank (Positive = outperforming ADP)"),
+                "Pick #": st.column_config.NumberColumn("Pick", format="%d", width="small", help="Overall draft pick number in this league"),
+                "Rd.Pk": st.column_config.TextColumn("Rd.Pk", width="small", help="Round and pick-in-round notation (e.g. 1.9 = Round 1 Pick 9)"),
+                "Player": st.column_config.TextColumn("Player", pinned=True, help="Drafted player and NBA team"),
+                "Drafted By": st.column_config.TextColumn("Drafted By", width="small", help="Manager who drafted this player"),
+                "Avail %": st.column_config.ProgressColumn("Avail %", min_value=0, max_value=100, format="%.0f%%", width="small", help="% of league weeks with at least 1 active game"),
+                "Healthy/wk": st.column_config.NumberColumn("Hlth/wk", format="%.1f", width="small", help="Weekly Lock-In FPTS average during active weeks only"),
+                "Surplus": st.column_config.NumberColumn("Surplus", format="%+.1f", width="small", help="Value above/below draft pick expectation curve under selected Lens"),
+                "Verdict": st.column_config.TextColumn("Verdict", width="small", help="Cause diagnosis separating Healthy Talent from Injury Drag"),
             }
             if show_all_draft_cols:
                 col_cfg_t5.update(
                     {
-                        "Pick vs ADP": st.column_config.NumberColumn("Pick vs ADP", format="%+.1f", width="small"),
-                        "vs Pick": st.column_config.NumberColumn("vs Pick", format="%+.1f", width="small"),
-                        "GP": st.column_config.NumberColumn("GP", format="%d", width="small"),
-                        "Avg FPTS": st.column_config.NumberColumn("Avg FPTS", format="%.1f", width="small"),
-                        "Proj FPTS": st.column_config.NumberColumn("Proj FPTS", format="%.1f", width="small"),
-                        "Healthy +/-/wk": st.column_config.NumberColumn("Hlth +/-/wk", format="%+.1f", width="small"),
-                        "Injury Drag": st.column_config.NumberColumn("Inj Drag", format="%+.1f", width="small"),
-                        "Combined Surplus": st.column_config.NumberColumn("WAR +/-", format="%+.1f", width="small"),
+                        "Current Owner": st.column_config.TextColumn("Owner", width="small", help="Manager currently holding this player (or Waivers)"),
+                        "Pick vs ADP": st.column_config.NumberColumn("Pick vs ADP", format="%+.1f", width="small", help="Draft Pick # minus ADP (- = reached early, + = fell to you)"),
+                        "vs Pick": st.column_config.NumberColumn("vs Pick", format="%+.1f", width="small", help="Draft Pick # minus Actual Rank (+ = beat draft slot)"),
+                        "GP": st.column_config.NumberColumn("GP", format="%d", width="small", help="NBA games played this season"),
+                        "Avg FPTS": st.column_config.NumberColumn("Avg FPTS", format="%.1f", width="small", help="Per-game fantasy point average"),
+                        "Proj FPTS": st.column_config.NumberColumn("Proj FPTS", format="%.1f", width="small", help="Preseason Sleeper projected FPTS"),
+                        "Healthy +/-/wk": st.column_config.NumberColumn("Hlth +/-/wk", format="%+.1f", width="small", help="Healthy weekly Lock-In surplus vs pick expectation"),
+                        "Injury Drag": st.column_config.NumberColumn("Inj Drag", format="%+.1f", width="small", help="Total FPTS lost to missed weeks above replacement level"),
+                        "Combined Surplus": st.column_config.NumberColumn("WAR +/-", format="%+.1f", width="small", help="Total replacement-adjusted WAR surplus vs pick curve"),
                     }
                 )
-            st.dataframe(p_disp, column_config=col_cfg_t5, width="stretch", hide_index=True)
+            st.dataframe(p_styled, column_config=col_cfg_t5, width="stretch", hide_index=True)
+            render_table_legend(
+                st,
+                [
+                    ("ADP / Rank / vs ADP", "Preseason ADP vs actual rank now (+ vs ADP = beating ADP)"),
+                    ("Pick / Rd.Pk", "Overall draft pick # and Round.Pick slot (e.g. 2.4)"),
+                    ("Avail % / Hlth/wk", "% of weeks played and Lock-In average when healthy"),
+                    ("Surplus", "Value above expected isotonic pick curve for the selected Evaluation Lens"),
+                    ("Verdict", "Diagnoses Elite Steal / Solid Hit vs Injured Talent / Talent Bust"),
+                ],
+                color_key="Emerald/Rose = positive vs negative surplus & ADP deltas; Blue → Emerald = better ADP/Rank/Pick & higher Healthy/wk; Verdict tinted semantically.",
+            )
 
             col_u, col_r = st.columns([1.4, 1.0])
             with col_u:
                 st.markdown('<div class="section-h">Top Undrafted Waiver Gems</div>', unsafe_allow_html=True)
-                st.dataframe(undrafted_df.head(20), width="stretch", hide_index=True)
+                if len(undrafted_df) > 0:
+                    u_src = undrafted_df.head(20)
+                    u_disp = pd.DataFrame(
+                        {
+                            "Player": [f"{r.player_name} ({r.team})" for r in u_src.itertuples(index=False)],
+                            "Owner": u_src["current_owner"],
+                            "GP": u_src["games_played"],
+                            "Avg": u_src["avg_fpts"],
+                            "Wk Lock": u_src["weekly_lockin_avg"],
+                            "Tot Lock": u_src["total_lockin_fpts"],
+                            "WAR": u_src["lockin_war"],
+                            "Rank": u_src["actual_rank_lockin"],
+                            "ADP": u_src["adp_std"],
+                        }
+                    )
+                    u_styled = apply_table_gradients(
+                        u_disp,
+                        seq_cols=["Tot Lock", "WAR", "Wk Lock", "Avg", "GP"],
+                        reverse_cols=["Rank", "ADP"],
+                    )
+                    st.dataframe(
+                        u_styled,
+                        column_config={
+                            "Player": st.column_config.TextColumn("Player", pinned=True, help="Undrafted breakout player and NBA team"),
+                            "Owner": st.column_config.TextColumn("Owner", width="small", help="Current roster owner (or Waivers)"),
+                            "GP": st.column_config.NumberColumn("GP", format="%d", width="small", help="Games played"),
+                            "Avg": st.column_config.NumberColumn("Avg", format="%.1f", width="small", help="Per-game FPTS average"),
+                            "Wk Lock": st.column_config.NumberColumn("Wk Lock", format="%.1f", width="small", help="Weekly best-game Lock-In average"),
+                            "Tot Lock": st.column_config.NumberColumn("Tot Lock", format="%.1f", width="small", help="Cumulative Lock-In FPTS across played weeks"),
+                            "WAR": st.column_config.NumberColumn("WAR", format="%.1f", width="small", help="Cumulative Lock-In points generated above waiver replacement R"),
+                            "Rank": st.column_config.NumberColumn("Rank", format="%.0f", width="small", help="Overall raw Lock-In rank"),
+                            "ADP": st.column_config.NumberColumn("ADP", format="%.1f", width="small", help="Preseason ADP (if listed)"),
+                        },
+                        width="stretch",
+                        hide_index=True,
+                    )
+                    render_table_legend(
+                        st,
+                        [
+                            ("Wk Lock / Tot Lock", "Weekly best-game average and season Lock-In total"),
+                            ("WAR", "Total points generated above waiver replacement baseline R"),
+                            ("Rank / ADP", "Overall raw Lock-In rank vs preseason ADP"),
+                        ],
+                        color_key="Blue → Emerald = higher WAR, Tot Lock, Wk Lock, Avg & better Rank.",
+                    )
+                else:
+                    st.info("No undrafted breakouts found.")
             with col_r:
                 st.markdown('<div class="section-h">Round-by-Round Value</div>', unsafe_allow_html=True)
-                st.dataframe(round_df, width="stretch", hide_index=True)
+                if len(round_df) > 0:
+                    r_disp = pd.DataFrame(
+                        {
+                            "Rd": round_df["round"],
+                            "Picks": round_df["picks"],
+                            "Avail %": round_df["avg_availability_pct"],
+                            "Hlth/wk": round_df["avg_healthy_weekly"],
+                            "Eff Tot": round_df["avg_effective_total"],
+                            "Exp Tot": round_df["expected_effective_total"],
+                            "Hit %": round_df["hit_rate_pct"],
+                        }
+                    )
+                    r_styled = apply_table_gradients(
+                        r_disp,
+                        seq_cols=["Avail %", "Hlth/wk", "Eff Tot", "Exp Tot", "Hit %"],
+                    )
+                    st.dataframe(
+                        r_styled,
+                        column_config={
+                            "Rd": st.column_config.NumberColumn("Rd", format="%d", width="small", help="Draft round"),
+                            "Picks": st.column_config.NumberColumn("Picks", format="%d", width="small", help="Number of picks in round"),
+                            "Avail %": st.column_config.NumberColumn("Avail %", format="%.1f%%", width="small", help="Average availability % in round"),
+                            "Hlth/wk": st.column_config.NumberColumn("Hlth/wk", format="%.2f", width="small", help="Mean healthy weekly Lock-In average"),
+                            "Eff Tot": st.column_config.NumberColumn("Eff Tot", format="%.1f", width="small", help="Actual replacement-adjusted total FPTS"),
+                            "Exp Tot": st.column_config.NumberColumn("Exp Tot", format="%.1f", width="small", help="Expected round total from pick curve"),
+                            "Hit %": st.column_config.NumberColumn("Hit %", format="%.1f%%", width="small", help="% of picks in round beating pick-curve expectations"),
+                        },
+                        width="stretch",
+                        hide_index=True,
+                    )
+                    render_table_legend(
+                        st,
+                        [
+                            ("Eff Tot vs Exp Tot", "Actual replacement-adjusted points vs round pick-curve baseline"),
+                            ("Hit %", "Share of picks in that round returning >=0 WAR surplus"),
+                        ],
+                        color_key="Blue → Emerald = higher round Hit %, Avail %, Hlth/wk & Eff Tot.",
+                    )
 
     # ------------------------------------------------------------------ TAB 6
     with tab6:
@@ -1536,7 +1875,46 @@ def main() -> None:
             t_col, f_col = st.columns(2)
             with t_col:
                 st.markdown("**Tier Calibration Audit**")
-                st.dataframe(pd.DataFrame(rep["tier_calibration"]), width="stretch", hide_index=True)
+                tc_raw = pd.DataFrame(rep["tier_calibration"])
+                mae_col = "v6_mae" if "v6_mae" in tc_raw.columns else ("v5_mae" if "v5_mae" in tc_raw.columns else tc_raw.columns[3])
+                tc_disp = pd.DataFrame(
+                    {
+                        "Tier": tc_raw["tier"],
+                        "Games": tc_raw["n"],
+                        "Avg MAE": tc_raw["season_avg_mae"],
+                        "v6 MAE": tc_raw[mae_col],
+                        "Bias": tc_raw["bias"],
+                        "68% Cov": tc_raw["coverage_68_pct"],
+                    }
+                )
+                tc_styled = apply_table_gradients(
+                    tc_disp,
+                    diverging_cols=["Bias"],
+                    seq_cols=["68% Cov"],
+                    reverse_cols=["v6 MAE", "Avg MAE"],
+                )
+                st.dataframe(
+                    tc_styled,
+                    column_config={
+                        "Tier": st.column_config.TextColumn("Tier", pinned=True, help="Player scoring tier bucket"),
+                        "Games": st.column_config.NumberColumn("Games", format="%d", width="small", help="Out-of-sample evaluation games in tier"),
+                        "Avg MAE": st.column_config.NumberColumn("Avg MAE", format="%.3f", width="small", help="Baseline Season Average Mean Absolute Error"),
+                        "v6 MAE": st.column_config.NumberColumn("v6 MAE", format="%.3f", width="small", help="v6 model Mean Absolute Error (lower is better)"),
+                        "Bias": st.column_config.NumberColumn("Bias", format="%+.3f", width="small", help="Mean prediction error (pred minus actual; closer to 0 is better)"),
+                        "68% Cov": st.column_config.NumberColumn("68% Cov", format="%.1f%%", width="small", help="% of actual games falling inside conformal 16%–84% interval (target ~68%)"),
+                    },
+                    width="stretch",
+                    hide_index=True,
+                )
+                render_table_legend(
+                    st,
+                    [
+                        ("Avg MAE vs v6 MAE", "Mean Absolute Error vs naive Season Avg baseline (lower = more accurate)"),
+                        ("Bias", "Average signed error (Pred - Actual); near 0.000 = well-calibrated"),
+                        ("68% Cov", "Empirical coverage of conformal 16th–84th% interval (~68% ideal)"),
+                    ],
+                    color_key="Blue → Emerald = lower v6 MAE / Avg MAE and higher 68% Cov; Emerald/Rose = positive vs negative Bias.",
+                )
             with f_col:
                 imp_df = pd.DataFrame(rep["feature_importance"]).sort_values("ridge_abs_beta", ascending=True)
                 fig_imp = px.bar(
