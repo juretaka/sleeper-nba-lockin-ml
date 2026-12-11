@@ -591,6 +591,7 @@ def create_app() -> FastAPI:
                     "summary": [],
                     "weekly": [],
                     "matrix": {"managers": [], "values": []},
+                    "opt_matrix": {"managers": [], "values": []},
                 }
             )
         raw_df = _load_logs_cached(cfg)
@@ -601,11 +602,17 @@ def create_app() -> FastAPI:
             history_df=raw_df,
             players_db=snap.players_db,
             scoring=snap.scoring_settings,
+            roster_positions=snap.roster_positions,
         )
         mat_df = mh["matrix_df"]
         matrix_payload = {
             "managers": [str(c) for c in mat_df.columns] if len(mat_df) > 0 else [],
             "values": _sanitize(mat_df.to_numpy().tolist()) if len(mat_df) > 0 else [],
+        }
+        opt_mat_df = mh["opt_matrix_df"]
+        opt_matrix_payload = {
+            "managers": [str(c) for c in opt_mat_df.columns] if len(opt_mat_df) > 0 else [],
+            "values": _sanitize(opt_mat_df.to_numpy().tolist()) if len(opt_mat_df) > 0 else [],
         }
         return _sanitize(
             {
@@ -614,6 +621,7 @@ def create_app() -> FastAPI:
                 "summary": mh["summary_df"],
                 "weekly": mh["weekly_df"],
                 "matrix": matrix_payload,
+                "opt_matrix": opt_matrix_payload,
             }
         )
 

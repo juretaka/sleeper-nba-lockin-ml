@@ -349,6 +349,7 @@ def main(argv: list[str] | None = None) -> int:
             history_df=box_df,
             players_db=snapshot.players_db,
             scoring=snapshot.scoring_settings,
+            roster_positions=snapshot.roster_positions,
         )
         cfg.reports_dir.mkdir(parents=True, exist_ok=True)
         out_p = cfg.reports_dir / "manager_history.json"

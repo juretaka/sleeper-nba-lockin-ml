@@ -28,6 +28,8 @@
     histPlayoffs: false,
     histMetric: "cum_allplay_pct",
     histQuadMode: "skill",
+    optRankMode: "roster",
+    histMatrixMode: "actual",
     draftLens: "combined",
     draftCurveX: "pick",
     draftRoundMax: null,
@@ -1091,8 +1093,10 @@
             <select id="hist-metric-sel" class="st-preset-select">
               <option value="cum_allplay_pct"${state.histMetric === "cum_allplay_pct" ? " selected" : ""}>Cumulative All-Play Win%</option>
               <option value="cum_power_rank"${state.histMetric === "cum_power_rank" ? " selected" : ""}>Historical Power Rank (1 = Best)</option>
+              <option value="cum_opt_allplay_pct"${state.histMetric === "cum_opt_allplay_pct" ? " selected" : ""}>Optimal-Locking All-Play Win%</option>
+              <option value="cum_opt_power_rank"${state.histMetric === "cum_opt_power_rank" ? " selected" : ""}>Optimal-Locking Power Rank (1 = Best)</option>
               <option value="points"${state.histMetric === "points" ? " selected" : ""}>Weekly FPTS Scored</option>
-              <option value="oracle_vs_actual"${state.histMetric === "oracle_vs_actual" ? " selected" : ""}>Actual vs Theoretical Oracle Max (${escapeHtml(state.user)})</option>
+              <option value="oracle_vs_actual"${state.histMetric === "oracle_vs_actual" ? " selected" : ""}>Actual vs Starter &amp; Full-Roster Max (${escapeHtml(state.user)})</option>
               <option value="full_slot_equiv"${state.histMetric === "full_slot_equiv" ? " selected" : ""}>Normalized FPTS (9-Slot Equiv)</option>
               <option value="rolling_3wk_fpts"${state.histMetric === "rolling_3wk_fpts" ? " selected" : ""}>3-Week Rolling Avg FPTS</option>
             </select>
@@ -1117,15 +1121,36 @@
 
         <div class="section-header" style="margin-top:16px;">
           <div>
+            <div class="section-title">Standings If Everyone Locked Optimally</div>
+            <div class="section-sub">Re-simulates every week &amp; H2H matchup under hindsight optimal Lock-In choices (bipartite slot constraints enforced)</div>
+          </div>
+          <div class="segmented" id="hist-opt-mode-seg">
+            <button class="seg-btn${state.optRankMode === "roster" ? " active" : ""}" data-m="roster">Full Roster + Slots (Incl. Bench)</button>
+            <button class="seg-btn${state.optRankMode === "starters" ? " active" : ""}" data-m="starters">Starters Only (Game-Picking)</button>
+          </div>
+        </div>
+        <div id="hist-optimal-table"></div>
+
+        <div class="section-header" style="margin-top:16px;">
+          <div>
             <div class="section-title">Holistic Manager Leaderboard</div>
-            <div class="section-sub">Click any header to sort • Toggle All Columns for all 29 historical &amp; Lock-In Skill metrics</div>
+            <div class="section-sub">Click any header to sort • Toggle All Columns for all 35 historical, slot-max &amp; Lock-In Skill metrics</div>
           </div>
         </div>
         <div id="hist-leaderboard-table"></div>
 
         <details class="pro-details" open>
           <summary>🔥 Round-Robin Head-to-Head Win% Matrix</summary>
-          <div class="pro-details-body"><div id="hist-heatmap-chart" class="chart-box"></div></div>
+          <div class="pro-details-body">
+            <div class="control-bar" style="margin-bottom:8px;">
+              <span class="section-sub">Compare actual pairwise win rates against Optimal-Locking hypotheticals</span>
+              <div class="segmented" id="hist-matrix-seg">
+                <button class="seg-btn${state.histMatrixMode === "actual" ? " active" : ""}" data-mat="actual">Actual Locks</button>
+                <button class="seg-btn${state.histMatrixMode === "optimal" ? " active" : ""}" data-mat="optimal">Optimal Roster Locks</button>
+              </div>
+            </div>
+            <div id="hist-heatmap-chart" class="chart-box"></div>
+          </div>
         </details>
       ` : ""}
     `;
@@ -1159,14 +1184,76 @@
     Charts.plotHistoryTrajectory("hist-traj-chart", data.weekly, state.histMetric, state.user);
     Charts.plotHistoryQuadrant("hist-quad-chart", sum, hasLi ? state.histQuadMode : "vol");
     Charts.plotHistoryLuck("hist-luck-chart", sum);
-    Charts.plotHistoryHeatmap("hist-heatmap-chart", data.matrix);
+
+    function paintHeatmap() {
+      const mData = state.histMatrixMode === "optimal" && data.opt_matrix?.managers?.length
+        ? data.opt_matrix
+        : data.matrix;
+      Charts.plotHistoryHeatmap("hist-heatmap-chart", mData);
+    }
+    paintHeatmap();
+    view.querySelectorAll("#hist-matrix-seg .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.histMatrixMode = b.dataset.mat;
+        view.querySelectorAll("#hist-matrix-seg .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        paintHeatmap();
+      });
+    });
+
+    function paintOptimalStandings() {
+      const isFull = state.optRankMode === "roster";
+      const mapped = sum.map((r) => ({
+        ...r,
+        _opt_rank: isFull ? r.opt_allplay_rank : r.st_opt_allplay_rank,
+        _opt_shift: isFull ? r.opt_rank_delta : r.st_opt_rank_delta,
+        _opt_h2h: isFull ? r.opt_h2h_record : r.st_opt_h2h_record,
+        _opt_ap_pct: isFull ? r.opt_allplay_win_pct : r.st_opt_allplay_win_pct,
+        _opt_avg: isFull ? r.avg_roster_oracle_max : r.avg_oracle_max,
+      }));
+      renderTable({
+        container: "#hist-optimal-table",
+        rows: mapped,
+        defaultSort: { key: "_opt_rank", asc: true },
+        searchable: false,
+        columns: [
+          { key: "_opt_rank", label: "Opt #", type: "rank", grad: "rev", help: "Rank if every manager locked optimally each week" },
+          { key: "allplay_rank", label: "Act #", type: "rank", help: "Actual All-Play rank" },
+          { key: "_opt_shift", label: "Shift", type: "num", signed: true, decimals: 0, grad: "div", help: "Actual Rank minus Optimal Rank (+ = team improves under optimal locking; - = outperformed roster ceiling)" },
+          { key: "manager", label: "Manager", type: "player", pinned: true, help: "Sleeper manager" },
+          { key: "_opt_h2h", label: "Opt H2H", type: "code", sortType: "record", help: "H2H W-L if both sides locked optimally against actual opponents" },
+          { key: "h2h_record", label: "Act H2H", type: "code", sortType: "record", help: "Actual H2H W-L record" },
+          { key: "_opt_ap_pct", label: "Opt AP%", type: "bar", barMax: 100, suffix: "%", decimals: 1, help: "Round-Robin All-Play Win% under optimal locking" },
+          { key: "allplay_win_pct", label: "Act AP%", type: "pct", decimals: 1, help: "Actual Round-Robin All-Play Win%" },
+          { key: "_opt_avg", label: "Opt Avg", type: "num", decimals: 1, grad: "seq", help: "Mean weekly Oracle ceiling (Full-Roster+Slots vs Starters-Only)" },
+          { key: "avg_fpts", label: "Act Avg", type: "num", decimals: 1, grad: "seq", help: "Mean actual weekly FPTS scored" },
+          { key: "pts_left_per_wk", label: "Timing Left", type: "num", decimals: 1, grad: "rev", help: "Weekly points left by locking suboptimal games among started players" },
+          { key: "bench_swap_left_wk", label: "Bench Left", type: "num", decimals: 1, grad: "rev", help: "Extra weekly points left on the bench via legal positional lineup swaps" },
+          { key: "roster_capture_pct", label: "Full Cap%", type: "pct", decimals: 1, grad: "seq", help: "Actual weekly FPTS divided by Full-Roster Slot-Constrained Max %" },
+        ],
+        legend: [
+          ["Full Roster + Slots", "Uses Hungarian bipartite matching across ALL starters + bench enforcing league slots (PG, SG, G, SF, PF, F, C, UTIL, UTIL)"],
+          ["Starters Only", "Locks each already-started player's best NBA game of the week (isolates pure Lock-In timing)"],
+          ["Shift", "Actual Rank minus Optimal Rank (+ climbs with optimal locks; - drops when peers unlock hidden ceiling)"],
+          ["Timing Left vs Bench Left", "Points missed on started players' games vs legal bench-player upgrades under slot rules"],
+        ],
+        colorKey: "Emerald/Rose on Shift (+ moves up if optimal, - outperformed ceiling); Blue → Emerald = top Opt #/Opt Avg/Full Cap% (lower Left is better).",
+      });
+    }
+    paintOptimalStandings();
+    view.querySelectorAll("#hist-opt-mode-seg .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.optRankMode = b.dataset.m;
+        view.querySelectorAll("#hist-opt-mode-seg .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        paintOptimalStandings();
+      });
+    });
 
     renderTable({
       container: "#hist-leaderboard-table",
       rows: sum,
       defaultSort: { key: "allplay_rank", asc: true },
       searchPlaceholder: "Filter manager...",
-      allColsLabel: "All 29 Stats Columns",
+      allColsLabel: "All 35 Stats Columns",
       columns: [
         { key: "allplay_rank", label: "#", type: "rank", grad: "rev", help: "Round-Robin All-Play rank (#1 = best vs every opponent weekly)" },
         { key: "manager", label: "Manager", type: "player", pinned: true, help: "Sleeper manager" },
@@ -1198,6 +1285,12 @@
         { key: "high_week", label: "Best", type: "num", decimals: 1, optional: true, grad: "seq", help: "Highest single-week score" },
         { key: "low_week", label: "Worst", type: "num", decimals: 1, optional: true, grad: "seq", help: "Lowest single-week score" },
         { key: "weekly_highs", label: "#1s", type: "rank", optional: true, grad: "seq", help: "Weeks leading the league in scoring" },
+        { key: "avg_roster_oracle_max", label: "Full Max", type: "num", decimals: 1, optional: true, grad: "seq", help: "Slot-constrained optimal weekly max across all starters + bench" },
+        { key: "bench_swap_left_wk", label: "Bench Left", type: "num", decimals: 1, optional: true, grad: "rev", help: "Extra weekly pts left on bench (lower = better)" },
+        { key: "opt_allplay_rank", label: "Opt #", type: "rank", optional: true, grad: "rev", help: "Optimal-locking All-Play rank" },
+        { key: "opt_allplay_win_pct", label: "Opt AP%", type: "pct", decimals: 1, optional: true, grad: "seq", help: "Optimal-locking All-Play Win%" },
+        { key: "opt_h2h_record", label: "Opt H2H", type: "code", sortType: "record", optional: true, help: "Optimal-locking H2H record" },
+        { key: "opt_rank_delta", label: "Shift", type: "num", signed: true, decimals: 0, optional: true, grad: "div", help: "Actual Rank minus Optimal Rank" },
       ],
       legend: [
         ["AP % & Luck", "All-Play Win% = schedule-free strength vs every team weekly; Luck = Actual W minus Expected W"],

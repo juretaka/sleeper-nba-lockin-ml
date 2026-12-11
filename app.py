@@ -1210,6 +1210,7 @@ def main() -> None:
                 history_df=raw_df,
                 players_db=snapshot.players_db,
                 scoring=snapshot.scoring_settings,
+                roster_positions=snapshot.roster_positions,
             )
             sum_df = mh["summary_df"]
             wdf = mh["weekly_df"]

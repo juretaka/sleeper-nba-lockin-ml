@@ -148,13 +148,23 @@
         return;
       }
       const x = sel.map((r) => r.period_label);
-      const traces = [
-        { x, y: sel.map((r) => Number(r.oracle_max_pts)), name: "Theoretical Oracle Max", mode: "lines+markers", line: { color: "#38BDF8", width: 2.5, dash: "dash" } },
+      const traces = [];
+      if (sel.some((r) => r.roster_oracle_max_pts !== null && r.roster_oracle_max_pts !== undefined)) {
+        traces.push({
+          x,
+          y: sel.map((r) => Number(r.roster_oracle_max_pts ?? r.oracle_max_pts)),
+          name: "Full-Roster Legal Max (Incl. Bench)",
+          mode: "lines+markers",
+          line: { color: "#A78BFA", width: 2.2, dash: "dot" },
+        });
+      }
+      traces.push(
+        { x, y: sel.map((r) => Number(r.oracle_max_pts)), name: "Starter Oracle Max", mode: "lines+markers", line: { color: "#38BDF8", width: 2.5, dash: "dash" } },
         { x, y: sel.map((r) => Number(r.points)), name: "Actual Lock-In Score", mode: "lines+markers", fill: "tonexty", fillcolor: "rgba(56,189,248,0.12)", line: { color: "#10B981", width: 3.2 } },
-        { x, y: sel.map((r) => Number(r.passive_pts)), name: "Passive Final-Game Baseline", mode: "lines+markers", line: { color: "#94A3B8", width: 2, dash: "dot" } },
-      ];
+        { x, y: sel.map((r) => Number(r.passive_pts)), name: "Passive Final-Game Baseline", mode: "lines+markers", line: { color: "#94A3B8", width: 2, dash: "dot" } }
+      );
       global.Plotly.newPlot(elId, traces, makeLayout({
-        title: { text: `${myTeamName}: Actual Lock-In vs Theoretical Max & Passive`, font: { size: 14, color: "#F1F5F9" }, x: 0.02 },
+        title: { text: `${myTeamName}: Actual vs Starter Max, Full-Roster Slot Max & Passive`, font: { size: 14, color: "#F1F5F9" }, x: 0.02 },
         xaxis: { type: "category", automargin: true },
         yaxis: { type: "linear", title: "Weekly FPTS" },
         height: 360,
@@ -167,6 +177,8 @@
     const metaMap = {
       cum_allplay_pct: ["Cumulative All-Play Win%", "All-Play Win %", false],
       cum_power_rank: ["Historical Power Rank (1 = Best)", "All-Play Rank", true],
+      cum_opt_allplay_pct: ["Optimal-Locking All-Play Win%", "Optimal All-Play Win %", false],
+      cum_opt_power_rank: ["Optimal-Locking Power Rank (1 = Best)", "Optimal Rank", true],
       points: ["Weekly FPTS Scored", "Weekly FPTS", false],
       full_slot_equiv: ["Normalized FPTS (9-Slot Equiv)", "Normalized 9-Slot FPTS", false],
       rolling_3wk_fpts: ["3-Week Rolling Avg FPTS", "3-Wk Avg FPTS", false],

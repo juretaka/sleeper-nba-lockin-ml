@@ -619,7 +619,11 @@ def test_web_api_endpoints_and_static_assets():
 
     r_hist = client.get("/api/history", params={"season": "current"})
     assert r_hist.status_code == 200
-    assert "summary" in r_hist.json() and "matrix" in r_hist.json()
+    h_json = r_hist.json()
+    assert "summary" in h_json and "matrix" in h_json and "opt_matrix" in h_json
+    if h_json["summary"]:
+        assert "opt_allplay_rank" in h_json["summary"][0]
+        assert "avg_roster_oracle_max" in h_json["summary"][0]
 
     r_draft = client.get("/api/draft")
     assert r_draft.status_code == 200
@@ -628,3 +632,84 @@ def test_web_api_endpoints_and_static_assets():
     r_bt = client.get("/api/backtest")
     assert r_bt.status_code == 200
     assert "ready" in r_bt.json()
+
+
+def test_manager_history_optimal_locking_bench_and_slot_constraints():
+    players_db = {
+        "pg_star": PlayerInfo("pg_star", "Guard A", "guard a", "NYK", ("PG",), None, "ACT"),
+        "c_star": PlayerInfo("c_star", "Center A", "center a", "DEN", ("C",), None, "ACT"),
+        "c_bench_big": PlayerInfo("c_bench_big", "Bench Center", "bench center", "MEM", ("C",), None, "ACT"),
+        "pg_bench_up": PlayerInfo("pg_bench_up", "Bench Guard", "bench guard", "SAC", ("PG",), None, "ACT"),
+        "opp_pg": PlayerInfo("opp_pg", "Opp PG", "opp pg", "BOS", ("PG",), None, "ACT"),
+        "opp_c": PlayerInfo("opp_c", "Opp C", "opp c", "MIA", ("C",), None, "ACT"),
+    }
+    # 2026 Wk 1 (no bonuses: pts < 40 and no 10+ DD/TD? Remember 1pt=0.5, wait 30 pts -> 15 FPTS, 40p bonus is >=40 pts)
+    # Keep stats purely in points < 38:
+    # guard a: [20pts=10.0, 24pts=12.0] -> max 12.0
+    # center a: [10pts=5.0, 36pts=18.0] -> max 18.0
+    # bench center: [32pts=16.0] -> CANNOT legally replace guard a (12.0) when slots=['PG','C'] because center a already holds 18.0!
+    # bench guard: [30pts=15.0] -> CAN legally upgrade PG slot (15.0 vs 12.0, +3.0)!
+    # So Manager A ("MisLocker"): started pg_star (locked 10.0) & c_star (locked 5.0) => Actual=15.0, Starter Oracle=12+18=30.0, Full Roster Slot Oracle=15+18=33.0!
+    # Notice if slot constraints were ignored, bench center (16.0) would push Full Roster Oracle to 16+18=34.0 instead of 33.0!
+    # Manager B ("GoodLocker"): started opp_pg (locked 20pts=10.0, max 10.0) & opp_c (locked 24pts=12.0, max 12.0) => Actual=22.0, Starter Oracle=22.0, Full Roster Oracle=22.0!
+    hist_df = pd.DataFrame(
+        [
+            {"game_id": "a1", "game_date": "2026-10-21", "season": 2026, "player_id": "pg_star", "player_name": "Guard A", "player_key": "guard a", "team": "NYK", "opponent": "BOS", "home": 1.0, "minutes": 30, "pts": 20, "reb": 0, "ast": 0, "stl": 0, "blk": 0, "fg3m": 0, "tov": 0},
+            {"game_id": "a2", "game_date": "2026-10-23", "season": 2026, "player_id": "pg_star", "player_name": "Guard A", "player_key": "guard a", "team": "NYK", "opponent": "ORL", "home": 1.0, "minutes": 30, "pts": 24, "reb": 0, "ast": 0, "stl": 0, "blk": 0, "fg3m": 0, "tov": 0},
+            {"game_id": "c1", "game_date": "2026-10-21", "season": 2026, "player_id": "c_star", "player_name": "Center A", "player_key": "center a", "team": "DEN", "opponent": "LAL", "home": 1.0, "minutes": 30, "pts": 10, "reb": 0, "ast": 0, "stl": 0, "blk": 0, "fg3m": 0, "tov": 0},
+            {"game_id": "c2", "game_date": "2026-10-23", "season": 2026, "player_id": "c_star", "player_name": "Center A", "player_key": "center a", "team": "DEN", "opponent": "PHX", "home": 1.0, "minutes": 32, "pts": 36, "reb": 0, "ast": 0, "stl": 0, "blk": 0, "fg3m": 0, "tov": 0},
+            {"game_id": "bc1", "game_date": "2026-10-22", "season": 2026, "player_id": "c_bench_big", "player_name": "Bench Center", "player_key": "bench center", "team": "MEM", "opponent": "DAL", "home": 1.0, "minutes": 28, "pts": 32, "reb": 0, "ast": 0, "stl": 0, "blk": 0, "fg3m": 0, "tov": 0},
+            {"game_id": "bg1", "game_date": "2026-10-22", "season": 2026, "player_id": "pg_bench_up", "player_name": "Bench Guard", "player_key": "bench guard", "team": "SAC", "opponent": "UTA", "home": 1.0, "minutes": 28, "pts": 30, "reb": 0, "ast": 0, "stl": 0, "blk": 0, "fg3m": 0, "tov": 0},
+            {"game_id": "op1", "game_date": "2026-10-21", "season": 2026, "player_id": "opp_pg", "player_name": "Opp PG", "player_key": "opp pg", "team": "BOS", "opponent": "NYK", "home": 0.0, "minutes": 30, "pts": 20, "reb": 0, "ast": 0, "stl": 0, "blk": 0, "fg3m": 0, "tov": 0},
+            {"game_id": "oc1", "game_date": "2026-10-21", "season": 2026, "player_id": "opp_c", "player_name": "Opp C", "player_key": "opp c", "team": "MIA", "opponent": "DET", "home": 1.0, "minutes": 30, "pts": 24, "reb": 0, "ast": 0, "stl": 0, "blk": 0, "fg3m": 0, "tov": 0},
+        ]
+    )
+    weekly_records = [
+        {
+            "season": "2026", "league_id": "L1", "week": 1, "is_playoff": False,
+            "owner_id": "uA", "manager": "MisLocker", "roster_id": 1, "matchup_id": 1,
+            "points": 15.0, "opp_points": 22.0, "h2h_win": 0.0,
+            "active_slots": 2, "total_slots": 2, "optimal_points": 15.0,
+            "starters": ["pg_star", "c_star"], "starters_points": [10.0, 5.0],
+            "players": ["pg_star", "c_star", "c_bench_big", "pg_bench_up"],
+        },
+        {
+            "season": "2026", "league_id": "L1", "week": 1, "is_playoff": False,
+            "owner_id": "uB", "manager": "GoodLocker", "roster_id": 2, "matchup_id": 1,
+            "points": 22.0, "opp_points": 15.0, "h2h_win": 1.0,
+            "active_slots": 2, "total_slots": 2, "optimal_points": 22.0,
+            "starters": ["opp_pg", "opp_c"], "starters_points": [10.0, 12.0],
+            "players": ["opp_pg", "opp_c"],
+        },
+    ]
+
+    res = analyze_manager_history(
+        weekly_records,
+        season_filter="current",
+        history_df=hist_df,
+        players_db=players_db,
+        roster_positions=["PG", "C", "BN", "BN"],
+    )
+    sdf = res["summary_df"]
+    opt_mat = res["opt_matrix_df"]
+
+    mis = sdf[sdf["manager"] == "MisLocker"].iloc[0]
+    good = sdf[sdf["manager"] == "GoodLocker"].iloc[0]
+
+    # Actual: GoodLocker (#1, 22.0) beat MisLocker (#2, 15.0)
+    assert good["allplay_rank"] == 1
+    assert mis["allplay_rank"] == 2
+
+    # Slot-constrained Full Roster Max: PG=BenchGuard(15.0) + C=CenterA(18.0) = 33.0 (BenchCenter 16.0 blocked by slot rules!)
+    assert mis["avg_oracle_max"] == 30.0
+    assert mis["avg_roster_oracle_max"] == 33.0
+    assert mis["bench_swap_left_wk"] == 3.0
+
+    # Under Optimal Locking, MisLocker jumps from #2 -> #1 (Shift = +1) and flips H2H to 1-0!
+    assert mis["opt_allplay_rank"] == 1
+    assert mis["opt_rank_delta"] == 1
+    assert mis["opt_h2h_record"] == "1-0"
+    assert good["opt_allplay_rank"] == 2
+    assert good["opt_rank_delta"] == -1
+    assert good["opt_h2h_record"] == "0-1"
+    assert opt_mat.loc["MisLocker", "GoodLocker"] == 100.0

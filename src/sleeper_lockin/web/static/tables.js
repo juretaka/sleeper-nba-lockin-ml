@@ -160,7 +160,7 @@
       if (col.type === "checkbox") {
         return { min: 52, ideal: 56, max: 64, flex: 0 };
       }
-      const hdrW = measureTextPx(col.label, headerFont) + 26;
+      const hdrW = measureTextPx(String(col.label || "").toUpperCase(), headerFont) + 32;
       const cFont = (col.type === "num" || col.type === "pct" || col.type === "rank" || col.type === "code") ? numFont : textFont;
       let maxValW = 0;
       for (const r of sampleRows) {
@@ -171,8 +171,8 @@
       }
 
       if (col.type === "rank") {
-        const w = Math.max(44, Math.ceil(Math.max(hdrW, maxValW + 18)));
-        return { min: w, ideal: w, max: Math.max(w, 64), flex: 0 };
+        const w = Math.max(54, Math.ceil(Math.max(hdrW, maxValW + 18)));
+        return { min: w, ideal: w, max: Math.max(w, 72), flex: 0 };
       }
       if (col.type === "code") {
         const w = Math.max(54, Math.ceil(Math.max(hdrW, maxValW + 20)));
