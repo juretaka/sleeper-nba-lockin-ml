@@ -1,0 +1,241 @@
+"""Unified CLI and end-to-end daily/training pipelines."""
+
+from __future__ import annotations
+
+import argparse
+from datetime import date, datetime, timedelta
+from typing import Mapping
+
+import pandas as pd
+
+from sleeper_lockin.brief import generate_daily_outputs
+from sleeper_lockin.config import SuiteConfig, load_config
+from sleeper_lockin.data.espn import fetch_schedule_range, sync_season_game_logs
+from sleeper_lockin.data.sleeper import LeagueSnapshot, SleeperClient
+from sleeper_lockin.engine.backtest import run_walk_forward_backtest
+from sleeper_lockin.engine.lockin_dp import analyze_matchup
+from sleeper_lockin.engine.power_rankings import simulate_league_season
+from sleeper_lockin.engine.trades import compute_ros_valuations
+from sleeper_lockin.engine.waivers import rank_waiver_targets
+from sleeper_lockin.model import LockInHybridModel
+
+
+def get_week_date_bounds(season_start_date: str, week: int) -> tuple[str, str]:
+    """Return (monday_yyyy_mm_dd, sunday_yyyy_mm_dd) for Sleeper NBA fantasy week."""
+    start_dt = datetime.strptime(season_start_date, "%Y-%m-%d").date()
+    week1_mon = start_dt - timedelta(days=start_dt.weekday())
+    mon = week1_mon + timedelta(days=7 * (week - 1))
+    sun = mon + timedelta(days=6)
+    return mon.strftime("%Y-%m-%d"), sun.strftime("%Y-%m-%d")
+
+
+def load_combined_game_logs(cfg: SuiteConfig) -> pd.DataFrame:
+    frames: list[pd.DataFrame] = []
+    for p in (cfg.game_logs_25_26_path, cfg.game_logs_26_27_path):
+        if p.exists():
+            df = pd.read_parquet(p)
+            df["game_date"] = pd.to_datetime(df["game_date"])
+            frames.append(df)
+    if not frames:
+        raise FileNotFoundError(
+            "No game log parquet files found. Run `python -m sleeper_lockin fetch-data` first."
+        )
+    return pd.concat(frames, ignore_index=True)
+
+
+def run_fetch_data(cfg: SuiteConfig, include_prev_season: bool = True) -> dict[str, int]:
+    """Sync 2025-26 and 2026-27 ESPN boxscores into local Parquet files."""
+    counts: dict[str, int] = {}
+    if include_prev_season:
+        # 2025-26 NBA regular season (Oct 21, 2025 - Apr 12, 2026)
+        df25 = sync_season_game_logs(
+            season_label=2025,
+            start_date="2025-10-21",
+            end_date="2026-04-12",
+            parquet_path=cfg.game_logs_25_26_path,
+            cache_dir=cfg.cache_dir,
+        )
+        counts["2025-26"] = len(df25)
+
+    today_str = date.today().strftime("%Y-%m-%d")
+    start_26 = "2026-10-20"
+    if today_str >= start_26:
+        df26 = sync_season_game_logs(
+            season_label=2026,
+            start_date=start_26,
+            end_date=today_str,
+            parquet_path=cfg.game_logs_26_27_path,
+            cache_dir=cfg.cache_dir,
+        )
+        counts["2026-27"] = len(df26)
+    return counts
+
+
+def run_train(cfg: SuiteConfig, scoring: Mapping[str, float] | None = None) -> LockInHybridModel:
+    """Train v5 production model on all synced game logs and save artifacts."""
+    raw_df = load_combined_game_logs(cfg)
+    model = LockInHybridModel(seed=cfg.seed).fit_production(raw_df, scoring=scoring)
+    model.save(cfg.model_path, cfg.model_meta_path)
+    return model
+
+
+def run_backtest(cfg: SuiteConfig, scoring: Mapping[str, float] | None = None) -> dict:
+    """Run walk-forward backtest and save JSON report."""
+    raw_df = load_combined_game_logs(cfg)
+    return run_walk_forward_backtest(
+        raw_df=raw_df,
+        scoring=scoring,
+        report_path=cfg.backtest_report_path,
+        seed=cfg.seed,
+    )
+
+
+def run_daily_pipeline(
+    cfg: SuiteConfig,
+    week: int | None = None,
+    locked_overrides: Mapping[str, bool] | None = None,
+    sync_recent_boxscores: bool = True,
+) -> dict:
+    """Execute live sync, Lock-In matchup analysis, waivers, ROS/playoffs, and brief outputs."""
+    if sync_recent_boxscores:
+        run_fetch_data(cfg, include_prev_season=not cfg.game_logs_25_26_path.exists())
+
+    if not cfg.model_path.exists():
+        model = run_train(cfg)
+    else:
+        model = LockInHybridModel.load(cfg.model_path)
+
+    client = SleeperClient(cache_dir=cfg.cache_dir)
+    snapshot: LeagueSnapshot = client.get_league_snapshot(cfg.league_id, week=week)
+    my_team = snapshot.find_team_by_username(cfg.username)
+    opp_team = snapshot.find_opponent(my_team.roster_id)
+
+    raw_df = load_combined_game_logs(cfg)
+    wk_start, wk_end = get_week_date_bounds(snapshot.season_start_date, snapshot.week)
+    next_start, next_end = get_week_date_bounds(snapshot.season_start_date, snapshot.week + 1)
+    po_start, _ = get_week_date_bounds(snapshot.season_start_date, snapshot.playoff_week_start)
+    _, po_end = get_week_date_bounds(snapshot.season_start_date, snapshot.playoff_week_start + 2)
+
+    week_sched = fetch_schedule_range(
+        wk_start, wk_end, cache_path=cfg.cache_dir / f"sched_wk_{snapshot.week}.parquet", cache_ttl_hours=1.0
+    )
+    next_sched = fetch_schedule_range(
+        next_start, next_end, cache_path=cfg.cache_dir / f"sched_wk_{snapshot.week + 1}.parquet", cache_ttl_hours=6.0
+    )
+    future_sched = fetch_schedule_range(
+        wk_start, po_end, cache_path=cfg.cache_dir / f"sched_ros_{snapshot.season}.parquet", cache_ttl_hours=12.0
+    )
+
+    matchup = analyze_matchup(
+        my_team=my_team,
+        opp_team=opp_team,
+        snapshot=snapshot,
+        history_df=raw_df,
+        week_schedule_df=week_sched,
+        model=model,
+        locked_overrides=locked_overrides,
+        n_sims=cfg.n_sims,
+        seed=cfg.seed,
+    )
+
+    opp_draws = matchup["opp"]["total_draws"] if matchup["opp"] else None
+    waiver_df = rank_waiver_targets(
+        snapshot=snapshot,
+        history_df=raw_df,
+        week_schedule_df=week_sched,
+        next_week_schedule_df=next_sched,
+        model=model,
+        my_analysis=matchup["my"],
+        opp_draws=opp_draws,
+        n_sims=cfg.n_sims,
+        seed=cfg.seed,
+    )
+
+    ros_df = compute_ros_valuations(
+        history_df=raw_df,
+        future_schedule_df=future_sched,
+        playoff_start_date=po_start,
+        playoff_end_date=po_end,
+        snapshot=snapshot,
+        model=model,
+        seed=cfg.seed,
+    )
+
+    rankings_df = simulate_league_season(
+        snapshot=snapshot,
+        ros_df=ros_df,
+        client=client,
+        n_sims=cfg.season_sims,
+        seed=cfg.seed,
+    )
+
+    outputs = generate_daily_outputs(
+        snapshot=snapshot,
+        matchup=matchup,
+        waiver_df=waiver_df,
+        rankings_df=rankings_df,
+        reports_dir=cfg.reports_dir,
+        docs_dir=cfg.docs_dir,
+    )
+
+    return {
+        "snapshot": snapshot,
+        "matchup": matchup,
+        "waiver_df": waiver_df,
+        "ros_df": ros_df,
+        "rankings_df": rankings_df,
+        "outputs": outputs,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="sleeper-lockin", description="Sleeper NBA Lock-In ML Suite")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_fetch = sub.add_parser("fetch-data", help="Sync 2025-26 and 2026-27 NBA boxscores from ESPN")
+    p_fetch.add_argument("--current-only", action="store_true", help="Only sync 2026-27 season")
+
+    sub.add_parser("train", help="Train v5 model and save artifacts")
+    sub.add_parser("backtest", help="Run walk-forward backtest and save report")
+
+    p_daily = sub.add_parser("run-daily", help="Run live matchup, waiver, rankings & brief outputs")
+    p_daily.add_argument("--league", default=None, help="Sleeper league ID")
+    p_daily.add_argument("--user", default=None, help="Sleeper display name")
+    p_daily.add_argument("--week", type=int, default=None, help="Fantasy week override")
+    p_daily.add_argument("--no-sync", action="store_true", help="Skip ESPN boxscore refresh")
+
+    p_all = sub.add_parser("all", help="Fetch data, train, backtest, and run daily pipeline")
+    p_all.add_argument("--league", default=None, help="Sleeper league ID")
+    p_all.add_argument("--user", default=None, help="Sleeper display name")
+
+    args = parser.parse_args(argv)
+    cfg = load_config(
+        league_id=getattr(args, "league", None),
+        username=getattr(args, "user", None),
+    )
+
+    if args.command == "fetch-data":
+        counts = run_fetch_data(cfg, include_prev_season=not args.current_only)
+        print(f"Synced game logs: {counts}")
+    elif args.command == "train":
+        m = run_train(cfg)
+        print(f"Trained v5 model -> {cfg.model_path} | rows={m.metadata_.get('n_training_rows')} | tier_scales={m.tier_scales_}")
+    elif args.command == "backtest":
+        rep = run_backtest(cfg)
+        print(f"Backtest ({rep['eval_season']}, n={rep['n_eval_games']:,}): {rep['metrics']}")
+        print(f"Lock-In Policy: {rep['lockin_policy']}")
+    elif args.command == "run-daily":
+        res = run_daily_pipeline(cfg, week=args.week, sync_recent_boxscores=not args.no_sync)
+        wp = res["matchup"]["win_prob"]
+        print(f"Week {res['snapshot'].week} | Win%={wp*100:.1f}% | Brief -> {res['outputs']['md']}")
+    elif args.command == "all":
+        counts = run_fetch_data(cfg, include_prev_season=True)
+        print(f"Synced: {counts}")
+        m = run_train(cfg)
+        print(f"Trained: {m.metadata_.get('n_training_rows')} rows")
+        rep = run_backtest(cfg)
+        print(f"Backtest: {rep['metrics']} | {rep['lockin_policy']}")
+        res = run_daily_pipeline(cfg, sync_recent_boxscores=False)
+        wp = res["matchup"]["win_prob"]
+        print(f"Daily complete: Win%={wp*100:.1f}% -> {res['outputs']['html']}")
+    return 0

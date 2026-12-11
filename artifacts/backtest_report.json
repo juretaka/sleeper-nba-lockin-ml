@@ -1,0 +1,113 @@
+{
+  "eval_season": 2025,
+  "n_eval_games": 21692,
+  "n_player_weeks": 6777,
+  "runtime_sec": 20.82,
+  "metrics": {
+    "season_avg_mae": 5.278,
+    "v5_mae": 5.096,
+    "season_avg_rmse": 6.841,
+    "v5_rmse": 6.547,
+    "overall_68_coverage_pct": 68.3
+  },
+  "tier_calibration": [
+    {
+      "tier": "Bench (<12)",
+      "n": 10149,
+      "season_avg_mae": 4.811,
+      "v5_mae": 4.538,
+      "bias": -0.216,
+      "coverage_68_pct": 68.0
+    },
+    {
+      "tier": "Rotation (12-22)",
+      "n": 8827,
+      "season_avg_mae": 5.403,
+      "v5_mae": 5.287,
+      "bias": 0.031,
+      "coverage_68_pct": 68.6
+    },
+    {
+      "tier": "Starter (22-32)",
+      "n": 2519,
+      "season_avg_mae": 6.439,
+      "v5_mae": 6.398,
+      "bias": 0.059,
+      "coverage_68_pct": 69.2
+    },
+    {
+      "tier": "Star (32+)",
+      "n": 195,
+      "season_avg_mae": 8.894,
+      "v5_mae": 8.717,
+      "bias": -0.732,
+      "coverage_68_pct": 62.6
+    }
+  ],
+  "lockin_policy": {
+    "passive_fpts": 13.89,
+    "naive_fpts": 17.1,
+    "v5_dp_fpts": 17.49,
+    "oracle_fpts": 19.01,
+    "edge_vs_passive": 3.6,
+    "edge_vs_naive": 0.39,
+    "diff_rate_pct": 18.9,
+    "diff_win_rate_pct": 64.7,
+    "tier_edge_vs_naive": {
+      "Bench (<12)": 0.36,
+      "Rotation (12-22)": 0.45,
+      "Starter (22-32)": 0.37,
+      "Star (32+)": -0.07
+    }
+  },
+  "feature_importance": [
+    {
+      "feature": "teammate_fpts_vacuum",
+      "ridge_abs_beta": 2.0385
+    },
+    {
+      "feature": "vacuum_x_base",
+      "ridge_abs_beta": 1.1705
+    },
+    {
+      "feature": "fpts_per_min",
+      "ridge_abs_beta": 0.4287
+    },
+    {
+      "feature": "opp_def_x_base",
+      "ridge_abs_beta": 0.3669
+    },
+    {
+      "feature": "days_rest",
+      "ridge_abs_beta": 0.3082
+    },
+    {
+      "feature": "opp_pace_ewma",
+      "ridge_abs_beta": 0.2847
+    },
+    {
+      "feature": "ewma_5g_fpts",
+      "ridge_abs_beta": 0.2522
+    },
+    {
+      "feature": "opp_def_mult",
+      "ridge_abs_beta": 0.218
+    },
+    {
+      "feature": "team_pace_ewma",
+      "ridge_abs_beta": 0.1861
+    },
+    {
+      "feature": "opp_rim_protector_out",
+      "ridge_abs_beta": 0.1373
+    },
+    {
+      "feature": "is_home",
+      "ridge_abs_beta": 0.0707
+    },
+    {
+      "feature": "ewma_minutes",
+      "ridge_abs_beta": 0.0469
+    }
+  ]
+}

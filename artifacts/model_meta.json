@@ -1,0 +1,42 @@
+{
+  "version": "v5",
+  "trained_at_utc": "2026-12-11T19:35:26.759971+00:00",
+  "n_training_rows": 32338,
+  "seasons": [
+    2025,
+    2026
+  ],
+  "date_min": "2025-10-24",
+  "date_max": "2026-12-10",
+  "features": [
+    "season_avg_fpts",
+    "star_hinge_24",
+    "ewma_5g_fpts",
+    "ewma_10g_fpts",
+    "rolling_std_10g",
+    "ewma_minutes",
+    "fpts_per_min",
+    "games_played_prior",
+    "is_home",
+    "days_rest",
+    "team_is_b2b",
+    "opp_is_b2b",
+    "games_last_7d",
+    "is_altitude_b2b",
+    "opp_def_mult",
+    "opp_def_x_base",
+    "team_pace_ewma",
+    "opp_pace_ewma",
+    "teammate_fpts_vacuum",
+    "vacuum_x_base",
+    "opp_rim_protector_out",
+    "is_nba_cup",
+    "cup_x_star"
+  ],
+  "tier_scales": {
+    "0": 1.0436,
+    "1": 1.0196,
+    "2": 1.0386,
+    "3": 1.1252
+  }
+}
