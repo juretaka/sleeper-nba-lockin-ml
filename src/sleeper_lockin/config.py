@@ -61,7 +61,7 @@ class SuiteConfig:
 
     @property
     def model_path(self) -> Path:
-        return self.artifacts_dir / "model_v5.joblib"
+        return self.artifacts_dir / "model_v6.joblib"
 
     @property
     def model_meta_path(self) -> Path:

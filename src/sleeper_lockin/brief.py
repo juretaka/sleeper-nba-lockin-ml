@@ -153,8 +153,8 @@ def generate_daily_outputs(
         if len(my_grade_row) > 0:
             mg = my_grade_row.iloc[0]
             lines.append(
-                f"- **{my_team.display_name} Draft Grade:** **{mg['grade']}** "
-                f"(#{int(mg['draft_rank'])} | Surplus: **{mg['total_surplus_fpts']:+.1f}** Lock-In FPTS | Hit Rate: {mg['hit_rate_pct']:.1f}%)"
+                f"- **{my_team.display_name} Draft Grade:** **{mg['grade']}** (Healthy Talent Grade: **{mg.get('healthy_grade', mg['grade'])}**) "
+                f"| Combined Surplus: **{mg['combined_surplus_fpts']:+.1f}** | Avg Avail: {mg['avg_availability_pct']:.1f}% | Injury Drag: {mg['total_injury_drag_fpts']:+.1f}"
             )
             lines.append(f"- **Best Pick:** {mg['best_steal']} | **Biggest Miss:** {mg['biggest_bust']}")
         top_steals = draft_analysis["summary"].get("top_steals", [])[:3]
@@ -241,13 +241,14 @@ def generate_daily_outputs(
             hi = " class='me-row'" if r.manager == my_team.display_name else ""
             d_rows.append(
                 f"<tr{hi}><td>{r.draft_rank}</td><td><b>{html.escape(str(r.manager))}</b></td>"
-                f"<td><b>{html.escape(str(r.grade))}</b></td><td>{r.total_surplus_fpts:+.1f}</td><td>{r.hit_rate_pct:.0f}%</td></tr>"
+                f"<td><b>{html.escape(str(r.grade))}</b> <small class='muted'>({html.escape(str(getattr(r, 'healthy_grade', r.grade)))})</small></td>"
+                f"<td>{r.combined_surplus_fpts:+.1f}</td><td>{r.avg_availability_pct:.0f}%</td></tr>"
             )
         draft_card_html = f"""
-  <h2>Draft &amp; ADP Grades</h2>
+  <h2>Draft &amp; ADP Grades (Combined / Healthy)</h2>
   <div class="card">
     <table>
-      <thead><tr><th>#</th><th>Manager</th><th>Grade</th><th>Surplus</th><th>Hit%</th></tr></thead>
+      <thead><tr><th>#</th><th>Manager</th><th>Grade</th><th>WAR Surplus</th><th>Avail%</th></tr></thead>
       <tbody>{"".join(d_rows)}</tbody>
     </table>
   </div>"""

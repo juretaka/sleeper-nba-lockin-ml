@@ -45,17 +45,21 @@ def load_combined_game_logs(cfg: SuiteConfig) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
-def run_fetch_data(cfg: SuiteConfig, include_prev_season: bool = True) -> dict[str, int]:
+def run_fetch_data(
+    cfg: SuiteConfig,
+    include_prev_season: bool = True,
+    force_refresh: bool = False,
+) -> dict[str, int]:
     """Sync 2025-26 and 2026-27 ESPN boxscores into local Parquet files."""
     counts: dict[str, int] = {}
     if include_prev_season:
-        # 2025-26 NBA regular season (Oct 21, 2025 - Apr 12, 2026)
         df25 = sync_season_game_logs(
             season_label=2025,
             start_date="2025-10-21",
             end_date="2026-04-12",
             parquet_path=cfg.game_logs_25_26_path,
             cache_dir=cfg.cache_dir,
+            force_refresh=force_refresh,
         )
         counts["2025-26"] = len(df25)
 
@@ -68,6 +72,7 @@ def run_fetch_data(cfg: SuiteConfig, include_prev_season: bool = True) -> dict[s
             end_date=today_str,
             parquet_path=cfg.game_logs_26_27_path,
             cache_dir=cfg.cache_dir,
+            force_refresh=force_refresh,
         )
         counts["2026-27"] = len(df26)
     return counts
@@ -250,6 +255,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_fetch = sub.add_parser("fetch-data", help="Sync 2025-26 and 2026-27 NBA boxscores from ESPN")
     p_fetch.add_argument("--current-only", action="store_true", help="Only sync 2026-27 season")
+    p_fetch.add_argument("--force-refresh", action="store_true", help="Re-fetch all boxscores (e.g. for Vegas/starter columns)")
 
     sub.add_parser("train", help="Train v5 model and save artifacts")
     sub.add_parser("backtest", help="Run walk-forward backtest and save report")
@@ -275,11 +281,15 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if args.command == "fetch-data":
-        counts = run_fetch_data(cfg, include_prev_season=not args.current_only)
+        counts = run_fetch_data(
+            cfg,
+            include_prev_season=not args.current_only,
+            force_refresh=args.force_refresh,
+        )
         print(f"Synced game logs: {counts}")
     elif args.command == "train":
         m = run_train(cfg)
-        print(f"Trained v5 model -> {cfg.model_path} | rows={m.metadata_.get('n_training_rows')} | tier_scales={m.tier_scales_}")
+        print(f"Trained v6 model -> {cfg.model_path} | rows={m.metadata_.get('n_training_rows')} | tier_scales={m.tier_scales_}")
     elif args.command == "backtest":
         rep = run_backtest(cfg)
         print(f"Backtest ({rep['eval_season']}, n={rep['n_eval_games']:,}): {rep['metrics']}")
@@ -291,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "draft-report":
         da = run_draft_report(cfg)
         print(f"Draft analyzed ({da['summary'].get('total_picks', 0)} picks) -> {cfg.reports_dir / 'draft_report.json'}")
-        print(da["team_grades_df"][["draft_rank", "manager", "grade", "total_surplus_fpts", "hit_rate_pct", "best_steal", "biggest_bust"]].to_string(index=False))
+        print(da["team_grades_df"][["draft_rank", "manager", "grade", "healthy_grade", "combined_surplus_fpts", "avg_availability_pct", "total_injury_drag_fpts", "best_steal", "biggest_bust"]].to_string(index=False))
     elif args.command == "all":
         counts = run_fetch_data(cfg, include_prev_season=True)
         print(f"Synced: {counts}")

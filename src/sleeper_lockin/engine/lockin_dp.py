@@ -1,4 +1,4 @@
-"""Lock-In Dynamic Programming, Matchup-Aware Cutoffs, and Bipartite Lineup Optimizer."""
+"""Skew-Matched Correlated Lock-In DP, Matchup-Aware Cutoffs, and Bipartite Lineup Optimizer."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ import pandas as pd
 from scipy.optimize import linear_sum_assignment
 
 from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
-from sleeper_lockin.features import V5_FEATURES, build_live_player_features
+from sleeper_lockin.features import V6_FEATURES, build_live_player_features
 from sleeper_lockin.model import LockInHybridModel
-from sleeper_lockin.utils import normalize_name
+from sleeper_lockin.utils import calc_fpts_vec
 
 SLOT_ELIGIBILITY: dict[str, set[str]] = {
     "PG": {"PG"},
@@ -26,24 +26,49 @@ SLOT_ELIGIBILITY: dict[str, set[str]] = {
 }
 
 
+def simulate_skewed_draws(
+    mu: float,
+    down_sd: float,
+    up_sd: float,
+    n_sims: int,
+    rng: np.random.Generator,
+    game_shock: np.ndarray | None = None,
+    rho: float = 0.20,
+) -> np.ndarray:
+    """Sample positive skewed outcomes preserving learned q16/q84 asymmetry and game correlation."""
+    mu_safe = max(1.0, float(mu))
+    d_sd = max(1.5, float(down_sd))
+    u_sd = max(1.5, float(up_sd))
+    eps = rng.standard_normal(n_sims)
+    if game_shock is not None and len(game_shock) == n_sims:
+        z = np.sqrt(rho) * game_shock + np.sqrt(1.0 - rho) * eps
+    else:
+        z = eps
+
+    raw = np.maximum(0.0, np.where(z >= 0.0, mu_safe + u_sd * z, mu_safe + d_sd * z))
+    raw_mean = float(np.mean(raw))
+    if raw_mean > 0.5:
+        raw = raw * (mu_safe / raw_mean)
+    return raw
+
+
 def simulate_gamma_draws(
     mu: float, sd: float, n_sims: int, rng: np.random.Generator
 ) -> np.ndarray:
-    """Sample positive skewed fantasy score outcomes from a Gamma distribution."""
+    """Symmetric-SD Gamma draw helper (kept for compatibility)."""
     mu_safe = max(1.0, float(mu))
     cv = float(np.clip(float(sd) / max(2.0, mu_safe), 0.14, 0.80))
-    shape = 1.0 / (cv**2)
-    scale = mu_safe * (cv**2)
-    return rng.gamma(shape, scale, size=n_sims)
+    return rng.gamma(1.0 / (cv**2), mu_safe * (cv**2), size=n_sims)
 
 
 def solve_ev_dp(
-    game_preds: list[tuple[float, float]],
+    game_preds: list[tuple[float, ...]],
     p_plays: list[float] | None = None,
     bench_mu: float | None = None,
     sat_finish: bool = False,
     n_sims: int = 40_000,
     rng: np.random.Generator | None = None,
+    game_shocks: list[np.ndarray | None] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Solve EV-optimal Lock-In backward induction DP over remaining games."""
     n_g = len(game_preds)
@@ -52,20 +77,22 @@ def solve_ev_dp(
 
     gen = rng or np.random.default_rng(2026)
     probs = p_plays if p_plays is not None else [0.96] * n_g
-    draws = [
-        np.where(
-            gen.random(n_sims) < probs[i],
-            simulate_gamma_draws(game_preds[i][0], game_preds[i][1], n_sims, gen),
-            0.0,
-        )
-        for i in range(n_g)
-    ]
+    draws: list[np.ndarray] = []
+    for i, gp in enumerate(game_preds):
+        mu = float(gp[0])
+        if len(gp) >= 3:
+            down_sd, up_sd = float(gp[1]), float(gp[2])
+        else:
+            down_sd = up_sd = float(gp[1])
+        shock = game_shocks[i] if game_shocks and i < len(game_shocks) else None
+        sim = simulate_skewed_draws(mu, down_sd, up_sd, n_sims, gen, game_shock=shock)
+        draws.append(np.where(gen.random(n_sims) < probs[i], sim, 0.0))
 
     V = np.zeros(n_g, dtype=float)
-    if sat_finish and bench_mu is not None:
+    if sat_finish and bench_mu is not None and bench_mu > 0:
         V[-1] = float(np.mean(np.maximum(draws[-1], bench_mu)))
-    elif bench_mu is not None:
-        bench_d = simulate_gamma_draws(bench_mu, 6.0, n_sims, gen)
+    elif bench_mu is not None and bench_mu > 0:
+        bench_d = simulate_skewed_draws(bench_mu, 5.5, 6.5, n_sims, gen)
         V[-1] = 0.5 * float(np.mean(draws[-1])) + 0.5 * float(
             np.mean(np.maximum(draws[-1], bench_d))
         )
@@ -81,13 +108,13 @@ def solve_ev_dp(
         out[take] = draws[i][take]
 
     rem = out < 0
-    if sat_finish and bench_mu is not None:
-        bench_d = simulate_gamma_draws(bench_mu, 6.0, n_sims, gen)
+    if sat_finish and bench_mu is not None and bench_mu > 0:
+        bench_d = simulate_skewed_draws(bench_mu, 5.5, 6.5, n_sims, gen)
         take_sat = rem & (draws[-1] >= bench_mu)
         out[take_sat] = draws[-1][take_sat]
         out[out < 0] = bench_d[out < 0]
-    elif bench_mu is not None:
-        bench_d = simulate_gamma_draws(bench_mu, 6.0, n_sims, gen)
+    elif bench_mu is not None and bench_mu > 0:
+        bench_d = simulate_skewed_draws(bench_mu, 5.5, 6.5, n_sims, gen)
         use_b = rem & (gen.random(n_sims) < 0.5) & (draws[-1] < bench_mu)
         out[use_b] = bench_d[use_b]
         out[out < 0] = draws[-1][out < 0]
@@ -106,8 +133,6 @@ def solve_matchup_aware_cutoff(
     """Compute exact Win%-optimal Lock cutoff and Lock vs Pass Win% delta."""
     diff = other_team_draws - opp_team_draws
     p_win_pass = float(np.mean((remaining_draws + diff) > 0.0))
-
-    # P(s + diff > 0) >= P(win | Pass)  <=>  s >= quantile(-diff, p_win_pass)
     win_opt_cutoff = float(max(0.0, np.quantile(-diff, np.clip(p_win_pass, 0.001, 0.999))))
 
     if current_score is None:
@@ -144,7 +169,6 @@ def optimize_lineup(
 
     n_slots = len(active_slots)
     n_players = len(pids)
-    # Build (n_slots + n_dummy) x n_players or padded square cost matrix
     inelig_penalty = 1e6
     cost = np.full((n_slots, n_players), inelig_penalty, dtype=float)
     for i, slot in enumerate(active_slots):
@@ -176,7 +200,7 @@ class PlayerWeekPlan:
     positions: tuple[str, ...]
     injury_status: str | None
     slot: str
-    status: str  # FINAL, LOCKED_EARLIER, PLAYED_OPEN, UPCOMING, OUT
+    status: str  # FINAL, LOCKED_EARLIER, LOCKED_USER, PLAYED_OPEN, UPCOMING, OUT
     sleeper_score: float
     remaining_games: list[dict]
     ev_total: float
@@ -201,6 +225,15 @@ def _p_play_from_injury(inj: str | None) -> float:
     return 0.96
 
 
+def _pos_bucket_from_sleeper(fpos: tuple[str, ...]) -> str:
+    s = set(fpos)
+    if "C" in s:
+        return "C"
+    if s & {"PG", "SG", "G"}:
+        return "G"
+    return "F"
+
+
 def analyze_team_week(
     team: TeamState,
     snapshot: LeagueSnapshot,
@@ -210,31 +243,38 @@ def analyze_team_week(
     locked_overrides: Mapping[str, bool] | None = None,
     n_sims: int = 40_000,
     seed: int = 2026,
+    game_shock_map: Mapping[str, np.ndarray] | None = None,
 ) -> dict:
-    """Project all rostered players for a team and build optimal legal lineup + draws."""
+    """Project all rostered players using v6 skew-matched correlated DP & optimal lineup."""
     rng = np.random.default_rng(seed + team.roster_id)
     overrides = locked_overrides or {}
 
-    # Map player_key -> played fpts in current week from history_df
-    week_start = pd.to_datetime(week_schedule_df["game_date"]).min() if len(week_schedule_df) else pd.Timestamp.today()
+    week_start = (
+        pd.to_datetime(week_schedule_df["game_date"]).min()
+        if len(week_schedule_df)
+        else pd.Timestamp.today()
+    )
+    week_end = (
+        pd.to_datetime(week_schedule_df["game_date"]).max()
+        if len(week_schedule_df)
+        else pd.Timestamp.today()
+    )
     hist_wk = history_df[pd.to_datetime(history_df["game_date"]) >= week_start].copy()
     played_by_key: dict[str, list[float]] = {}
     if len(hist_wk) > 0:
-        from sleeper_lockin.utils import calc_fpts_vec
         hist_wk["fpts"] = calc_fpts_vec(hist_wk, scoring=snapshot.scoring_settings)
         for pk, grp in hist_wk.sort_values("game_date").groupby("player_key"):
             played_by_key[pk] = [float(x) for x in grp["fpts"].tolist()]
 
-    # Remaining uncompleted games in the week
     rem_sched = week_schedule_df[~week_schedule_df["completed"]].copy()
 
     player_team_map: dict[str, str] = {}
-    info_by_key: dict[str, PlayerInfo] = {}
+    player_pos_map: dict[str, str] = {}
     for pid in team.players:
         info = snapshot.players_db.get(pid)
         if info:
             player_team_map[info.player_key] = info.team
-            info_by_key[info.player_key] = info
+            player_pos_map[info.player_key] = _pos_bucket_from_sleeper(info.fantasy_positions)
 
     feat_df = build_live_player_features(
         history_df=history_df,
@@ -242,19 +282,24 @@ def analyze_team_week(
         player_team_map=player_team_map,
         injured_out_keys_by_team=snapshot.injured_out_keys_by_team,
         scoring=snapshot.scoring_settings,
+        player_pos_map=player_pos_map,
     )
 
     preds_by_key: dict[str, list[dict]] = {}
     if len(feat_df) > 0:
-        preds = model.predict(feat_df[V5_FEATURES].to_numpy(dtype=float))
+        preds = model.predict(feat_df[V6_FEATURES].to_numpy(dtype=float))
         feat_df = feat_df.copy()
         feat_df["pred_mu"] = preds["mu"]
         feat_df["pred_q16"] = preds["q16"]
         feat_df["pred_q84"] = preds["q84"]
         feat_df["pred_sd"] = preds["sd"]
+        feat_df["pred_down_sd"] = preds["down_sd"]
+        feat_df["pred_up_sd"] = preds["up_sd"]
+        feat_df["pred_minutes"] = preds["pred_minutes"]
         for pk, grp in feat_df.sort_values("game_date").groupby("player_key"):
             preds_by_key[pk] = [
                 {
+                    "game_id": str(r.game_id),
                     "date": str(r.game_date.date()),
                     "label": f"{r.game_date.strftime('%m/%d')} {'vs' if r.home else '@'} {r.opponent}"
                     + (" [Cup]" if r.is_nba_cup else ""),
@@ -262,11 +307,34 @@ def analyze_team_week(
                     "q16": float(r.pred_q16),
                     "q84": float(r.pred_q84),
                     "sd": float(r.pred_sd),
+                    "down_sd": float(r.pred_down_sd),
+                    "up_sd": float(r.pred_up_sd),
+                    "pred_minutes": float(r.pred_minutes),
+                    "vegas_total": float(r.vegas_total),
+                    "implied_team_total": float(r.implied_team_total),
+                    "abs_spread": float(r.abs_spread),
                     "vac": float(r.teammate_fpts_vacuum),
                     "defm": float(r.opp_def_mult),
+                    "dvpm": float(r.opp_dvp_mult),
                 }
                 for r in grp.itertuples(index=False)
             ]
+
+    # Pre-estimate Sunday bench backup EV (used if a starter's week ends Saturday)
+    sunday_str = week_end.strftime("%Y-%m-%d")
+    bench_sunday_mus: list[float] = []
+    for pid in team.players:
+        if pid in team.reserve:
+            continue
+        info = snapshot.players_db.get(pid)
+        if not info or _p_play_from_injury(info.injury_status) < 0.8:
+            continue
+        for g in preds_by_key.get(info.player_key, []):
+            if g["date"] == sunday_str:
+                bench_sunday_mus.append(g["mu"])
+    bench_sunday_mus.sort()
+    # Conservative mid-bench backup estimate if available
+    default_sunday_bench_mu = float(bench_sunday_mus[0]) if bench_sunday_mus else None
 
     plans: dict[str, PlayerWeekPlan] = {}
     player_evs: dict[str, float] = {}
@@ -283,12 +351,11 @@ def analyze_team_week(
         p_play_val = _p_play_from_injury(info.injury_status)
         played_scores = played_by_key.get(pk, [])
 
-        # Determine Lock-In state
         user_locked = overrides.get(pid)
         if user_locked is True:
             status = "LOCKED_USER"
         elif user_locked is False and len(rem_games) > 0:
-            status = "PLAYED_OPEN" if sleeper_pts > 0 or played_scores else "UPCOMING"
+            status = "PLAYED_OPEN" if (sleeper_pts > 0 or played_scores) else "UPCOMING"
         elif len(rem_games) == 0:
             status = "FINAL"
         elif len(played_scores) >= 2 and sleeper_pts > 0:
@@ -313,12 +380,22 @@ def analyze_team_week(
             ev_cutoff_next = None
             rec = "OUT"
         else:
-            g_pairs = [(g["mu"], g["sd"]) for g in rem_games]
-            p_list = [p_play_val] * len(g_pairs)
-            rem_draws, V = solve_ev_dp(g_pairs, p_list, n_sims=n_sims, rng=rng)
+            g_triples = [(g["mu"], g["down_sd"], g["up_sd"]) for g in rem_games]
+            shocks = [game_shock_map.get(g["game_id"]) for g in rem_games] if game_shock_map else None
+            p_list = [p_play_val] * len(g_triples)
+            finishes_before_sun = rem_games[-1]["date"] < sunday_str
+            b_mu = default_sunday_bench_mu if finishes_before_sun else None
+            rem_draws, V = solve_ev_dp(
+                g_triples,
+                p_list,
+                bench_mu=b_mu,
+                sat_finish=finishes_before_sun,
+                n_sims=n_sims,
+                rng=rng,
+                game_shocks=shocks,
+            )
             ev_rem = float(V[0])
             if status == "PLAYED_OPEN":
-                # Optimal choice between locking current sleeper_pts vs playing remaining games
                 if sleeper_pts >= ev_rem:
                     draws = np.full(n_sims, sleeper_pts, dtype=float)
                     ev_total = sleeper_pts
@@ -359,13 +436,11 @@ def analyze_team_week(
             draws=draws,
         )
 
-    # Optimal legal starting lineup (or respect already-locked starter scores if needed)
     assignments, bench_ids = optimize_lineup(player_evs, snapshot.roster_positions, player_pos)
     starter_ids = [pid for _, pid in assignments]
     for slot_name, pid in assignments:
         plans[pid].slot = slot_name
 
-    # Compute total team draws
     if starter_ids:
         total_draws = np.sum([plans[pid].draws for pid in starter_ids], axis=0)
     else:
@@ -396,7 +471,14 @@ def analyze_matchup(
     n_sims: int = 40_000,
     seed: int = 2026,
 ) -> dict:
-    """Run full matchup simulation + Win%-aware Lock-In decision analysis."""
+    """Run correlated matchup simulation + Win%-aware Lock-In decision analysis."""
+    # Generate shared game-environment shocks for all games in the week
+    shock_rng = np.random.default_rng(seed + 4242)
+    game_shock_map: dict[str, np.ndarray] = {}
+    if len(week_schedule_df) > 0:
+        for gid in week_schedule_df["game_id"].astype(str).unique():
+            game_shock_map[gid] = shock_rng.standard_normal(n_sims)
+
     my_res = analyze_team_week(
         my_team,
         snapshot,
@@ -406,6 +488,7 @@ def analyze_matchup(
         locked_overrides=locked_overrides,
         n_sims=n_sims,
         seed=seed,
+        game_shock_map=game_shock_map,
     )
 
     if opp_team is None:
@@ -425,13 +508,13 @@ def analyze_matchup(
         model,
         n_sims=n_sims,
         seed=seed + 100,
+        game_shock_map=game_shock_map,
     )
 
     my_tot = my_res["total_draws"]
     opp_tot = opp_res["total_draws"]
     win_prob = float(np.mean(my_tot > opp_tot))
 
-    # Score-aware / Win%-optimal cutoff for every starter with remaining games
     decisions: list[dict] = []
     rng = np.random.default_rng(seed + 999)
     for slot_name, pid in my_res["assignments"]:
@@ -440,10 +523,12 @@ def analyze_matchup(
             continue
 
         other_draws = my_tot - plan.draws
-        # For PLAYED_OPEN, simulate passing to remaining games explicitly
-        g_pairs = [(g["mu"], g["sd"]) for g in plan.remaining_games]
-        p_list = [_p_play_from_injury(plan.injury_status)] * len(g_pairs)
-        rem_draws, V_ev = solve_ev_dp(g_pairs, p_list, n_sims=n_sims, rng=rng)
+        g_triples = [(g["mu"], g["down_sd"], g["up_sd"]) for g in plan.remaining_games]
+        shocks = [game_shock_map.get(g["game_id"]) for g in plan.remaining_games]
+        p_list = [_p_play_from_injury(plan.injury_status)] * len(g_triples)
+        rem_draws, V_ev = solve_ev_dp(
+            g_triples, p_list, n_sims=n_sims, rng=rng, game_shocks=shocks
+        )
 
         cur_score = plan.sleeper_score if plan.status == "PLAYED_OPEN" else None
         ma = solve_matchup_aware_cutoff(cur_score, rem_draws, other_draws, opp_tot)
@@ -455,6 +540,7 @@ def analyze_matchup(
         if plan.status == "PLAYED_OPEN":
             plan.recommendation = str(ma["recommendation"])
 
+        g0 = plan.remaining_games[0]
         decisions.append(
             {
                 "player_id": pid,
@@ -463,12 +549,19 @@ def analyze_matchup(
                 "slot": slot_name,
                 "status": plan.status,
                 "current_score": cur_score,
-                "next_game": plan.remaining_games[0]["label"],
-                "next_pred": plan.remaining_games[0]["mu"],
-                "next_q16": plan.remaining_games[0]["q16"],
-                "next_q84": plan.remaining_games[0]["q84"],
+                "next_game": g0["label"],
+                "next_pred": g0["mu"],
+                "next_q16": g0["q16"],
+                "next_q84": g0["q84"],
+                "next_min": g0["pred_minutes"],
+                "vegas_total": g0["vegas_total"],
+                "implied_team_total": g0["implied_team_total"],
                 "rem_games": len(plan.remaining_games),
-                "ev_cutoff": float(V_ev[0]) if plan.status == "PLAYED_OPEN" else (float(V_ev[1]) if len(V_ev) > 1 else float(V_ev[0])),
+                "ev_cutoff": (
+                    float(V_ev[0])
+                    if plan.status == "PLAYED_OPEN"
+                    else (float(V_ev[1]) if len(V_ev) > 1 else float(V_ev[0]))
+                ),
                 "win_opt_cutoff": ma["win_opt_cutoff"],
                 "p_win_lock": ma["p_win_lock"],
                 "p_win_pass": ma["p_win_pass"],

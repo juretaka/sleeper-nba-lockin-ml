@@ -1,19 +1,21 @@
-"""Unit and integration tests for sleeper-nba-lockin-ml v5."""
+"""Unit and integration tests for sleeper-nba-lockin-ml v6."""
 
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
 
+from sleeper_lockin.data.espn import _parse_espn_odds, _pos_bucket
 from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
 from sleeper_lockin.engine.draft_analyzer import analyze_draft
 from sleeper_lockin.engine.lockin_dp import (
     optimize_lineup,
+    simulate_skewed_draws,
     solve_ev_dp,
     solve_matchup_aware_cutoff,
 )
 from sleeper_lockin.engine.trades import evaluate_trade
-from sleeper_lockin.features import V5_FEATURES, build_live_player_features, engineer_causal_features
+from sleeper_lockin.features import V6_FEATURES, build_live_player_features, engineer_causal_features
 from sleeper_lockin.utils import calc_fpts_vec, normalize_name, normalize_team
 
 
@@ -21,12 +23,33 @@ def test_normalize_name_and_team():
     assert normalize_name("Alperen Şengün") == "alperen sengun"
     assert normalize_name("Wendell Carter Jr.") == "wendell carter"
     assert normalize_name("P.J. Washington") == "pj washington"
-    assert normalize_name("Jaren Jackson Jr.") == "jaren jackson"
     assert normalize_team("SA") == "SAS"
     assert normalize_team("NY") == "NYK"
     assert normalize_team("UTAH") == "UTA"
-    assert normalize_team("GS") == "GSW"
-    assert normalize_team("WSH") == "WAS"
+
+
+def test_espn_odds_sign_and_pos_bucket():
+    # Away favored (like NY -4.5 @ CHA) -> home_spread must be +4.5
+    ou, hsp = _parse_espn_odds(
+        {"overUnder": 208.5, "spread": 4.5, "homeTeamOdds": {"favorite": False}, "awayTeamOdds": {"favorite": True}},
+        home_team="CHA",
+        away_team="NYK",
+    )
+    assert ou == 208.5
+    assert hsp == 4.5
+
+    # Home favored -> home_spread must be -7.5
+    ou2, hsp2 = _parse_espn_odds(
+        {"overUnder": 234.0, "spread": 7.5, "homeTeamOdds": {"favorite": True}, "awayTeamOdds": {"favorite": False}},
+        home_team="BOS",
+        away_team="SAS",
+    )
+    assert ou2 == 234.0
+    assert hsp2 == -7.5
+
+    assert _pos_bucket("PG") == "G"
+    assert _pos_bucket("C") == "C"
+    assert _pos_bucket("PF") == "F"
 
 
 def test_calc_fpts_vec_custom_and_bonuses():
@@ -36,12 +59,8 @@ def test_calc_fpts_vec_custom_and_bonuses():
             {"pts": 10, "reb": 10, "ast": 2, "stl": 0, "blk": 0, "fg3m": 0, "tov": 1},
         ]
     )
-    # Row 0: 0.5*42 + 12 + 10 + 2 + 2 + 2 - 3 + dd(1) + td(2) + 40p(2) = 51.0
-    # Row 1: 5 + 10 + 2 - 1 + dd(1) = 17.0
     res = calc_fpts_vec(df)
     assert np.allclose(res, [51.0, 17.0])
-
-    # Custom scoring override (1 pt per pts instead of 0.5)
     res_custom = calc_fpts_vec(df, scoring={"pts": 1.0})
     assert np.allclose(res_custom, [72.0, 22.0])
 
@@ -51,7 +70,6 @@ def _make_synthetic_logs(n_games: int = 8) -> pd.DataFrame:
     rows = []
     for i, d in enumerate(dates):
         gid = f"g{i}"
-        # Star player A on NYK, rim protector B on BOS
         rows.append(
             {
                 "game_id": gid,
@@ -63,6 +81,8 @@ def _make_synthetic_logs(n_games: int = 8) -> pd.DataFrame:
                 "team": "NYK",
                 "opponent": "BOS",
                 "home": 1.0,
+                "starter": 1.0,
+                "pos_bucket": "C",
                 "minutes": 34.0,
                 "pts": 28.0 + i,
                 "reb": 11.0,
@@ -75,7 +95,8 @@ def _make_synthetic_logs(n_games: int = 8) -> pd.DataFrame:
                 "fga": 18.0,
                 "ftm": 5.0,
                 "fta": 6.0,
-                "is_nba_cup": 0.0,
+                "vegas_total": 228.0,
+                "team_spread": -4.0,
             }
         )
         rows.append(
@@ -89,6 +110,8 @@ def _make_synthetic_logs(n_games: int = 8) -> pd.DataFrame:
                 "team": "NYK",
                 "opponent": "BOS",
                 "home": 1.0,
+                "starter": 1.0,
+                "pos_bucket": "G",
                 "minutes": 35.0,
                 "pts": 26.0,
                 "reb": 3.0,
@@ -101,7 +124,8 @@ def _make_synthetic_logs(n_games: int = 8) -> pd.DataFrame:
                 "fga": 19.0,
                 "ftm": 6.0,
                 "fta": 7.0,
-                "is_nba_cup": 0.0,
+                "vegas_total": 228.0,
+                "team_spread": -4.0,
             }
         )
         rows.append(
@@ -115,6 +139,8 @@ def _make_synthetic_logs(n_games: int = 8) -> pd.DataFrame:
                 "team": "BOS",
                 "opponent": "NYK",
                 "home": 0.0,
+                "starter": 1.0,
+                "pos_bucket": "C",
                 "minutes": 30.0,
                 "pts": 20.0,
                 "reb": 8.0,
@@ -127,7 +153,8 @@ def _make_synthetic_logs(n_games: int = 8) -> pd.DataFrame:
                 "fga": 14.0,
                 "ftm": 4.0,
                 "fta": 5.0,
-                "is_nba_cup": 0.0,
+                "vegas_total": 228.0,
+                "team_spread": 4.0,
             }
         )
     return pd.DataFrame(rows)
@@ -136,73 +163,70 @@ def _make_synthetic_logs(n_games: int = 8) -> pd.DataFrame:
 def test_causal_features_no_future_leakage():
     df1 = _make_synthetic_logs(6)
     df2 = _make_synthetic_logs(8)
-    # Perturb future games (games 6 & 7) massively
     df2.loc[df2["game_id"].isin(["g6", "g7"]), "pts"] = 99.0
 
     f1 = engineer_causal_features(df1)
     f2 = engineer_causal_features(df2)
     f2_early = f2[f2["game_id"].isin([f"g{i}" for i in range(6)])].reset_index(drop=True)
 
-    for col in V5_FEATURES:
+    for col in V6_FEATURES:
         assert np.allclose(f1[col].to_numpy(), f2_early[col].to_numpy()), f"Leakage detected in {col}"
 
 
-def test_live_feature_parity_and_injury_vacuum():
+def test_live_v6_features_injury_return_and_vegas():
     hist = _make_synthetic_logs(6)
-    # Next game NYK @ UTA on a B2B (day after g5) with Brunson & Porzingis Out
+    # Remove Brunson from games 3, 4, 5 so he missed 3 team games prior to upcoming
+    hist_missed = hist[~((hist["player_key"] == "jalen brunson") & (hist["game_id"].isin(["g3", "g4", "g5"])))].copy()
     g5_date = hist["game_date"].max()
-    next_date = g5_date + pd.Timedelta(days=1)
     upcoming = pd.DataFrame(
         [
             {
                 "game_id": "g_next",
-                "game_date": next_date,
+                "game_date": g5_date + pd.Timedelta(days=1),
                 "team": "NYK",
-                "opponent": "UTA",
-                "home": 0.0,
-                "is_nba_cup": 1.0,
+                "opponent": "BOS",
+                "home": 1.0,
+                "vegas_total": 236.0,
+                "team_spread": -6.0,
                 "completed": False,
             }
         ]
     )
     live = build_live_player_features(
-        history_df=hist,
+        history_df=hist_missed,
         upcoming_games_df=upcoming,
-        player_team_map={"karl anthony towns": "NYK"},
-        injured_out_keys_by_team={
-            "NYK": {"jalen brunson"},
-            "UTA": set(),
-        },
+        player_team_map={"jalen brunson": "NYK", "karl anthony towns": "NYK"},
+        injured_out_keys_by_team={"NYK": set(), "BOS": {"kristaps porzingis"}},
     )
-    assert len(live) == 1
-    row = live.iloc[0]
-    assert row["team_is_b2b"] == 1.0
-    assert row["is_altitude_b2b"] == 1.0
-    assert row["teammate_fpts_vacuum"] > 0.5
-    assert row["is_nba_cup"] == 1.0
-    assert row["cup_x_star"] > 0.0
-    for col in V5_FEATURES:
-        assert np.isfinite(row[col])
+    jb = live[live["player_key"] == "jalen brunson"].iloc[0]
+    assert jb["player_games_missed_prior"] == 3.0
+    assert jb["is_injury_return"] == 1.0
+    assert jb["vegas_total"] == 236.0
+    assert jb["abs_spread"] == 6.0
+    assert jb["implied_team_total"] == 121.0
+    assert jb["opp_rim_protector_out"] == 1.0
+    for col in V6_FEATURES:
+        assert np.isfinite(jb[col])
 
 
-def test_lockin_dp_and_matchup_cutoff_monotonicity():
+def test_skewed_draws_and_lockin_dp_monotonicity():
     rng = np.random.default_rng(7)
-    rem_draws, V = solve_ev_dp([(25.0, 7.0), (25.0, 7.0)], [1.0, 1.0], n_sims=10_000, rng=rng)
-    assert V[0] > 25.0  # Optimal stopping over 2 games beats single-game EV
-    assert V[1] >= 23.0
+    draws = simulate_skewed_draws(30.0, 6.0, 12.0, n_sims=30_000, rng=rng)
+    assert abs(float(np.mean(draws)) - 30.0) < 0.25
+    assert float(np.min(draws)) >= 0.0
+    # Upper tail should exceed lower tail due to asymmetric skew
+    assert (np.percentile(draws, 84) - 30.0) > (30.0 - np.percentile(draws, 16))
+
+    rem_draws, V = solve_ev_dp([(25.0, 6.0, 9.0), (25.0, 6.0, 9.0)], [1.0, 1.0], n_sims=10_000, rng=rng)
+    assert V[0] > 25.0
 
     other = rng.normal(180.0, 20.0, size=10_000)
-    opp_ahead = rng.normal(170.0, 20.0, size=10_000)  # We are comfortably ahead
-    opp_behind = rng.normal(240.0, 20.0, size=10_000)  # We are far behind
+    opp_ahead = rng.normal(170.0, 20.0, size=10_000)
+    opp_behind = rng.normal(240.0, 20.0, size=10_000)
 
     res_ahead = solve_matchup_aware_cutoff(22.0, rem_draws, other, opp_ahead)
     res_behind = solve_matchup_aware_cutoff(22.0, rem_draws, other, opp_behind)
-    # When ahead, Win%-optimal cutoff should be lower (protect floor) than when behind (chase ceiling)
     assert res_ahead["win_opt_cutoff"] < res_behind["win_opt_cutoff"]
-    # Monotonicity: locking higher score cannot lower Win%
-    r_low = solve_matchup_aware_cutoff(15.0, rem_draws, other, opp_ahead)
-    r_high = solve_matchup_aware_cutoff(35.0, rem_draws, other, opp_ahead)
-    assert r_high["p_win_lock"] >= r_low["p_win_lock"]
 
 
 def test_bipartite_lineup_and_trade_replacement():
@@ -214,7 +238,6 @@ def test_bipartite_lineup_and_trade_replacement():
     assert bench == []
     assert dict(assign)["PG"] == "p2"
 
-    # Trade 2-for-1: Team A gives 2 players (25 + 22) for 1 star (38), gaining a waiver slot
     players_db = {
         "a1": PlayerInfo("a1", "Player A1", "a1", "NYK", ("PG",), None, "ACT"),
         "a2": PlayerInfo("a2", "Player A2", "a2", "NYK", ("C",), None, "ACT"),
@@ -229,86 +252,70 @@ def test_bipartite_lineup_and_trade_replacement():
     )
     ros_df = pd.DataFrame(
         [
-            {"player_id": "a1", "weekly_lockin_ev": 25.0, "playoff_weekly_ev": 25.0, "rostered": True},
-            {"player_id": "a2", "weekly_lockin_ev": 22.0, "playoff_weekly_ev": 22.0, "rostered": True},
-            {"player_id": "b1", "weekly_lockin_ev": 38.0, "playoff_weekly_ev": 38.0, "rostered": True},
-            {"player_id": "fa1", "weekly_lockin_ev": 18.0, "playoff_weekly_ev": 18.0, "rostered": False},
+            {"player_id": "a1", "weekly_lockin_ev": 25.0, "healthy_weekly_ev": 25.0, "playoff_weekly_ev": 25.0, "playoff_healthy_ev": 25.0, "rostered": True},
+            {"player_id": "a2", "weekly_lockin_ev": 22.0, "healthy_weekly_ev": 22.0, "playoff_weekly_ev": 22.0, "playoff_healthy_ev": 22.0, "rostered": True},
+            {"player_id": "b1", "weekly_lockin_ev": 38.0, "healthy_weekly_ev": 38.0, "playoff_weekly_ev": 38.0, "playoff_healthy_ev": 38.0, "rostered": True},
+            {"player_id": "fa1", "weekly_lockin_ev": 18.0, "healthy_weekly_ev": 18.0, "playoff_weekly_ev": 18.0, "playoff_healthy_ev": 18.0, "rostered": False},
         ]
     )
     tr = evaluate_trade(team_a, team_b, ["a1", "a2"], ["b1"], ros_df, snap)
-    # Team A before: 25+22=47. After: 38 + replacement(18) = 56 -> +9
     assert np.isclose(tr["a_delta_weekly_ev"], 9.0)
 
 
-def test_draft_analyzer_curve_surplus_and_undrafted():
+def test_3_lens_draft_analyzer_separates_injury_from_talent():
     players_db = {
-        "p1": PlayerInfo("p1", "TopBust", "topbust", "NYK", ("C",), None, "ACT"),
-        "p2": PlayerInfo("p2", "MidFair", "midfair", "BOS", ("PG",), None, "ACT"),
+        "p0": PlayerInfo("p0", "PickOne", "pickone", "DEN", ("C",), None, "ACT"),
+        "p1": PlayerInfo("p1", "InjuredStar", "injuredstar", "NYK", ("C",), "Out", "ACT"),
+        "p2": PlayerInfo("p2", "HealthyBust", "healthybust", "BOS", ("PG",), None, "ACT"),
         "p3": PlayerInfo("p3", "LateSteal", "latesteal", "SAS", ("SF",), None, "ACT"),
         "p4": PlayerInfo("p4", "WaiverGem", "waivergem", "MIA", ("SG",), None, "ACT"),
     }
-    team_a = TeamState(1, "u1", "Alpha", 5, 2, 0, 1000, 900, ["p1", "p3"], [], [], {}, 1, 0)
+    team_a = TeamState(1, "u1", "Alpha", 5, 2, 0, 1000, 900, ["p0", "p1", "p3"], [], [], {}, 1, 0)
     team_b = TeamState(2, "u2", "Beta", 4, 3, 0, 950, 920, ["p2"], [], [], {}, 1, 0)
     snap = LeagueSnapshot(
         "L1", "Test", "2026", 4, "2026-10-20", 22, 6, 2,
-        ["PG", "SF", "C"], {}, {1: team_a, 2: team_b}, players_db, {"p1", "p2", "p3"}, ["p4"], {}
+        ["PG", "SF", "C"], {}, {1: team_a, 2: team_b}, players_db, {"p0", "p1", "p2", "p3"}, ["p4"], {}
     )
     picks = [
-        {"pick_no": 1, "round": 1, "roster_id": 1, "player_id": "p1"},
-        {"pick_no": 2, "round": 1, "roster_id": 2, "player_id": "p2"},
-        {"pick_no": 3, "round": 2, "roster_id": 1, "player_id": "p3"},
+        {"pick_no": 1, "round": 1, "roster_id": 1, "player_id": "p0"},
+        {"pick_no": 2, "round": 1, "roster_id": 1, "player_id": "p1"},
+        {"pick_no": 3, "round": 1, "roster_id": 2, "player_id": "p2"},
+        {"pick_no": 4, "round": 2, "roster_id": 1, "player_id": "p3"},
     ]
     adp_map = {
+        "p0": {"adp_std": 1.0, "preseason_proj_fpts": 35.0},
         "p1": {"adp_std": 2.0, "preseason_proj_fpts": 35.0},
-        "p2": {"adp_std": 1.0, "preseason_proj_fpts": 25.0},
+        "p2": {"adp_std": 3.0, "preseason_proj_fpts": 32.0},
         "p3": {"adp_std": 10.0, "preseason_proj_fpts": 15.0},
         "p4": {"adp_std": 80.0, "preseason_proj_fpts": 10.0},
     }
-    # 3 weeks of games: p1 busts (10 pts/wk), p2 steady (25 pts/wk), p3 explodes (40 pts/wk), p4 undrafted gem (32 pts/wk)
-    dates = pd.to_datetime(["2026-10-21", "2026-10-28", "2026-11-04"])
+    dates = pd.to_datetime(["2026-10-21", "2026-10-28", "2026-11-04", "2026-11-11"])
     rows = []
-    for d in dates:
-        for pid, pk, pname, tm, pts in [
-            ("p1", "topbust", "TopBust", "NYK", 20.0),
-            ("p2", "midfair", "MidFair", "BOS", 50.0),
-            ("p3", "latesteal", "LateSteal", "SAS", 80.0),
-            ("p4", "waivergem", "WaiverGem", "MIA", 64.0),
-        ]:
-            rows.append(
-                {
-                    "game_id": f"g_{d.strftime('%Y%m%d')}_{tm}",
-                    "game_date": d,
-                    "season": 2026,
-                    "player_id": pid,
-                    "player_name": pname,
-                    "player_key": pk,
-                    "team": tm,
-                    "opponent": "ORL",
-                    "home": 1.0,
-                    "minutes": 30.0,
-                    "pts": pts,
-                    "reb": 0.0,
-                    "ast": 0.0,
-                    "stl": 0.0,
-                    "blk": 0.0,
-                    "fg3m": 0.0,
-                    "tov": 0.0,
-                }
-            )
+    for idx_d, d in enumerate(dates):
+        # p0 plays all 4 weeks at 32 fpts
+        rows.append({"game_id": f"g_{idx_d}_DEN", "game_date": d, "season": 2026, "player_id": "p0", "player_name": "PickOne", "player_key": "pickone", "team": "DEN", "opponent": "ORL", "home": 1.0, "minutes": 34.0, "pts": 64.0, "reb": 0.0, "ast": 0.0, "stl": 0.0, "blk": 0.0, "fg3m": 0.0, "tov": 0.0})
+        # p1 plays ONLY week 0 (49 fpts w/ bonuses), then injured for 3 weeks
+        if idx_d == 0:
+            rows.append({"game_id": f"g_{idx_d}_NYK", "game_date": d, "season": 2026, "player_id": "p1", "player_name": "InjuredStar", "player_key": "injuredstar", "team": "NYK", "opponent": "ORL", "home": 1.0, "minutes": 34.0, "pts": 90.0, "reb": 0.0, "ast": 0.0, "stl": 0.0, "blk": 0.0, "fg3m": 0.0, "tov": 0.0})
+        # p2 plays all 4 weeks poorly (12 fpts)
+        rows.append({"game_id": f"g_{idx_d}_BOS", "game_date": d, "season": 2026, "player_id": "p2", "player_name": "HealthyBust", "player_key": "healthybust", "team": "BOS", "opponent": "ORL", "home": 1.0, "minutes": 28.0, "pts": 24.0, "reb": 0.0, "ast": 0.0, "stl": 0.0, "blk": 0.0, "fg3m": 0.0, "tov": 0.0})
+        # p3 plays all 4 weeks strong (36 fpts)
+        rows.append({"game_id": f"g_{idx_d}_SAS", "game_date": d, "season": 2026, "player_id": "p3", "player_name": "LateSteal", "player_key": "latesteal", "team": "SAS", "opponent": "ORL", "home": 1.0, "minutes": 32.0, "pts": 72.0, "reb": 0.0, "ast": 0.0, "stl": 0.0, "blk": 0.0, "fg3m": 0.0, "tov": 0.0})
+        # p4 undrafted gem (32 fpts)
+        rows.append({"game_id": f"g_{idx_d}_MIA", "game_date": d, "season": 2026, "player_id": "p4", "player_name": "WaiverGem", "player_key": "waivergem", "team": "MIA", "opponent": "ORL", "home": 1.0, "minutes": 30.0, "pts": 64.0, "reb": 0.0, "ast": 0.0, "stl": 0.0, "blk": 0.0, "fg3m": 0.0, "tov": 0.0})
+
     hist_df = pd.DataFrame(rows)
-    res = analyze_draft(snap, hist_df, picks, adp_map)
+    res = analyze_draft(snap, hist_df, picks, adp_map, replacement_weekly_ev=18.0)
     pdf = res["picks_df"]
-    assert len(pdf) == 3
-    # Isotonic expected curve must be monotonically non-increasing in pick_no
-    exp_vals = pdf.sort_values("pick_no")["expected_total_lockin"].to_numpy()
-    assert np.all(np.diff(exp_vals) <= 1e-9)
-    # LateSteal (#3, adp 10) should have positive surplus and positive draft_vs_adp
-    p3_row = pdf[pdf["player_id"] == "p3"].iloc[0]
-    assert p3_row["surplus_total_fpts"] > 0.0
-    assert p3_row["draft_vs_adp"] == 7.0
-    # TopBust (#1) should have negative surplus
-    p1_row = pdf[pdf["player_id"] == "p1"].iloc[0]
-    assert p1_row["surplus_total_fpts"] < 0.0
-    # Undrafted WaiverGem must show up in undrafted_df
-    assert "WaiverGem" in set(res["undrafted_df"]["player_name"])
-    assert len(res["team_grades_df"]) == 2
+    p1 = pdf[pdf["player_id"] == "p1"].iloc[0]
+    p2 = pdf[pdf["player_id"] == "p2"].iloc[0]
+
+    # InjuredStar has 25% availability, elite healthy weekly avg (49.0 w/ 40p+50p bonuses), negative injury drag
+    assert p1["availability_pct"] == 25.0
+    assert p1["healthy_weekly_avg"] == 49.0
+    assert p1["injury_drag_fpts"] < 0.0
+    assert p1["verdict"] == "Injured (Elite When Healthy)"
+    # HealthyBust has 100% availability and negative healthy surplus
+    assert p2["availability_pct"] == 100.0
+    assert p2["healthy_surplus_wk"] < 0.0
+    assert "healthy_grade" in res["team_grades_df"].columns

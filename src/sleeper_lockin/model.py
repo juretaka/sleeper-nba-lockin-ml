@@ -1,4 +1,4 @@
-"""v5 Anchor-Residual Hybrid (Ridge + HistGBDT) with OOF Tier-Conformal Calibration."""
+"""v6 Two-Stage Hybrid (Minutes x Efficiency + Weighted Context Residual + Skew Quantiles)."""
 
 from __future__ import annotations
 
@@ -12,36 +12,53 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 
-from sleeper_lockin.features import V5_FEATURES, engineer_causal_features
+from sleeper_lockin.features import MIN_FEAT_IDX, V6_FEATURES, engineer_causal_features
 from sleeper_lockin.utils import tier_bucket
+
+IDX_SAVG = V6_FEATURES.index("season_avg_fpts")
+IDX_EW5 = V6_FEATURES.index("ewma_5g_fpts")
+IDX_EW10 = V6_FEATURES.index("ewma_10g_fpts")
+IDX_RSTD = V6_FEATURES.index("rolling_std_10g")
+IDX_MIN_AVG = V6_FEATURES.index("minutes_season_avg")
+IDX_MIN_EW3 = V6_FEATURES.index("minutes_ewma_3g")
+IDX_MIN_EW10 = V6_FEATURES.index("minutes_ewma_10g")
+IDX_FPM = V6_FEATURES.index("regressed_fpm")
 
 
 def _make_debiased(X: np.ndarray) -> np.ndarray:
-    """Zero out raw level anchors so Ridge/GBDT only learn contextual deltas + momentum."""
+    """Zero raw level anchors so Ridge/GBDT only learn contextual deltas & momentum."""
     Xd = X.copy()
-    momentum = X[:, 2] - X[:, 3]  # ewma_5g_fpts - ewma_10g_fpts
-    Xd[:, :4] = 0.0
-    Xd[:, 2] = momentum
+    momentum = X[:, IDX_EW5] - X[:, IDX_EW10]
+    Xd[:, IDX_SAVG] = 0.0
+    Xd[:, IDX_EW5] = momentum
+    Xd[:, IDX_EW10] = 0.0
+    Xd[:, IDX_MIN_AVG] = 0.0
+    Xd[:, IDX_MIN_EW3] = 0.0
+    Xd[:, IDX_MIN_EW10] = 0.0
+    Xd[:, IDX_FPM] = 0.0
     return Xd
 
 
 class LockInHybridModel:
-    """Anchor-Residual Hybrid with heteroscedastic normalized quantiles and conformal scaling."""
+    """v6 Two-Stage Minutes x Efficiency + Weighted Residual + Tier-Conformal Asymmetric Quantiles."""
 
     def __init__(
         self,
         ridge_l2: float = 45.0,
+        max_iter_min: int = 120,
         max_iter_res: int = 120,
         max_iter_q: int = 100,
         min_samples_leaf: int = 45,
         seed: int = 42,
     ) -> None:
         self.ridge_l2 = ridge_l2
+        self.max_iter_min = max_iter_min
         self.max_iter_res = max_iter_res
         self.max_iter_q = max_iter_q
         self.min_samples_leaf = min_samples_leaf
         self.seed = seed
 
+        self.min_gbdt_: HistGradientBoostingRegressor | None = None
         self.mu_x_: np.ndarray | None = None
         self.sd_x_: np.ndarray | None = None
         self.beta_: np.ndarray | None = None
@@ -52,27 +69,48 @@ class LockInHybridModel:
         self.metadata_: dict[str, Any] = {}
 
     @staticmethod
-    def _anchor(X: np.ndarray) -> np.ndarray:
-        return 0.55 * X[:, 0] + 0.45 * X[:, 3]
-
-    @staticmethod
     def _scale(X: np.ndarray) -> np.ndarray:
-        savg = X[:, 0]
-        rstd = X[:, 4]
+        savg = X[:, IDX_SAVG]
+        rstd = X[:, IDX_RSTD]
         return np.maximum(3.5, 0.50 * rstd + 0.14 * savg)
 
-    def _fit_core(self, X: np.ndarray, y: np.ndarray) -> None:
-        anc = self._anchor(X)
+    @staticmethod
+    def _weights(X: np.ndarray) -> np.ndarray:
+        # Upweight Starter/Star tiers so high-usage players remain unbiased
+        return 1.0 + 0.04 * np.maximum(0.0, X[:, IDX_SAVG] - 18.0)
+
+    def _anchor(self, X: np.ndarray, pred_min: np.ndarray) -> np.ndarray:
+        structural = pred_min * X[:, IDX_FPM]
+        return 0.45 * structural + 0.35 * X[:, IDX_SAVG] + 0.20 * X[:, IDX_EW10]
+
+    def _fit_core(self, X: np.ndarray, y: np.ndarray, y_min: np.ndarray | None = None) -> None:
+        w = self._weights(X)
+
+        # Stage A: Predict playing time (minutes)
+        target_min = y_min if y_min is not None else X[:, IDX_MIN_EW10]
+        min_gbdt = HistGradientBoostingRegressor(
+            max_iter=self.max_iter_min,
+            max_depth=3,
+            learning_rate=0.05,
+            min_samples_leaf=self.min_samples_leaf,
+            l2_regularization=2.0,
+            random_state=self.seed,
+        ).fit(X[:, MIN_FEAT_IDX], target_min)
+        pred_min = np.clip(min_gbdt.predict(X[:, MIN_FEAT_IDX]), 4.0, 44.0)
+
+        # Stage B & C: Structural Anchor + Sample-Weighted Ridge + Residual GBDT
+        anc = self._anchor(X, pred_min)
         Xd = _make_debiased(X)
         delta = y - anc
 
         mu_x = Xd.mean(axis=0)
         sd_x = np.maximum(1e-6, Xd.std(axis=0))
         Xs = np.hstack([np.ones((len(Xd), 1)), (Xd - mu_x) / sd_x])
+        W_Xs = Xs * w[:, None]
 
         reg = np.eye(Xs.shape[1]) * self.ridge_l2
         reg[0, 0] = 0.0
-        beta = np.linalg.solve(Xs.T @ Xs + reg, Xs.T @ delta)
+        beta = np.linalg.solve(W_Xs.T @ Xs + reg, W_Xs.T @ delta)
 
         d_ridge = Xs @ beta
         rem = delta - d_ridge
@@ -84,11 +122,12 @@ class LockInHybridModel:
             min_samples_leaf=self.min_samples_leaf,
             l2_regularization=2.0,
             random_state=self.seed,
-        ).fit(Xd, rem)
+        ).fit(Xd, rem, sample_weight=w)
 
         mu_fit = anc + d_ridge + res_gbdt.predict(Xd)
         scale_fit = self._scale(X)
         z_fit = (y - mu_fit) / scale_fit
+        Xq = np.hstack([X, pred_min[:, None]])
 
         q16_gbdt = HistGradientBoostingRegressor(
             loss="quantile",
@@ -99,7 +138,7 @@ class LockInHybridModel:
             min_samples_leaf=self.min_samples_leaf,
             l2_regularization=1.0,
             random_state=self.seed,
-        ).fit(X, z_fit)
+        ).fit(Xq, z_fit, sample_weight=w)
 
         q84_gbdt = HistGradientBoostingRegressor(
             loss="quantile",
@@ -110,8 +149,9 @@ class LockInHybridModel:
             min_samples_leaf=self.min_samples_leaf,
             l2_regularization=1.0,
             random_state=self.seed,
-        ).fit(X, z_fit)
+        ).fit(Xq, z_fit, sample_weight=w)
 
+        self.min_gbdt_ = min_gbdt
         self.mu_x_ = mu_x
         self.sd_x_ = sd_x
         self.beta_ = beta
@@ -119,38 +159,46 @@ class LockInHybridModel:
         self.q16_gbdt_ = q16_gbdt
         self.q84_gbdt_ = q84_gbdt
 
-    def _raw_predict(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def _raw_predict(self, X: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        assert self.min_gbdt_ is not None
         assert self.mu_x_ is not None and self.sd_x_ is not None and self.beta_ is not None
         assert self.res_gbdt_ is not None and self.q16_gbdt_ is not None and self.q84_gbdt_ is not None
-        anc = self._anchor(X)
+        pred_min = np.clip(self.min_gbdt_.predict(X[:, MIN_FEAT_IDX]), 4.0, 44.0)
+        anc = self._anchor(X, pred_min)
         Xd = _make_debiased(X)
         Xs = np.hstack([np.ones((len(Xd), 1)), (Xd - self.mu_x_) / self.sd_x_])
         mu = np.maximum(1.0, anc + (Xs @ self.beta_) + self.res_gbdt_.predict(Xd))
         scale = self._scale(X)
-        q16_z = self.q16_gbdt_.predict(X)
-        q84_z = self.q84_gbdt_.predict(X)
-        return mu, q16_z * scale, q84_z * scale
+        Xq = np.hstack([X, pred_min[:, None]])
+        q16_z = self.q16_gbdt_.predict(Xq)
+        q84_z = self.q84_gbdt_.predict(Xq)
+        return mu, q16_z * scale, q84_z * scale, pred_min
 
     def fit_with_calibration_slice(
-        self, X_train: np.ndarray, y_train: np.ndarray, cal_frac: float = 0.15
+        self,
+        X_train: np.ndarray,
+        y_train: np.ndarray,
+        y_min_train: np.ndarray | None = None,
+        cal_frac: float = 0.15,
     ) -> "LockInHybridModel":
-        """Fit on train[:split] and calibrate conformal scales on train[split:], then refit core."""
+        """Fit on train[:split], calibrate conformal scales on train[split:], then refit core."""
         split = max(100, int((1.0 - cal_frac) * len(y_train)))
         if split >= len(y_train) - 40:
-            self._fit_core(X_train, y_train)
+            self._fit_core(X_train, y_train, y_min=y_min_train)
             self.tier_scales_ = {0: 1.0, 1: 1.0, 2: 1.0, 3: 1.0}
             return self
 
-        self._fit_core(X_train[:split], y_train[:split])
+        ym_fit = y_min_train[:split] if y_min_train is not None else None
+        self._fit_core(X_train[:split], y_train[:split], y_min=ym_fit)
         self._calibrate_from_residuals(X_train[split:], y_train[split:])
-        self._fit_core(X_train, y_train)
+        self._fit_core(X_train, y_train, y_min=y_min_train)
         return self
 
     def _calibrate_from_residuals(self, X_cal: np.ndarray, y_cal: np.ndarray) -> None:
-        mu_cal, raw_down_signed, raw_up_signed = self._raw_predict(X_cal)
+        mu_cal, raw_down_signed, raw_up_signed, _ = self._raw_predict(X_cal)
         raw_half = np.maximum(0.4, 0.5 * (raw_up_signed - raw_down_signed))
         scores = np.abs(y_cal - mu_cal) / raw_half
-        tiers = tier_bucket(X_cal[:, 0])
+        tiers = tier_bucket(X_cal[:, IDX_SAVG])
         global_scale = float(np.quantile(scores, 0.683))
         scales: dict[int, float] = {}
         for tb in (0, 1, 2, 3):
@@ -163,13 +211,17 @@ class LockInHybridModel:
         self.tier_scales_ = scales
 
     def fit_production(self, raw_df: pd.DataFrame, scoring: dict | None = None) -> "LockInHybridModel":
-        """Train v5 with walk-forward OOF conformal calibration across the full dataset."""
+        """Train v6 with walk-forward OOF conformal calibration across the full dataset."""
         df = engineer_causal_features(raw_df, scoring=scoring)
-        df = df[df["games_played_prior"] >= 2].sort_values(["game_date", "game_id", "player_key"]).reset_index(drop=True)
-        X = df[V5_FEATURES].to_numpy(dtype=float)
+        df = (
+            df[df["games_played_prior"] >= 2]
+            .sort_values(["game_date", "game_id", "player_key"])
+            .reset_index(drop=True)
+        )
+        X = df[V6_FEATURES].to_numpy(dtype=float)
         y = df["fpts"].to_numpy(dtype=float)
+        y_min = df["minutes"].to_numpy(dtype=float)
 
-        # Build 5 expanding time folds after initial 25% warmup for unbiased OOF conformal calibration
         n = len(df)
         warmup = max(500, int(0.25 * n))
         fold_edges = np.linspace(warmup, n, 6, dtype=int)
@@ -185,20 +237,20 @@ class LockInHybridModel:
                 continue
             fold_model = LockInHybridModel(
                 ridge_l2=self.ridge_l2,
+                max_iter_min=self.max_iter_min,
                 max_iter_res=self.max_iter_res,
                 max_iter_q=self.max_iter_q,
                 min_samples_leaf=self.min_samples_leaf,
                 seed=self.seed,
             )
-            fold_model._fit_core(X[:tr_end], y[:tr_end])
-            mu_f, d_f, u_f = fold_model._raw_predict(X[te_start:te_end])
+            fold_model._fit_core(X[:tr_end], y[:tr_end], y_min=y_min[:tr_end])
+            mu_f, d_f, u_f, _ = fold_model._raw_predict(X[te_start:te_end])
             oof_mu.append(mu_f)
             oof_half.append(np.maximum(0.4, 0.5 * (u_f - d_f)))
             oof_y.append(y[te_start:te_end])
-            oof_savg.append(X[te_start:te_end, 0])
+            oof_savg.append(X[te_start:te_end, IDX_SAVG])
 
-        # Fit final core on 100% of rows
-        self._fit_core(X, y)
+        self._fit_core(X, y, y_min=y_min)
 
         if oof_mu:
             mu_all = np.concatenate(oof_mu)
@@ -221,22 +273,22 @@ class LockInHybridModel:
             self.tier_scales_ = scales
 
         self.metadata_ = {
-            "version": "v5",
+            "version": "v6",
             "trained_at_utc": datetime.now(timezone.utc).isoformat(),
             "n_training_rows": int(n),
             "seasons": sorted(int(s) for s in df["season"].unique()),
             "date_min": str(df["game_date"].min().date()),
             "date_max": str(df["game_date"].max().date()),
-            "features": V5_FEATURES,
+            "features": V6_FEATURES,
             "tier_scales": {str(k): round(v, 4) for k, v in self.tier_scales_.items()},
         }
         return self
 
     def predict(self, X: np.ndarray) -> dict[str, np.ndarray]:
-        """Predict point estimate, asymmetric 68% interval, and effective SD."""
+        """Predict point estimate, asymmetric 68% interval, effective SD, and minutes."""
         X_arr = np.asarray(X, dtype=float)
-        mu, raw_q16_off, raw_q84_off = self._raw_predict(X_arr)
-        tiers = tier_bucket(X_arr[:, 0])
+        mu, raw_q16_off, raw_q84_off, pred_min = self._raw_predict(X_arr)
+        tiers = tier_bucket(X_arr[:, IDX_SAVG])
         mult = np.array([self.tier_scales_[int(tb)] for tb in tiers], dtype=float)
         scale = self._scale(X_arr)
         down_sd = np.maximum(0.35 * scale, -raw_q16_off) * mult
@@ -251,6 +303,7 @@ class LockInHybridModel:
             "sd": sd,
             "down_sd": down_sd,
             "up_sd": up_sd,
+            "pred_minutes": pred_min,
         }
 
     def save(self, model_path: Path, meta_path: Path | None = None) -> None:

@@ -15,9 +15,12 @@ def simulate_league_season(
     client: SleeperClient | None = None,
     n_sims: int = 10_000,
     seed: int = 2026,
+    use_healthy_only: bool = False,
 ) -> pd.DataFrame:
-    """Simulate remaining regular-season weeks and the playoff bracket across all teams."""
+    """Simulate remaining regular-season weeks and playoffs under Healthy or Injury-Adjusted EVs."""
     val_map = ros_df.set_index("player_id").to_dict(orient="index")
+    ev_col = "healthy_weekly_ev" if (use_healthy_only and "healthy_weekly_ev" in ros_df.columns) else "weekly_lockin_ev"
+    po_col = "playoff_healthy_ev" if (use_healthy_only and "playoff_healthy_ev" in ros_df.columns) else "playoff_weekly_ev"
     team_ids = sorted(snapshot.teams.keys())
     n_teams = len(team_ids)
     tid_to_idx = {tid: i for i, tid in enumerate(team_ids)}
@@ -37,8 +40,8 @@ def simulate_league_season(
             if not info:
                 continue
             row = val_map.get(pid)
-            evs[pid] = float(row["weekly_lockin_ev"]) if row else 15.0
-            po_evs[pid] = float(row["playoff_weekly_ev"]) if row else 15.0
+            evs[pid] = float(row[ev_col]) if row else 15.0
+            po_evs[pid] = float(row[po_col]) if row else 15.0
             sds[pid] = float(row["weekly_lockin_sd"]) if row else 5.5
             pos[pid] = info.fantasy_positions
 

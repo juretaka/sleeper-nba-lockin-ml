@@ -1,8 +1,11 @@
-"""Interactive Streamlit Dashboard for Desktop & Mobile (Streamlit Community Cloud)."""
+"""Sleeper NBA Lock-In ML & Guidance Suite — Polished Desktop & Mobile Dashboard."""
 
 from __future__ import annotations
 
+import html
 import json
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -17,7 +20,7 @@ from sleeper_lockin.engine.backtest import run_walk_forward_backtest
 from sleeper_lockin.engine.draft_analyzer import analyze_draft
 from sleeper_lockin.engine.lockin_dp import analyze_matchup
 from sleeper_lockin.engine.power_rankings import simulate_league_season
-from sleeper_lockin.engine.trades import compute_ros_valuations, evaluate_trade
+from sleeper_lockin.engine.trades import compute_ros_valuations, default_ros_health_prob, evaluate_trade
 from sleeper_lockin.engine.waivers import rank_waiver_targets
 from sleeper_lockin.model import LockInHybridModel
 
@@ -25,13 +28,64 @@ st.set_page_config(
     page_title="Sleeper NBA Lock-In Suite",
     page_icon="🏀",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
+
+CUSTOM_CSS = """
+<style>
+  .block-container { padding-top: 1.4rem; padding-bottom: 2.5rem; max-width: 1360px; }
+  .hero-banner {
+    background: linear-gradient(135deg, #0F172A 0%, #1E293B 100%);
+    border: 1px solid #334155;
+    border-radius: 16px;
+    padding: 18px 22px;
+    margin-bottom: 16px;
+  }
+  .hero-title { font-size: 1.55rem; font-weight: 800; color: #F8FAFC; margin: 0; }
+  .hero-sub { font-size: 0.92rem; color: #94A3B8; margin-top: 4px; }
+  .kpi-card {
+    background: #111827;
+    border: 1px solid #1F2937;
+    border-radius: 14px;
+    padding: 14px 16px;
+    height: 100%;
+  }
+  .kpi-label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: #94A3B8; font-weight: 600; }
+  .kpi-val { font-size: 1.75rem; font-weight: 800; color: #F8FAFC; margin: 4px 0 2px; }
+  .kpi-sub { font-size: 0.85rem; color: #CBD5E1; }
+  .call-card {
+    background: #111827;
+    border: 1px solid #1F2937;
+    border-radius: 12px;
+    padding: 13px 15px;
+    margin-bottom: 10px;
+  }
+  .call-lock { border-left: 4px solid #22C55E; }
+  .call-pass { border-left: 4px solid #F59E0B; }
+  .call-stream { border-left: 4px solid #38BDF8; }
+  .call-inj { border-left: 4px solid #A855F7; }
+  .pill {
+    display: inline-block;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+  }
+  .pill-lock { background: rgba(34,197,94,0.18); color: #4ADE80; }
+  .pill-pass { background: rgba(245,158,11,0.18); color: #FBBF24; }
+  .pill-stream { background: rgba(56,189,248,0.18); color: #38BDF8; }
+  .pill-inj { background: rgba(168,85,247,0.18); color: #C084FC; }
+  .call-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .call-why { font-size: 0.88rem; color: #CBD5E1; margin-top: 6px; line-height: 1.4; }
+  .section-h { font-size: 1.1rem; font-weight: 700; color: #F1F5F9; margin: 14px 0 8px; }
+</style>
+"""
+st.markdown(CUSTOM_CSS, unsafe_allow_html=True)
 
 
 @st.cache_resource(show_spinner=False)
 def _load_model(model_path_str: str):
-    from pathlib import Path
     return LockInHybridModel.load(Path(model_path_str))
 
 
@@ -45,9 +99,15 @@ def _load_snapshot_and_schedules(league_id: str, week_override: int | None):
     po_start, _ = get_week_date_bounds(snap.season_start_date, snap.playoff_week_start)
     _, po_end = get_week_date_bounds(snap.season_start_date, snap.playoff_week_start + 2)
 
-    wk_sched = fetch_schedule_range(wk_start, wk_end, cache_path=cfg.cache_dir / f"sched_wk_{snap.week}.parquet", cache_ttl_hours=1.0)
-    nxt_sched = fetch_schedule_range(nxt_start, nxt_end, cache_path=cfg.cache_dir / f"sched_wk_{snap.week+1}.parquet", cache_ttl_hours=6.0)
-    fut_sched = fetch_schedule_range(wk_start, po_end, cache_path=cfg.cache_dir / f"sched_ros_{snap.season}.parquet", cache_ttl_hours=12.0)
+    wk_sched = fetch_schedule_range(
+        wk_start, wk_end, cache_path=cfg.cache_dir / f"sched_wk_{snap.week}.parquet", cache_ttl_hours=1.0
+    )
+    nxt_sched = fetch_schedule_range(
+        nxt_start, nxt_end, cache_path=cfg.cache_dir / f"sched_wk_{snap.week+1}.parquet", cache_ttl_hours=6.0
+    )
+    fut_sched = fetch_schedule_range(
+        wk_start, po_end, cache_path=cfg.cache_dir / f"sched_ros_{snap.season}.parquet", cache_ttl_hours=12.0
+    )
     return snap, wk_sched, nxt_sched, fut_sched, po_start, po_end
 
 
@@ -63,18 +123,83 @@ def _load_draft_and_adp(league_id: str, season: str, scoring_items: tuple[tuple[
     return picks, adp_map
 
 
+def _win_gauge(win_prob: float) -> go.Figure:
+    pct = round(win_prob * 100.0, 1)
+    bar_color = "#22C55E" if pct >= 58 else ("#F59E0B" if pct >= 42 else "#EF4444")
+    fig = go.Figure(
+        go.Indicator(
+            mode="gauge+number",
+            value=pct,
+            number={"suffix": "%", "font": {"size": 36, "color": "#F8FAFC"}},
+            title={"text": "Matchup Win Odds", "font": {"size": 14, "color": "#94A3B8"}},
+            gauge={
+                "axis": {"range": [0, 100], "tickwidth": 1, "tickcolor": "#475569"},
+                "bar": {"color": bar_color, "thickness": 0.72},
+                "bgcolor": "#1E293B",
+                "borderwidth": 0,
+                "steps": [
+                    {"range": [0, 42], "color": "rgba(239,68,68,0.14)"},
+                    {"range": [42, 58], "color": "rgba(245,158,11,0.14)"},
+                    {"range": [58, 100], "color": "rgba(34,197,94,0.14)"},
+                ],
+            },
+        )
+    )
+    fig.update_layout(
+        height=205,
+        margin=dict(l=18, r=18, t=34, b=8),
+        paper_bgcolor="rgba(0,0,0,0)",
+        font={"color": "#E2E8F0"},
+    )
+    return fig
+
+
+def _explain_decision(d: dict, win_prob: float | None) -> tuple[str, str, str]:
+    rec = str(d["recommendation"])
+    cur = d["current_score"]
+    ev_cut = float(d["ev_cutoff"])
+    win_cut = float(d["win_opt_cutoff"]) if d["win_opt_cutoff"] is not None else ev_cut
+    delta = d["win_prob_delta"]
+    delta_txt = f"{delta*100:+.1f}% Win%" if delta is not None else ""
+    wp_pct = (win_prob * 100.0) if win_prob is not None else 50.0
+
+    if rec == "LOCK":
+        if cur is not None and cur < ev_cut:
+            why = (
+                f"Lock <b>{cur:.1f}</b> ({delta_txt}). Pure EV prefers passing below <b>{ev_cut:.1f}</b>, "
+                f"but at <b>{wp_pct:.0f}%</b> win odds your Win%-optimal floor drops to <b>{win_cut:.1f}</b> to protect the lead."
+            )
+        else:
+            why = (
+                f"Lock <b>{cur:.1f}</b> ({delta_txt}). Clears both your EV cutoff (<b>{ev_cut:.1f}</b>) "
+                f"and Win%-optimal cutoff (<b>{win_cut:.1f}</b>) ahead of {html.escape(d['next_game'])} (proj <b>{d['next_pred']:.1f}</b>)."
+            )
+        return "call-lock", "pill-lock", why
+
+    if cur is not None and cur >= ev_cut:
+        why = (
+            f"Pass <b>{cur:.1f}</b> ({delta_txt}). Even though it beats raw EV (<b>{ev_cut:.1f}</b>), "
+            f"chasing ceiling in {html.escape(d['next_game'])} (proj <b>{d['next_pred']:.1f}</b>) raises your win odds."
+        )
+    else:
+        why = (
+            f"Pass <b>{cur:.1f}</b> ({delta_txt}). Next game {html.escape(d['next_game'])} projects <b>{d['next_pred']:.1f}</b> "
+            f"(68% range {d['next_q16']:.1f}–{d['next_q84']:.1f}); target <b>{win_cut:.1f}+</b> to lock."
+        )
+    return "call-pass", "pill-pass", why
+
+
 def main() -> None:
     cfg = load_config()
-    st.title("🏀 Sleeper NBA Lock-In ML & Guidance Suite")
 
     with st.sidebar:
-        st.header("League Controls")
+        st.header("⚙️ League Settings")
         league_id = st.text_input("Sleeper League ID", value=cfg.league_id)
         week_input = st.number_input("Week (0 = current)", min_value=0, max_value=26, value=0, step=1)
         week_override = None if week_input == 0 else int(week_input)
 
-        if st.button("🔄 Refresh Live Sleeper & Boxscores", width="stretch"):
-            with st.spinner("Syncing latest ESPN boxscores & clearing caches..."):
+        if st.button("🔄 Refresh Live Data", width="stretch"):
+            with st.spinner("Syncing ESPN boxscores & Sleeper state..."):
                 run_fetch_data(cfg, include_prev_season=not cfg.game_logs_25_26_path.exists())
                 st.cache_data.clear()
                 st.rerun()
@@ -94,16 +219,18 @@ def main() -> None:
         selected_user = st.selectbox("Your Team", options=team_names, index=default_idx)
         my_team = snapshot.find_team_by_username(selected_user)
         opp_team = snapshot.find_opponent(my_team.roster_id)
+        st.divider()
         st.caption(
-            f"**{snapshot.league_name}** • Week {snapshot.week} • "
-            f"{my_team.wins}-{my_team.losses} vs {opp_team.display_name if opp_team else 'Bye'}"
+            f"**{snapshot.league_name}**\n\n"
+            f"Week {snapshot.week} • {snapshot.num_teams} Teams\n\n"
+            f"Playoffs Start: Week {snapshot.playoff_week_start} ({snapshot.playoff_teams} teams)"
         )
 
     if not cfg.model_path.exists():
-        st.warning("Trained v5 model artifact not found yet. Run `python -m sleeper_lockin fetch-data` and `train`, or click below.")
-        if st.button("Train v5 Model Now"):
-            with st.spinner("Fetching data & training v5 model..."):
-                run_fetch_data(cfg, include_prev_season=True)
+        st.warning("Trained `v6` model artifact not found yet.")
+        if st.button("Train v6 Model Now"):
+            with st.spinner("Fetching enriched boxscores & training v6..."):
+                run_fetch_data(cfg, include_prev_season=True, force_refresh=True)
                 run_train(cfg)
                 st.rerun()
         return
@@ -111,20 +238,28 @@ def main() -> None:
     model = _load_model(str(cfg.model_path))
     raw_df = load_combined_game_logs(cfg)
 
-    # Interactive Lock/Open overrides for players who already scored this week
-    with st.sidebar:
-        st.divider()
-        st.subheader("Lock Status Overrides")
-        st.caption("Mark players you already locked in Sleeper:")
-        locked_overrides: dict[str, bool] = {}
-        for pid in my_team.players:
-            pts = my_team.players_points.get(pid, 0.0)
-            info = snapshot.players_db.get(pid)
-            if info and pts > 0:
-                if st.checkbox(f"{info.full_name} ({pts:.1f})", value=False, key=f"lock_{pid}"):
-                    locked_overrides[pid] = True
+    # Top Hero Banner
+    opp_label = f"vs {opp_team.display_name} ({opp_team.wins}-{opp_team.losses})" if opp_team else "Bye Week"
+    st.markdown(
+        f"""
+        <div class="hero-banner">
+          <div class="hero-title">🏀 {html.escape(snapshot.league_name)} — Week {snapshot.week} Command Center</div>
+          <div class="hero-sub">
+            <b>{html.escape(my_team.display_name)}</b> ({my_team.wins}-{my_team.losses}) {html.escape(opp_label)}
+            &nbsp;•&nbsp; Powered by <code>v6</code> Minutes×Efficiency + Vegas + Skew DP
+          </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
-    with st.spinner("Running v5 projections & 40,000-trial Lock-In DP..."):
+    # Read interactive inline lock overrides stored in session_state
+    override_state_key = f"locked_overrides_{league_id}_{snapshot.week}_{my_team.roster_id}"
+    if override_state_key not in st.session_state:
+        st.session_state[override_state_key] = {}
+    locked_overrides: dict[str, bool] = st.session_state[override_state_key]
+
+    with st.spinner("Running v6 correlated 40,000-trial simulation..."):
         matchup = analyze_matchup(
             my_team=my_team,
             opp_team=opp_team,
@@ -139,90 +274,266 @@ def main() -> None:
 
     tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
         [
-            "🎯 Matchup & Lock-In",
+            "🎯 Game-Day Center",
             "🌊 Waivers & Streaming",
-            "🔁 Trade & ROS",
+            "🔁 Trade Machine & ROS",
             "🏆 Power Rankings",
             "📋 Draft & ADP Analyzer",
-            "🧪 Model & Backtest",
+            "🧪 Model Lab (v6)",
         ]
     )
 
+    # ------------------------------------------------------------------ TAB 1
     with tab1:
         my_res = matchup["my"]
         opp_res = matchup["opp"]
-        c1, c2, c3, c4 = st.columns(4)
         wp = matchup["win_prob"]
-        c1.metric("Win Probability", f"{wp*100:.1f}%" if wp is not None else "N/A",
-                  delta=f"{matchup['margin_mean']:+.1f} pts" if matchup["margin_mean"] is not None else None)
-        c2.metric(f"{my_team.display_name} Proj", f"{my_res['mean']:.1f}", f"SD {my_res['sd']:.1f}")
-        if opp_res:
-            c3.metric(f"{opp_team.display_name} Proj", f"{opp_res['mean']:.1f}", f"SD {opp_res['sd']:.1f}")
-            c4.metric("10th–90th Range", f"{my_res['p10']:.0f} – {my_res['p90']:.0f}")
+        margin = matchup["margin_mean"]
 
-        if opp_res:
-            fig = go.Figure()
-            fig.add_trace(go.Histogram(x=my_res["total_draws"], name=my_team.display_name, opacity=0.65, nbinsx=60))
-            fig.add_trace(go.Histogram(x=opp_res["total_draws"], name=opp_team.display_name, opacity=0.55, nbinsx=60))
-            fig.update_layout(barmode="overlay", title="Simulated Weekly Score Distributions (40k Trials)", height=320, margin=dict(t=40, b=20))
-            st.plotly_chart(fig, width="stretch")
-
-        st.subheader("Lock vs. Pass Decision Matrix")
-        if matchup["decisions"]:
-            dec_df = pd.DataFrame(matchup["decisions"])
-            dec_df["win_delta_pct"] = dec_df["win_prob_delta"].map(lambda x: f"{x*100:+.1f}%" if pd.notna(x) else "-")
-            show_cols = ["slot", "player_name", "team", "status", "current_score", "next_game", "next_pred", "ev_cutoff", "win_opt_cutoff", "recommendation", "win_delta_pct"]
-            st.dataframe(dec_df[show_cols], width="stretch", hide_index=True)
-        else:
-            st.info("No open Lock-In decisions remaining this week.")
-
-        st.subheader("Optimal Legal Lineup Breakdown")
-        roster_rows = []
-        for pid in my_res["starter_ids"] + my_res["bench_ids"]:
-            p = my_res["plans"][pid]
-            roster_rows.append(
-                {
-                    "Slot": p.slot,
-                    "Player": p.player_name,
-                    "Team": p.team,
-                    "Status": p.status,
-                    "Sleeper Pts": round(p.sleeper_score, 1),
-                    "Slot EV": round(p.ev_total, 1),
-                    "Rem Games": len(p.remaining_games),
-                }
+        g_col, k1, k2, k3 = st.columns([1.25, 1, 1, 1])
+        with g_col:
+            if wp is not None:
+                st.plotly_chart(_win_gauge(wp), width="stretch", config={"displayModeBar": False})
+            else:
+                st.metric("Win Probability", "Bye Week")
+        with k1:
+            st.markdown(
+                f"""<div class="kpi-card">
+                  <div class="kpi-label">{html.escape(my_team.display_name)} Projected</div>
+                  <div class="kpi-val">{my_res['mean']:.1f}</div>
+                  <div class="kpi-sub">10th–90th: {my_res['p10']:.0f} – {my_res['p90']:.0f} (SD {my_res['sd']:.1f})</div>
+                </div>""",
+                unsafe_allow_html=True,
             )
-        st.dataframe(pd.DataFrame(roster_rows), width="stretch", hide_index=True)
+        with k2:
+            if opp_res and opp_team:
+                st.markdown(
+                    f"""<div class="kpi-card">
+                      <div class="kpi-label">{html.escape(opp_team.display_name)} Projected</div>
+                      <div class="kpi-val">{opp_res['mean']:.1f}</div>
+                      <div class="kpi-sub">10th–90th: {opp_res['p10']:.0f} – {opp_res['p90']:.0f} (SD {opp_res['sd']:.1f})</div>
+                    </div>""",
+                    unsafe_allow_html=True,
+                )
+        with k3:
+            if margin is not None:
+                m_color = "#4ADE80" if margin >= 0 else "#F87171"
+                st.markdown(
+                    f"""<div class="kpi-card">
+                      <div class="kpi-label">Expected Margin</div>
+                      <div class="kpi-val" style="color:{m_color};">{margin:+.1f}</div>
+                      <div class="kpi-sub">Across 40,000 correlated game sims</div>
+                    </div>""",
+                    unsafe_allow_html=True,
+                )
 
+        # Plain-English Top Calls Right Now
+        open_played = [d for d in matchup["decisions"] if d["status"] == "PLAYED_OPEN"]
+        st.markdown('<div class="section-h">Your Top Lock-In Calls Right Now</div>', unsafe_allow_html=True)
+        if open_played:
+            # Sort PASS or tightest decisions first so high-leverage calls pop out
+            sorted_calls = sorted(
+                open_played,
+                key=lambda x: (0 if x["recommendation"] == "PASS" else 1, abs(x["win_prob_delta"] or 0.0)),
+            )
+            cols_c = st.columns(2)
+            for idx_c, d in enumerate(sorted_calls[:6]):
+                c_cls, p_cls, why_html = _explain_decision(d, wp)
+                delta_str = f"{d['win_prob_delta']*100:+.1f}%" if d["win_prob_delta"] is not None else ""
+                with cols_c[idx_c % 2]:
+                    st.markdown(
+                        f"""<div class="call-card {c_cls}">
+                          <div class="call-head">
+                            <span><b>[{html.escape(d['slot'])}] {html.escape(d['player_name'])}</b> <span style="color:#94A3B8;">({html.escape(d['team'])})</span></span>
+                            <span class="pill {p_cls}">{html.escape(d['recommendation'])} {html.escape(delta_str)}</span>
+                          </div>
+                          <div class="call-why">{why_html}</div>
+                        </div>""",
+                        unsafe_allow_html=True,
+                    )
+        else:
+            st.info("No open post-game Lock/Pass decisions right now — upcoming players are shown below.")
+
+        # Interactive Inline What-If Lock Simulator
+        st.markdown('<div class="section-h">Interactive Lock-In Decision Matrix (Toggle "Locked?" to Simulate)</div>', unsafe_allow_html=True)
+        if matchup["decisions"]:
+            dec_rows = []
+            for d in matchup["decisions"]:
+                pid = d["player_id"]
+                dec_rows.append(
+                    {
+                        "player_id": pid,
+                        "Locked?": bool(locked_overrides.get(pid, False)),
+                        "Slot": d["slot"],
+                        "Player": d["player_name"],
+                        "Team": d["team"],
+                        "Current": round(float(d["current_score"]), 1) if d["current_score"] is not None else None,
+                        "Next Game": d["next_game"],
+                        "Next Pred": round(float(d["next_pred"]), 1),
+                        "Pred Min": round(float(d["next_min"]), 1),
+                        "Vegas O/U": round(float(d["vegas_total"]), 1),
+                        "EV Cut": round(float(d["ev_cutoff"]), 1),
+                        "Win% Cut": round(float(d["win_opt_cutoff"]), 1) if d["win_opt_cutoff"] is not None else None,
+                        "Call": d["recommendation"],
+                        "Win% Delta": round(float(d["win_prob_delta"] * 100.0), 1) if d["win_prob_delta"] is not None else None,
+                    }
+                )
+            dec_df = pd.DataFrame(dec_rows)
+            edited = st.data_editor(
+                dec_df,
+                column_config={
+                    "player_id": None,
+                    "Locked?": st.column_config.CheckboxColumn("Locked?", help="Check if you already locked this player in Sleeper"),
+                    "Current": st.column_config.NumberColumn("Current", format="%.1f"),
+                    "Next Pred": st.column_config.NumberColumn("Next Pred", format="%.1f"),
+                    "Pred Min": st.column_config.NumberColumn("Min", format="%.1f"),
+                    "Vegas O/U": st.column_config.NumberColumn("O/U", format="%.1f"),
+                    "EV Cut": st.column_config.NumberColumn("EV Cut", format="%.1f"),
+                    "Win% Cut": st.column_config.NumberColumn("Win% Cut", format="%.1f"),
+                    "Win% Delta": st.column_config.NumberColumn("Win% Δ", format="%+.1f%%"),
+                },
+                disabled=[c for c in dec_df.columns if c != "Locked?"],
+                width="stretch",
+                hide_index=True,
+                key=f"editor_{league_id}_{snapshot.week}",
+            )
+            new_ov = {
+                str(r["player_id"]): True
+                for _, r in edited.iterrows()
+                if bool(r["Locked?"])
+            }
+            if new_ov != locked_overrides:
+                st.session_state[override_state_key] = new_ov
+                st.rerun()
+
+        # Score Distribution Histogram
+        if opp_res and opp_team:
+            fig_dist = go.Figure()
+            fig_dist.add_trace(
+                go.Histogram(x=my_res["total_draws"], name=my_team.display_name, marker_color="#38BDF8", opacity=0.68, nbinsx=55)
+            )
+            fig_dist.add_trace(
+                go.Histogram(x=opp_res["total_draws"], name=opp_team.display_name, marker_color="#F97316", opacity=0.52, nbinsx=55)
+            )
+            fig_dist.add_vline(x=my_res["mean"], line_dash="dash", line_color="#38BDF8")
+            fig_dist.add_vline(x=opp_res["mean"], line_dash="dash", line_color="#F97316")
+            fig_dist.update_layout(
+                barmode="overlay",
+                title="Simulated Weekly Score Distributions",
+                xaxis_title="Final Weekly FPTS",
+                yaxis_title="Simulated Matchups",
+                height=310,
+                margin=dict(t=42, b=24, l=20, r=20),
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(17,24,39,0.5)",
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+            )
+            st.plotly_chart(fig_dist, width="stretch")
+
+        with st.expander("📋 Full Optimal 9-Man Lineup & Bench Breakdown", expanded=False):
+            roster_rows = []
+            for pid in my_res["starter_ids"] + my_res["bench_ids"]:
+                p = my_res["plans"][pid]
+                roster_rows.append(
+                    {
+                        "Slot": p.slot,
+                        "Player": p.player_name,
+                        "Team": p.team,
+                        "Injury": p.injury_status or "Healthy",
+                        "Status": p.status,
+                        "Sleeper Pts": round(p.sleeper_score, 1),
+                        "Slot EV": round(p.ev_total, 1),
+                        "Rem Games": len(p.remaining_games),
+                    }
+                )
+            st.dataframe(pd.DataFrame(roster_rows), width="stretch", hide_index=True)
+
+    # ------------------------------------------------------------------ TAB 2
     with tab2:
-        st.subheader("Top Waiver & Streaming Targets (Ranked by Win% Gain)")
-        with st.spinner("Evaluating top 150 free agents..."):
-            opp_draws = opp_res["total_draws"] if opp_res else None
+        st.markdown('<div class="section-h">Best Legal Waiver & Streaming Adds This Week</div>', unsafe_allow_html=True)
+        with st.spinner("Scanning 150 active free agents with legal positional swaps..."):
+            opp_draws = matchup["opp"]["total_draws"] if matchup["opp"] else None
             w_df = rank_waiver_targets(
                 snapshot=snapshot,
                 history_df=raw_df,
                 week_schedule_df=wk_sched,
                 next_week_schedule_df=nxt_sched,
                 model=model,
-                my_analysis=my_res,
+                my_analysis=matchup["my"],
                 opp_draws=opp_draws,
                 n_sims=cfg.n_sims,
                 seed=cfg.seed,
             )
+
         if len(w_df) > 0:
-            disp = w_df.copy()
-            if "win_pct_gain" in disp.columns:
-                disp["win_pct_gain"] = disp["win_pct_gain"].map(lambda x: f"{x*100:+.2f}%" if pd.notna(x) else "-")
+            top3 = w_df.head(3)
+            w_cols = st.columns(3)
+            for idx_w, r in enumerate(top3.itertuples(index=False)):
+                wg_str = f"{r.win_pct_gain*100:+.2f}% Win%" if pd.notna(r.win_pct_gain) else f"{r.ev_gain:+.1f} EV"
+                with w_cols[idx_w]:
+                    st.markdown(
+                        f"""<div class="call-card call-stream">
+                          <div class="call-head">
+                            <b>#{idx_w+1} {html.escape(str(r.player_name))} ({html.escape(str(r.team))})</b>
+                            <span class="pill pill-stream">{html.escape(wg_str)}</span>
+                          </div>
+                          <div class="call-why">
+                            Pos: <b>{html.escape(str(r.positions))}</b> • Rem EV: <b>{r.rem_week_ev:.1f}</b> ({r.rem_games}g) • Next Wk: <b>{r.next_week_ev:.1f}</b><br>
+                            Replaces: <b>{html.escape(str(r.replaces))}</b><br>
+                            <span style="color:#94A3B8;">{html.escape(str(r.tags))}</span>
+                          </div>
+                        </div>""",
+                        unsafe_allow_html=True,
+                    )
+
+            pos_filter = st.radio("Filter Position", ["All", "Guard (PG/SG)", "Forward (SF/PF)", "Center (C)"], horizontal=True)
+            wf = w_df.copy()
+            if pos_filter == "Guard (PG/SG)":
+                wf = wf[wf["positions"].str.contains("PG|SG|G")]
+            elif pos_filter == "Forward (SF/PF)":
+                wf = wf[wf["positions"].str.contains("SF|PF|F")]
+            elif pos_filter == "Center (C)":
+                wf = wf[wf["positions"].str.contains("C")]
+
+            wf_disp = pd.DataFrame(
+                {
+                    "Player": wf["player_name"],
+                    "Team": wf["team"],
+                    "Pos": wf["positions"],
+                    "Rem G": wf["rem_games"],
+                    "Rem EV": wf["rem_week_ev"],
+                    "EV Gain": wf["ev_gain"],
+                    "Next Wk EV": wf["next_week_ev"],
+                    "Win% Gain": (wf["win_pct_gain"] * 100.0).round(2) if wf["win_pct_gain"].notna().any() else np.nan,
+                    "Replaces (Legal Slot)": wf["replaces"],
+                    "Context": wf["tags"],
+                    "Schedule": wf["schedule"],
+                }
+            )
             st.dataframe(
-                disp[["player_name", "team", "positions", "rem_games", "rem_week_ev", "next_week_ev", "win_pct_gain", "tags", "replaces", "schedule"]],
+                wf_disp,
+                column_config={
+                    "Win% Gain": st.column_config.NumberColumn("Win% Gain", format="%+.2f%%"),
+                    "Rem EV": st.column_config.ProgressColumn("Rem EV", min_value=0, max_value=float(max(30.0, wf["rem_week_ev"].max())), format="%.1f"),
+                },
                 width="stretch",
                 hide_index=True,
             )
         else:
-            st.info("No waiver targets with remaining games found.")
+            st.info("No active waiver targets with remaining games found.")
 
+    # ------------------------------------------------------------------ TAB 3
     with tab3:
-        st.subheader("Trade Machine & Rest-of-Season / Playoff Valuations")
-        with st.spinner("Computing ROS & Playoff Weeks 22-24 valuations..."):
+        st.markdown('<div class="section-h">Trade Machine & Rest-of-Season / Playoff Valuations</div>', unsafe_allow_html=True)
+        lens_trade = st.radio(
+            "Valuation Mode",
+            ["Injury-Adjusted ROS", "Healthy Only (No Injury Discount)"],
+            horizontal=True,
+            key="trade_lens",
+        )
+        use_healthy_trade = lens_trade.startswith("Healthy")
+
+        with st.spinner("Computing Healthy & Injury-Adjusted ROS + Playoff Weeks 22–24 EVs..."):
             ros_df = compute_ros_valuations(
                 history_df=raw_df,
                 future_schedule_df=fut_sched,
@@ -232,6 +543,7 @@ def main() -> None:
                 model=model,
                 seed=cfg.seed,
             )
+
         col_a, col_b = st.columns(2)
         other_names = [n for n in team_names if n != my_team.display_name]
         partner_name = col_b.selectbox("Trade Partner", options=other_names)
@@ -239,7 +551,8 @@ def main() -> None:
 
         def _label_map(pids):
             return {
-                f"{snapshot.players_db[p].full_name} ({snapshot.players_db[p].team})": p
+                f"{snapshot.players_db[p].full_name} ({snapshot.players_db[p].team})"
+                + (f" [{snapshot.players_db[p].injury_status}]" if snapshot.players_db[p].injury_status else ""): p
                 for p in pids
                 if p in snapshot.players_db
             }
@@ -249,46 +562,155 @@ def main() -> None:
         give_a_lbls = col_a.multiselect(f"{my_team.display_name} sends:", options=list(a_map.keys()))
         give_b_lbls = col_b.multiselect(f"{partner_team.display_name} sends:", options=list(b_map.keys()))
 
+        # Allow custom availability override for injured players in the trade
+        selected_pids = [a_map[x] for x in give_a_lbls] + [b_map[x] for x in give_b_lbls]
+        custom_health: dict[str, float] = {}
+        inj_involved = [
+            pid for pid in selected_pids
+            if snapshot.players_db[pid].injury_status in {"Out", "IR", "OFS", "SUS", "DTD", "Doubtful", "Questionable"}
+        ]
+        if inj_involved and not use_healthy_trade:
+            with st.expander("🩺 Adjust Return / Availability % for Injured Players in Trade", expanded=True):
+                for pid in inj_involved:
+                    info = snapshot.players_db[pid]
+                    def_pct = int(default_ros_health_prob(info.injury_status) * 100)
+                    pct = st.slider(
+                        f"{info.full_name} ({info.injury_status}) ROS Availability %",
+                        min_value=0,
+                        max_value=96,
+                        value=def_pct,
+                        step=5,
+                        key=f"hlth_{pid}",
+                    )
+                    custom_health[pid] = pct / 100.0
+
         if give_a_lbls or give_b_lbls:
+            ros_eval_df = ros_df
+            if custom_health:
+                ros_eval_df = compute_ros_valuations(
+                    history_df=raw_df,
+                    future_schedule_df=fut_sched,
+                    playoff_start_date=po_start,
+                    playoff_end_date=po_end,
+                    snapshot=snapshot,
+                    model=model,
+                    health_overrides=custom_health,
+                    seed=cfg.seed,
+                )
             res_t = evaluate_trade(
                 team_a=my_team,
                 team_b=partner_team,
                 give_a_ids=[a_map[x] for x in give_a_lbls],
                 give_b_ids=[b_map[x] for x in give_b_lbls],
-                ros_df=ros_df,
+                ros_df=ros_eval_df,
                 snapshot=snapshot,
+                use_healthy_only=use_healthy_trade,
             )
             tc1, tc2, tc3 = st.columns(3)
-            tc1.metric(f"{my_team.display_name} Weekly EV Δ", f"{res_t['a_delta_weekly_ev']:+.2f}", f"Playoff Δ {res_t['a_delta_playoff_ev']:+.2f}")
-            tc2.metric(f"{partner_team.display_name} Weekly EV Δ", f"{res_t['b_delta_weekly_ev']:+.2f}", f"Playoff Δ {res_t['b_delta_playoff_ev']:+.2f}")
-            tc3.metric("Waiver Replacement EV", f"{res_t['replacement_weekly_ev']:.1f}")
+            tc1.metric(
+                f"{my_team.display_name} Weekly EV Δ",
+                f"{res_t['a_delta_weekly_ev']:+.2f}",
+                f"Playoff Wks 22–24 Δ: {res_t['a_delta_playoff_ev']:+.2f}",
+            )
+            tc2.metric(
+                f"{partner_team.display_name} Weekly EV Δ",
+                f"{res_t['b_delta_weekly_ev']:+.2f}",
+                f"Playoff Wks 22–24 Δ: {res_t['b_delta_playoff_ev']:+.2f}",
+            )
+            tc3.metric("Waiver Replacement Level", f"{res_t['replacement_weekly_ev']:.1f} / wk", res_t["mode"])
 
+        st.markdown('<div class="section-h">Rest-of-Season Player Value Board (Healthy vs Injury-Adjusted)</div>', unsafe_allow_html=True)
+        ros_disp = pd.DataFrame(
+            {
+                "Player": ros_df["player_name"],
+                "Team": ros_df["team"],
+                "Status": ros_df["injury_status"],
+                "Health %": ros_df["ros_health_pct"],
+                "Per-Game Pred": ros_df["ros_pg_mu"],
+                "Healthy EV/wk": ros_df["healthy_weekly_ev"],
+                "Injury-Adj EV/wk": ros_df["weekly_lockin_ev"],
+                "Injury Drag": ros_df["injury_discount_ev"],
+                "Playoff EV/wk": ros_df["playoff_healthy_ev"] if use_healthy_trade else ros_df["playoff_weekly_ev"],
+                "Reg G": ros_df["rem_reg_games"],
+                "PO G": ros_df["playoff_games"],
+                "Rostered": ros_df["rostered"],
+            }
+        )
+        st.dataframe(ros_disp.head(80), width="stretch", hide_index=True)
+
+    # ------------------------------------------------------------------ TAB 4
+    with tab4:
+        st.markdown('<div class="section-h">League Power Rankings & Playoff Bracket Simulation (10,000 Seasons)</div>', unsafe_allow_html=True)
+        po_lens = st.radio(
+            "Roster Health Assumption",
+            ["Injury-Adjusted ROS", "Healthy Ceiling (Everyone Healthy)"],
+            horizontal=True,
+            key="po_lens",
+        )
+        client = SleeperClient(cache_dir=cfg.cache_dir)
+        with st.spinner("Simulating remaining regular season & 6-team playoffs..."):
+            pr_df = simulate_league_season(
+                snapshot,
+                ros_df,
+                client=client,
+                n_sims=cfg.season_sims,
+                seed=cfg.seed,
+                use_healthy_only=po_lens.startswith("Healthy"),
+            )
+
+        p_cols = st.columns(3)
+        for idx_p, r in enumerate(pr_df.head(3).itertuples(index=False)):
+            with p_cols[idx_p]:
+                st.markdown(
+                    f"""<div class="kpi-card">
+                      <div class="kpi-label">#{r.power_rank} Contender • {html.escape(str(r.record))}</div>
+                      <div class="kpi-val">{html.escape(str(r.team))}</div>
+                      <div class="kpi-sub">Title: <b>{r.champ_pct:.1f}%</b> • PO: <b>{r.playoff_pct:.0f}%</b> • Weekly EV: <b>{r.true_weekly_ev:.1f}</b></div>
+                    </div>""",
+                    unsafe_allow_html=True,
+                )
+
+        pr_disp = pd.DataFrame(
+            {
+                "Rank": pr_df["power_rank"],
+                "Manager": pr_df["team"],
+                "Record": pr_df["record"],
+                "Weekly EV": pr_df["true_weekly_ev"],
+                "Playoff EV": pr_df["playoff_weekly_ev"],
+                "Proj Wins": pr_df["proj_wins"],
+                "Playoff %": pr_df["playoff_pct"],
+                "Top-2 Bye %": pr_df["bye_pct"],
+                "Title %": pr_df["champ_pct"],
+            }
+        )
         st.dataframe(
-            ros_df[["player_name", "team", "injury_status", "ros_pg_mu", "weekly_lockin_ev", "playoff_weekly_ev", "rem_reg_games", "playoff_games", "rostered"]].head(60),
+            pr_disp,
+            column_config={
+                "Playoff %": st.column_config.ProgressColumn("Playoff %", min_value=0, max_value=100, format="%.1f%%"),
+                "Top-2 Bye %": st.column_config.ProgressColumn("Top-2 Bye %", min_value=0, max_value=100, format="%.1f%%"),
+                "Title %": st.column_config.ProgressColumn("Title %", min_value=0, max_value=100, format="%.1f%%"),
+            },
             width="stretch",
             hide_index=True,
         )
-
-    with tab4:
-        st.subheader("League Power Rankings & Playoff Bracket Simulation (10k Seasons)")
-        client = SleeperClient(cache_dir=cfg.cache_dir)
-        with st.spinner("Simulating remaining regular season & 6-team playoffs..."):
-            pr_df = simulate_league_season(snapshot, ros_df, client=client, n_sims=cfg.season_sims, seed=cfg.seed)
-        st.dataframe(pr_df, width="stretch", hide_index=True)
         fig_pr = px.bar(
             pr_df,
             x="team",
             y=["playoff_pct", "bye_pct", "champ_pct"],
             barmode="group",
             title="Playoff, Top-2 Bye & Championship Probabilities (%)",
+            labels={"value": "Probability (%)", "team": "Manager", "variable": "Outcome"},
         )
+        fig_pr.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(17,24,39,0.5)")
         st.plotly_chart(fig_pr, width="stretch")
 
+    # ------------------------------------------------------------------ TAB 5
     with tab5:
-        st.subheader("Draft & ADP Value Analyzer")
-        with st.spinner("Loading Sleeper draft picks, ADP & season actuals..."):
+        st.markdown('<div class="section-h">3-Lens Draft & ADP Analyzer (Healthy Talent vs Injury Drag vs Combined WAR)</div>', unsafe_allow_html=True)
+        with st.spinner("Loading Sleeper draft picks, redraft ADP & actuals..."):
             scoring_items = tuple(sorted((k, float(v)) for k, v in snapshot.scoring_settings.items()))
             draft_picks, adp_map = _load_draft_and_adp(league_id, snapshot.season, scoring_items)
+
         if not draft_picks:
             st.info("No completed draft found for this league.")
         else:
@@ -303,60 +725,110 @@ def main() -> None:
             grades_df = da["team_grades_df"]
             undrafted_df = da["undrafted_df"]
             round_df = da["round_summary_df"]
+            rep_level = da["summary"].get("replacement_weekly_ev", 18.5)
 
             my_grade = grades_df[grades_df["manager"] == my_team.display_name]
             if len(my_grade) > 0:
                 mg = my_grade.iloc[0]
                 dc1, dc2, dc3, dc4, dc5 = st.columns(5)
-                dc1.metric("Your Draft Grade", str(mg["grade"]), f"Rank #{int(mg['draft_rank'])}")
-                dc2.metric("Total Lock-In Surplus", f"{mg['total_surplus_fpts']:+.1f}", f"Avg {mg['avg_weekly_surplus']:+.2f}/wk")
-                dc3.metric("Pick Hit Rate", f"{mg['hit_rate_pct']:.1f}%", f"{mg['still_rostered_pct']:.0f}% still rostered")
-                dc4.metric("Best Steal", mg["best_steal"].split(" (")[0], mg["best_steal"].split(" (", 1)[1].rstrip(")"))
-                dc5.metric("Biggest Miss", mg["biggest_bust"].split(" (")[0], mg["biggest_bust"].split(" (", 1)[1].rstrip(")"))
+                dc1.metric("Combined Draft Grade", str(mg["grade"]), f"Rank #{int(mg['draft_rank'])} | WAR {mg['combined_surplus_fpts']:+.1f}")
+                dc2.metric("Healthy Talent Grade", str(mg["healthy_grade"]), f"{mg['healthy_surplus_wk_avg']:+.2f} FPTS/wk")
+                dc3.metric("Roster Availability", f"{mg['avg_availability_pct']:.1f}%", f"Injury Drag: {mg['total_injury_drag_fpts']:+.1f}")
+                dc4.metric("Best Combined Steal", mg["best_steal"].split(" (")[0], mg["best_steal"].split(" (", 1)[1].rstrip(")"))
+                dc5.metric("Best When Healthy", mg["healthiest_hit"].split(" (")[0], mg["healthiest_hit"].split(" (", 1)[1].rstrip(")"))
 
-            ctrl_col1, ctrl_col2 = st.columns(2)
-            x_axis_mode = ctrl_col1.radio("X-Axis Comparison", ["Draft Pick #", "Sleeper ADP"], horizontal=True)
-            y_axis_mode = ctrl_col2.radio("Y-Axis Metric", ["Total Lock-In FPTS", "Weekly Lock-In Avg", "Per-Game Avg FPTS"], horizontal=True)
+            st.caption(
+                f"Waiver Replacement Level = **{rep_level:.1f} Lock-In FPTS/wk**. "
+                f"Missed weeks are backfilled with replacement value `R` in Combined WAR so injuries don't masquerade as `0.0`-pt talent busts."
+            )
 
-            x_col = "pick_no" if x_axis_mode == "Draft Pick #" else "adp_std"
-            y_col = (
-                "total_lockin_fpts"
-                if y_axis_mode == "Total Lock-In FPTS"
-                else ("weekly_lockin_avg" if y_axis_mode == "Weekly Lock-In Avg" else "avg_fpts")
+            lens_mode = st.radio(
+                "Evaluation Lens",
+                [
+                    "Combined (Replacement-Adjusted WAR)",
+                    "Healthy Talent Only (Without Injury)",
+                    "Raw Unadjusted Total",
+                ],
+                horizontal=True,
             )
-            plot_df = picks_df.dropna(subset=[x_col]).copy()
-            fig_d = px.scatter(
-                plot_df,
-                x=x_col,
-                y=y_col,
-                color="surplus_total_fpts",
-                color_continuous_scale="RdYlGn",
-                color_continuous_midpoint=0.0,
-                hover_data=["player_name", "team", "drafted_by", "pick_no", "adp_std", "actual_rank_lockin", "surplus_total_fpts", "verdict"],
-                title=f"Draft Value Curve: {y_axis_mode} vs {x_axis_mode}",
-                height=420,
-            )
-            if x_col == "pick_no" and y_col in {"total_lockin_fpts", "weekly_lockin_avg"}:
-                exp_col = "expected_total_lockin" if y_col == "total_lockin_fpts" else "expected_weekly_lockin"
-                curve_df = picks_df.sort_values("pick_no")
-                fig_d.add_trace(
-                    go.Scatter(
-                        x=curve_df["pick_no"],
-                        y=curve_df[exp_col],
-                        mode="lines",
-                        name="Expected Value Curve",
-                        line=dict(color="#38bdf8", width=2.5, dash="dash"),
-                    )
+
+            c_left, c_right = st.columns(2)
+            with c_left:
+                quad_df = picks_df.dropna(subset=["healthy_surplus_wk"]).copy()
+                fig_q = px.scatter(
+                    quad_df,
+                    x="availability_pct",
+                    y="healthy_surplus_wk",
+                    color="verdict",
+                    hover_data=["player_name", "drafted_by", "pick_no", "adp_std", "healthy_weekly_avg", "injury_drag_fpts"],
+                    title="Injury vs Talent Quadrant (Who's Hurt vs Who's Struggling?)",
+                    labels={"availability_pct": "Availability (% of Weeks Played)", "healthy_surplus_wk": "Healthy Talent Surplus (FPTS/wk vs Pick Curve)"},
+                    height=410,
                 )
-            st.plotly_chart(fig_d, width="stretch")
+                fig_q.add_hline(y=0.0, line_dash="dash", line_color="#64748B")
+                fig_q.add_vline(x=60.0, line_dash="dash", line_color="#64748B")
+                fig_q.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(17,24,39,0.5)")
+                st.plotly_chart(fig_q, width="stretch")
 
-            st.subheader("Manager Draft Report Cards")
-            st.dataframe(grades_df, width="stretch", hide_index=True)
+            with c_right:
+                x_axis_mode = st.radio("X-Axis", ["Draft Pick #", "Sleeper ADP"], horizontal=True, key="draft_x")
+                x_col = "pick_no" if x_axis_mode == "Draft Pick #" else "adp_std"
+                if lens_mode.startswith("Combined"):
+                    y_col, exp_col, c_col, y_lbl = "effective_total_fpts", "expected_effective_total", "combined_surplus_fpts", "Combined Effective FPTS (Actual + Replacement)"
+                elif lens_mode.startswith("Healthy"):
+                    y_col, exp_col, c_col, y_lbl = "healthy_weekly_avg", "expected_healthy_weekly", "healthy_surplus_wk", "Healthy Weekly Lock-In Avg"
+                else:
+                    y_col, exp_col, c_col, y_lbl = "total_lockin_fpts", "expected_total_lockin", "raw_total_surplus_fpts", "Raw Total Lock-In FPTS"
 
-            st.subheader("Pick-by-Pick Draft & ADP Explorer")
+                plot_df = picks_df.dropna(subset=[x_col, y_col]).copy()
+                fig_d = px.scatter(
+                    plot_df,
+                    x=x_col,
+                    y=y_col,
+                    color=c_col,
+                    color_continuous_scale="RdYlGn",
+                    color_continuous_midpoint=0.0,
+                    hover_data=["player_name", "team", "drafted_by", "pick_no", "adp_std", "availability_pct", "verdict"],
+                    title=f"{y_lbl} vs {x_axis_mode}",
+                    labels={x_col: x_axis_mode, y_col: y_lbl, c_col: "Surplus"},
+                    height=370,
+                )
+                if x_col == "pick_no":
+                    curve_df = picks_df.sort_values("pick_no")
+                    fig_d.add_trace(
+                        go.Scatter(
+                            x=curve_df["pick_no"],
+                            y=curve_df[exp_col],
+                            mode="lines",
+                            name="Expected Curve",
+                            line=dict(color="#38BDF8", width=2.5, dash="dash"),
+                        )
+                    )
+                fig_d.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(17,24,39,0.5)")
+                st.plotly_chart(fig_d, width="stretch")
+
+            st.markdown('<div class="section-h">Manager Draft Report Cards</div>', unsafe_allow_html=True)
+            g_disp = pd.DataFrame(
+                {
+                    "Rank": grades_df["draft_rank"],
+                    "Manager": grades_df["manager"],
+                    "Combined Grade": grades_df["grade"],
+                    "Healthy Grade": grades_df["healthy_grade"],
+                    "WAR Surplus": grades_df["combined_surplus_fpts"],
+                    "Healthy Surplus/wk": grades_df["healthy_surplus_wk_avg"],
+                    "Avail %": grades_df["avg_availability_pct"],
+                    "Injury Drag": grades_df["total_injury_drag_fpts"],
+                    "Hit Rate %": grades_df["hit_rate_pct"],
+                    "Best Steal": grades_df["best_steal"],
+                    "Biggest Miss": grades_df["biggest_bust"],
+                }
+            )
+            st.dataframe(g_disp, width="stretch", hide_index=True)
+
+            st.markdown('<div class="section-h">Pick-by-Pick Draft & ADP Explorer</div>', unsafe_allow_html=True)
             f1, f2, f3 = st.columns(3)
-            mgr_filter = f1.multiselect("Filter Manager", options=sorted(picks_df["drafted_by"].unique()))
-            verd_filter = f2.multiselect("Filter Verdict", options=["League-Winner", "Steal", "Fair Value", "Underperforming", "Bust / Injured"])
+            mgr_filter = f1.multiselect("Manager", options=sorted(picks_df["drafted_by"].unique()))
+            verd_filter = f2.multiselect("Cause Verdict", options=sorted(picks_df["verdict"].unique()))
             max_r = int(picks_df["round"].max()) if len(picks_df) else 14
             rnd_range = f3.slider("Rounds", min_value=1, max_value=max(1, max_r), value=(1, max(1, max_r)))
 
@@ -365,42 +837,82 @@ def main() -> None:
                 filt = filt[filt["drafted_by"].isin(mgr_filter)]
             if verd_filter:
                 filt = filt[filt["verdict"].isin(verd_filter)]
-            show_d_cols = [
-                "pick_no", "round", "drafted_by", "current_owner", "player_name", "team",
-                "adp_std", "draft_vs_adp", "games_played", "avg_fpts", "preseason_proj_fpts",
-                "weekly_lockin_avg", "total_lockin_fpts", "expected_total_lockin",
-                "surplus_total_fpts", "actual_rank_lockin", "rank_vs_pick", "verdict",
-            ]
-            st.dataframe(filt[show_d_cols], width="stretch", hide_index=True)
+
+            p_disp = pd.DataFrame(
+                {
+                    "Pick": filt["pick_no"],
+                    "Rd": filt["round"],
+                    "Drafted By": filt["drafted_by"],
+                    "Current Owner": filt["current_owner"],
+                    "Player": filt["player_name"],
+                    "Team": filt["team"],
+                    "ADP": filt["adp_std"],
+                    "Pick vs ADP": filt["draft_vs_adp"],
+                    "Avail %": filt["availability_pct"],
+                    "Healthy Wk Avg": filt["healthy_weekly_avg"],
+                    "Healthy +/-/wk": filt["healthy_surplus_wk"],
+                    "Injury Drag": filt["injury_drag_fpts"],
+                    "Combined Surplus": filt["combined_surplus_fpts"],
+                    "Lock-In Rank": filt["actual_rank_lockin"],
+                    "Healthy Rank": filt["actual_rank_healthy"],
+                    "Verdict": filt["verdict"],
+                }
+            )
+            st.dataframe(
+                p_disp,
+                column_config={
+                    "Avail %": st.column_config.ProgressColumn("Avail %", min_value=0, max_value=100, format="%.0f%%"),
+                },
+                width="stretch",
+                hide_index=True,
+            )
 
             col_u, col_r = st.columns([1.4, 1.0])
             with col_u:
-                st.subheader("Top Undrafted Gems / Waiver Breakouts")
+                st.markdown('<div class="section-h">Top Undrafted Waiver Gems</div>', unsafe_allow_html=True)
                 st.dataframe(undrafted_df.head(20), width="stretch", hide_index=True)
             with col_r:
-                st.subheader("Round-by-Round Value")
+                st.markdown('<div class="section-h">Round-by-Round Value</div>', unsafe_allow_html=True)
                 st.dataframe(round_df, width="stretch", hide_index=True)
 
+    # ------------------------------------------------------------------ TAB 6
     with tab6:
-        st.subheader("v5 Model Audit & Walk-Forward Backtest")
-        if st.button("Run / Refresh Walk-Forward Backtest"):
-            with st.spinner("Running walk-forward backtest..."):
+        st.markdown('<div class="section-h">v6 Model Audit & Walk-Forward Out-of-Sample Backtest</div>', unsafe_allow_html=True)
+        if st.button("🔄 Run / Refresh Walk-Forward Backtest"):
+            with st.spinner("Running chronological walk-forward backtest..."):
                 run_walk_forward_backtest(raw_df, scoring=snapshot.scoring_settings, report_path=cfg.backtest_report_path)
+
         if cfg.backtest_report_path.exists():
             rep = json.loads(cfg.backtest_report_path.read_text(encoding="utf-8"))
             m = rep["metrics"]
             pol = rep["lockin_policy"]
-            bc1, bc2, bc3, bc4 = st.columns(4)
-            bc1.metric("v5 MAE vs Avg", f"{m['v5_mae']:.3f}", f"{m['v5_mae'] - m['season_avg_mae']:+.3f}")
-            bc2.metric("68% Conformal Cov", f"{m['overall_68_coverage_pct']:.1f}%")
-            bc3.metric("v5 DP FPTS/slot", f"{pol['v5_dp_fpts']:.2f}", f"+{pol['edge_vs_naive']:.2f} vs Naive")
-            bc4.metric("Edge vs Passive", f"+{pol['edge_vs_passive']:.2f}")
-            st.write("**Tier Calibration Breakdown**")
-            st.dataframe(pd.DataFrame(rep["tier_calibration"]), width="stretch", hide_index=True)
-            st.write("**Top Features (Standardized Ridge |Beta|)**")
-            st.dataframe(pd.DataFrame(rep["feature_importance"]), width="stretch", hide_index=True)
+            bc1, bc2, bc3, bc4, bc5 = st.columns(5)
+            mae_key = "v6_mae" if "v6_mae" in m else "v5_mae"
+            dp_key = "v6_dp_fpts" if "v6_dp_fpts" in pol else "v5_dp_fpts"
+            bc1.metric("Model MAE vs Avg", f"{m[mae_key]:.3f}", f"{m[mae_key] - m['season_avg_mae']:+.3f}")
+            bc2.metric("Minutes MAE", f"{m.get('minutes_mae', 0.0):.2f} min")
+            bc3.metric("68% Conformal Cov", f"{m['overall_68_coverage_pct']:.1f}%")
+            bc4.metric("DP Policy FPTS/slot", f"{pol[dp_key]:.2f}", f"+{pol['edge_vs_naive']:.2f} vs Naive")
+            bc5.metric("Edge vs Passive", f"+{pol['edge_vs_passive']:.2f}", f"{pol['diff_win_rate_pct']:.1f}% H2H win when diff")
+
+            t_col, f_col = st.columns(2)
+            with t_col:
+                st.markdown("**Tier Calibration Audit**")
+                st.dataframe(pd.DataFrame(rep["tier_calibration"]), width="stretch", hide_index=True)
+            with f_col:
+                imp_df = pd.DataFrame(rep["feature_importance"]).sort_values("ridge_abs_beta", ascending=True)
+                fig_imp = px.bar(
+                    imp_df,
+                    x="ridge_abs_beta",
+                    y="feature",
+                    orientation="h",
+                    title="Top Features (Standardized Ridge |Beta|)",
+                    height=340,
+                )
+                fig_imp.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(17,24,39,0.5)")
+                st.plotly_chart(fig_imp, width="stretch")
         else:
-            st.info("Click the button above or run `python -m sleeper_lockin backtest` to generate `artifacts/backtest_report.json`.")
+            st.info("Click above or run `python -m sleeper_lockin backtest` to generate the report.")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Walk-forward out-of-sample backtest & Lock-In policy evaluation for v5."""
+"""Walk-forward out-of-sample backtest & skew-aware Lock-In policy evaluation for v6."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from sleeper_lockin.engine.lockin_dp import solve_ev_dp
-from sleeper_lockin.features import V5_FEATURES, engineer_causal_features
+from sleeper_lockin.features import V6_FEATURES, engineer_causal_features
 from sleeper_lockin.model import LockInHybridModel
 
 
@@ -23,11 +23,10 @@ def run_walk_forward_backtest(
     n_dp_sims: int = 2_500,
     seed: int = 2026,
 ) -> dict:
-    """Evaluate v5 walk-forward predictions, tier calibration, and Lock-In policy edge."""
+    """Evaluate v6 walk-forward predictions, minutes MAE, tier calibration, and skew DP edge."""
     t0 = time.time()
     df = engineer_causal_features(raw_df, scoring=scoring)
-    # Use the most complete / latest full season or multi-season sequential index
-    # Build sequential global week index across seasons so expanding training stays chronological
+
     season_offsets: dict[int, int] = {}
     offset = 0
     for s in sorted(df["season"].unique()):
@@ -36,26 +35,29 @@ def run_walk_forward_backtest(
         offset += max_w + 1
     df["global_week"] = df["season"].map(season_offsets) + df["nba_week"]
 
-    # Evaluate on the latest season with >= 10 weeks (or latest season overall)
     eval_season = int(df["season"].max())
     season_counts = df.groupby("season")["nba_week"].max()
     if season_counts.get(eval_season, 0) < 10 and len(season_counts) > 1:
-        # Evaluate on the latest full season if current season is still early, plus include current
         eval_season = int(season_counts.idxmax())
 
-    X_all = df[V5_FEATURES].to_numpy(dtype=float)
+    X_all = df[V6_FEATURES].to_numpy(dtype=float)
     y_all = df["fpts"].to_numpy(dtype=float)
+    y_min_all = df["minutes"].to_numpy(dtype=float)
     g_weeks = df["global_week"].to_numpy(dtype=int)
     s_weeks = df["nba_week"].to_numpy(dtype=int)
     seasons = df["season"].to_numpy(dtype=int)
     gp = df["games_played_prior"].to_numpy(dtype=float)
 
-    eval_g_weeks = sorted(df.loc[(seasons == eval_season) & (s_weeks >= start_week), "global_week"].unique())
+    eval_g_weeks = sorted(
+        df.loc[(seasons == eval_season) & (s_weeks >= start_week), "global_week"].unique()
+    )
     oof_mask = np.zeros(len(df), dtype=bool)
     oof_mu = np.zeros(len(df), dtype=float)
     oof_q16 = np.zeros(len(df), dtype=float)
     oof_q84 = np.zeros(len(df), dtype=float)
-    oof_sd = np.zeros(len(df), dtype=float)
+    oof_down = np.zeros(len(df), dtype=float)
+    oof_up = np.zeros(len(df), dtype=float)
+    oof_min = np.zeros(len(df), dtype=float)
 
     for idx_start in range(0, len(eval_g_weeks), step_weeks):
         gw_lo = eval_g_weeks[idx_start]
@@ -66,23 +68,27 @@ def run_walk_forward_backtest(
             continue
 
         m = LockInHybridModel(seed=seed)
-        m.fit_with_calibration_slice(X_all[tr], y_all[tr], cal_frac=0.15)
+        m.fit_with_calibration_slice(X_all[tr], y_all[tr], y_min_train=y_min_all[tr], cal_frac=0.15)
         preds = m.predict(X_all[te])
         oof_mask[te] = True
         oof_mu[te] = preds["mu"]
         oof_q16[te] = preds["q16"]
         oof_q84[te] = preds["q84"]
-        oof_sd[te] = preds["sd"]
+        oof_down[te] = preds["down_sd"]
+        oof_up[te] = preds["up_sd"]
+        oof_min[te] = preds["pred_minutes"]
 
     eval_df = df[oof_mask].copy()
-    eval_df["pred_v5"] = oof_mu[oof_mask]
+    eval_df["pred_v6"] = oof_mu[oof_mask]
     eval_df["pred_q16"] = oof_q16[oof_mask]
     eval_df["pred_q84"] = oof_q84[oof_mask]
-    eval_df["pred_sd"] = oof_sd[oof_mask]
+    eval_df["pred_down_sd"] = oof_down[oof_mask]
+    eval_df["pred_up_sd"] = oof_up[oof_mask]
+    eval_df["pred_minutes"] = oof_min[oof_mask]
 
     y_ev = eval_df["fpts"].to_numpy(dtype=float)
     savg_ev = eval_df["season_avg_fpts"].to_numpy(dtype=float)
-    pred_ev = eval_df["pred_v5"].to_numpy(dtype=float)
+    pred_ev = eval_df["pred_v6"].to_numpy(dtype=float)
 
     tier_rows: list[dict] = []
     for lo, hi, lbl in [
@@ -99,8 +105,8 @@ def run_walk_forward_backtest(
                 "tier": lbl,
                 "n": int(len(sub)),
                 "season_avg_mae": round(float(np.mean(np.abs(sub["fpts"] - sub["season_avg_fpts"]))), 3),
-                "v5_mae": round(float(np.mean(np.abs(sub["fpts"] - sub["pred_v5"]))), 3),
-                "bias": round(float(np.mean(sub["pred_v5"] - sub["fpts"])), 3),
+                "v6_mae": round(float(np.mean(np.abs(sub["fpts"] - sub["pred_v6"]))), 3),
+                "bias": round(float(np.mean(sub["pred_v6"] - sub["fpts"])), 3),
                 "coverage_68_pct": round(
                     float(np.mean((sub["fpts"] >= sub["pred_q16"]) & (sub["fpts"] <= sub["pred_q84"])) * 100.0),
                     1,
@@ -108,7 +114,7 @@ def run_walk_forward_backtest(
             }
         )
 
-    # Lock-In Policy Backtest
+    # Skew-Matched Lock-In Policy Backtest
     rng = np.random.default_rng(seed)
     passive_all, naive_all, dp_all, oracle_all = [], [], [], []
     tier_edge = {
@@ -122,8 +128,9 @@ def run_walk_forward_backtest(
             continue
         wk_df = wk_df.sort_values("game_date")
         actuals = wk_df["fpts"].to_numpy(dtype=float)
-        mus = wk_df["pred_v5"].to_numpy(dtype=float)
-        sds = np.maximum(2.0, wk_df["pred_sd"].to_numpy(dtype=float))
+        mus = wk_df["pred_v6"].to_numpy(dtype=float)
+        downs = np.maximum(2.0, wk_df["pred_down_sd"].to_numpy(dtype=float))
+        ups = np.maximum(2.0, wk_df["pred_up_sd"].to_numpy(dtype=float))
         savgs = wk_df["season_avg_fpts"].to_numpy(dtype=float)
         n_g = len(actuals)
 
@@ -138,7 +145,8 @@ def run_walk_forward_backtest(
                 break
         naive_all.append(naive_val)
 
-        _, V = solve_ev_dp(list(zip(mus, sds)), [1.0] * n_g, n_sims=n_dp_sims, rng=rng)
+        triples = list(zip(mus, downs, ups))
+        _, V = solve_ev_dp(triples, [1.0] * n_g, n_sims=n_dp_sims, rng=rng)
         dp_val = float(actuals[-1])
         for i in range(n_g - 1):
             if actuals[i] >= V[i + 1]:
@@ -157,28 +165,31 @@ def run_walk_forward_backtest(
     p_arr, n_arr, d_arr, o_arr = map(np.array, (passive_all, naive_all, dp_all, oracle_all))
     diff_mask = d_arr != n_arr
 
-    # Feature importance proxy: absolute standardized Ridge betas on full eval set
-    m_full = LockInHybridModel(seed=seed).fit_with_calibration_slice(X_all[gp >= 2], y_all[gp >= 2])
+    m_full = LockInHybridModel(seed=seed).fit_with_calibration_slice(
+        X_all[gp >= 2], y_all[gp >= 2], y_min_train=y_min_all[gp >= 2]
+    )
     assert m_full.beta_ is not None
     feat_imp = sorted(
         [
-            {"feature": name, "ridge_abs_beta": round(float(abs(b)), 4)}
-            for name, b in zip(V5_FEATURES, m_full.beta_[1:])
+            {"feature": name, "ridge_abs_beta": round(float(abs(b)), 4), "ridge_beta": round(float(b), 4)}
+            for name, b in zip(V6_FEATURES, m_full.beta_[1:])
         ],
         key=lambda x: x["ridge_abs_beta"],
         reverse=True,
     )
 
     report = {
+        "version": "v6",
         "eval_season": eval_season,
         "n_eval_games": int(len(eval_df)),
         "n_player_weeks": int(len(d_arr)),
         "runtime_sec": round(time.time() - t0, 2),
         "metrics": {
             "season_avg_mae": round(float(np.mean(np.abs(y_ev - savg_ev))), 3),
-            "v5_mae": round(float(np.mean(np.abs(y_ev - pred_ev))), 3),
+            "v6_mae": round(float(np.mean(np.abs(y_ev - pred_ev))), 3),
             "season_avg_rmse": round(float(np.sqrt(np.mean((y_ev - savg_ev) ** 2))), 3),
-            "v5_rmse": round(float(np.sqrt(np.mean((y_ev - pred_ev) ** 2))), 3),
+            "v6_rmse": round(float(np.sqrt(np.mean((y_ev - pred_ev) ** 2))), 3),
+            "minutes_mae": round(float(np.mean(np.abs(eval_df["minutes"] - eval_df["pred_minutes"]))), 3),
             "overall_68_coverage_pct": round(
                 float(np.mean((y_ev >= eval_df["pred_q16"]) & (y_ev <= eval_df["pred_q84"])) * 100.0),
                 1,
@@ -188,7 +199,7 @@ def run_walk_forward_backtest(
         "lockin_policy": {
             "passive_fpts": round(float(p_arr.mean()), 2),
             "naive_fpts": round(float(n_arr.mean()), 2),
-            "v5_dp_fpts": round(float(d_arr.mean()), 2),
+            "v6_dp_fpts": round(float(d_arr.mean()), 2),
             "oracle_fpts": round(float(o_arr.mean()), 2),
             "edge_vs_passive": round(float(d_arr.mean() - p_arr.mean()), 2),
             "edge_vs_naive": round(float(d_arr.mean() - n_arr.mean()), 2),
@@ -200,7 +211,7 @@ def run_walk_forward_backtest(
                 k: round(float(np.mean(v)), 2) if v else 0.0 for k, v in tier_edge.items()
             },
         },
-        "feature_importance": feat_imp[:12],
+        "feature_importance": feat_imp[:15],
     }
 
     if report_path:

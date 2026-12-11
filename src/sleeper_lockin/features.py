@@ -1,4 +1,4 @@
-"""Causal feature engineering with 100% training / live inference parity."""
+"""v6 Causal feature engineering with 100% training / live inference parity."""
 
 from __future__ import annotations
 
@@ -9,98 +9,103 @@ import pandas as pd
 
 from sleeper_lockin.utils import calc_fpts_vec, normalize_name, normalize_team
 
-V5_FEATURES: list[str] = [
-    "season_avg_fpts",
-    "star_hinge_24",
-    "ewma_5g_fpts",
-    "ewma_10g_fpts",
-    "rolling_std_10g",
-    "ewma_minutes",
-    "fpts_per_min",
-    "games_played_prior",
-    "is_home",
-    "days_rest",
-    "team_is_b2b",
-    "opp_is_b2b",
-    "games_last_7d",
-    "is_altitude_b2b",
-    "opp_def_mult",
-    "opp_def_x_base",
-    "team_pace_ewma",
-    "opp_pace_ewma",
-    "teammate_fpts_vacuum",
-    "vacuum_x_base",
-    "opp_rim_protector_out",
-    "is_nba_cup",
-    "cup_x_star",
+V6_FEATURES: list[str] = [
+    "season_avg_fpts",          # 0
+    "star_hinge_24",            # 1
+    "ewma_5g_fpts",             # 2
+    "ewma_10g_fpts",            # 3
+    "rolling_std_10g",          # 4
+    "minutes_season_avg",       # 5
+    "minutes_ewma_3g",          # 6
+    "minutes_ewma_10g",         # 7
+    "minutes_trend",            # 8
+    "starter_rate_5g",          # 9
+    "regressed_fpm",            # 10
+    "games_played_prior",       # 11
+    "is_home",                  # 12
+    "team_days_rest",           # 13
+    "player_games_missed_prior",# 14
+    "is_injury_return",         # 15
+    "games_last_7d",            # 16
+    "vegas_total",              # 17
+    "team_spread",              # 18
+    "abs_spread",               # 19
+    "implied_team_total",       # 20
+    "opp_def_mult",             # 21
+    "opp_def_x_base",           # 22
+    "opp_dvp_mult",             # 23
+    "team_pace_ewma",           # 24
+    "opp_pace_ewma",            # 25
+    "teammate_fpts_vacuum",     # 26
+    "opp_rim_protector_out",    # 27
 ]
 
+# Indices for fast slicing in Stage-A Minutes model
+MIN_FEATURE_NAMES: list[str] = [
+    "season_avg_fpts",
+    "minutes_season_avg",
+    "minutes_ewma_3g",
+    "minutes_ewma_10g",
+    "minutes_trend",
+    "starter_rate_5g",
+    "games_played_prior",
+    "is_home",
+    "team_days_rest",
+    "player_games_missed_prior",
+    "is_injury_return",
+    "games_last_7d",
+    "vegas_total",
+    "team_spread",
+    "abs_spread",
+    "implied_team_total",
+    "teammate_fpts_vacuum",
+]
+MIN_FEAT_IDX: list[int] = [V6_FEATURES.index(f) for f in MIN_FEATURE_NAMES]
 
-def _ensure_season_and_keys(df: pd.DataFrame) -> pd.DataFrame:
+# Backwards-compatible alias
+V5_FEATURES = V6_FEATURES
+
+
+def _ensure_schema(df: pd.DataFrame) -> pd.DataFrame:
     df = df.copy()
     df["game_date"] = pd.to_datetime(df["game_date"])
     if "season" not in df.columns:
-        # Infer NBA season start year (Oct-Jun -> Oct year)
-        df["season"] = np.where(df["game_date"].dt.month >= 9, df["game_date"].dt.year, df["game_date"].dt.year - 1)
+        df["season"] = np.where(
+            df["game_date"].dt.month >= 9,
+            df["game_date"].dt.year,
+            df["game_date"].dt.year - 1,
+        )
     if "player_key" not in df.columns:
         name_col = "player_name" if "player_name" in df.columns else "player_id"
         df["player_key"] = df[name_col].astype(str).map(normalize_name)
     df["team"] = df["team"].astype(str).map(normalize_team)
     df["opponent"] = df["opponent"].astype(str).map(normalize_team)
-    if "is_nba_cup" not in df.columns:
-        df["is_nba_cup"] = 0.0
+    if "starter" not in df.columns:
+        df["starter"] = (pd.to_numeric(df["minutes"], errors="coerce").fillna(0.0) >= 24.0).astype(float)
+    if "pos_bucket" not in df.columns:
+        df["pos_bucket"] = "F"
+    df["pos_bucket"] = df["pos_bucket"].fillna("F").astype(str)
+    if "vegas_total" not in df.columns:
+        df["vegas_total"] = 226.0
+    df["vegas_total"] = pd.to_numeric(df["vegas_total"], errors="coerce").fillna(226.0)
+    if "team_spread" not in df.columns:
+        df["team_spread"] = 0.0
+    df["team_spread"] = pd.to_numeric(df["team_spread"], errors="coerce").fillna(0.0)
     return df
 
 
 def engineer_causal_features(
     df: pd.DataFrame, scoring: Mapping[str, float] | None = None
 ) -> pd.DataFrame:
-    """Compute all 23 causal features per season with zero future leakage."""
-    df = _ensure_season_and_keys(df)
+    """Compute all 28 causal v6 features per season with zero future leakage."""
+    df = _ensure_schema(df)
     df["fpts"] = calc_fpts_vec(df, scoring=scoring)
     df = df.sort_values(["season", "game_date", "game_id", "player_key"]).reset_index(drop=True)
 
-    # Week index per season
     season_min = df.groupby("season")["game_date"].transform("min")
     df["nba_week"] = ((df["game_date"] - season_min).dt.days // 7) + 1
 
-    # Player-level strictly causal rolling & expanding stats (reset each season)
-    g = df.groupby(["season", "player_key"], sort=False)
-    df["games_played_prior"] = g.cumcount().astype(float)
-    df["prev_fpts"] = g["fpts"].shift(1)
-    df["prev_min"] = g["minutes"].shift(1)
-    df["prev_date"] = g["game_date"].shift(1)
-
-    cum_fpts = g["fpts"].cumsum() - df["fpts"]
-    raw_avg = cum_fpts / np.maximum(1.0, df["games_played_prior"])
-    df["season_avg_fpts"] = np.where(
-        df["games_played_prior"] >= 3,
-        raw_avg,
-        (cum_fpts + 14.0) / (df["games_played_prior"] + 1.0),
-    )
-    df["star_hinge_24"] = np.maximum(0.0, df["season_avg_fpts"] - 24.0)
-
-    df["ewma_5g_fpts"] = (
-        g["prev_fpts"].transform(lambda s: s.ewm(alpha=0.35, min_periods=1).mean()).fillna(14.0)
-    )
-    df["ewma_10g_fpts"] = (
-        g["prev_fpts"].transform(lambda s: s.ewm(alpha=0.18, min_periods=1).mean()).fillna(14.0)
-    )
-    df["ewma_minutes"] = (
-        g["prev_min"].transform(lambda s: s.ewm(alpha=0.30, min_periods=1).mean()).fillna(20.0)
-    )
-    df["rolling_std_10g"] = (
-        g["prev_fpts"].transform(lambda s: s.rolling(10, min_periods=2).std()).fillna(6.5)
-    )
-
-    cum_min = g["minutes"].cumsum() - df["minutes"]
-    df["fpts_per_min"] = np.where(
-        cum_min > 15.0, cum_fpts / np.maximum(1.0, cum_min), 0.75
-    )
-    df["days_rest"] = (df["game_date"] - df["prev_date"]).dt.days.fillna(4.0).clip(1.0, 7.0)
-    df["is_home"] = df["home"].astype(float)
-
-    # Team-level pace, B2B, schedule density, and causal opponent defense multiplier
+    # Team-level game table & sequential team game index
     df["poss_proxy"] = df["fga"] + 0.44 * df["fta"] + df["tov"]
     team_games = (
         df.groupby(["season", "game_id", "game_date", "team", "opponent"], as_index=False)
@@ -109,11 +114,11 @@ def engineer_causal_features(
         .reset_index(drop=True)
     )
     tg = team_games.groupby(["season", "team"], sort=False)
+    team_games["team_game_seq"] = tg.cumcount().astype(float)
     team_games["prev_team_date"] = tg["game_date"].shift(1)
     team_games["team_days_rest"] = (
-        (team_games["game_date"] - team_games["prev_team_date"]).dt.days.fillna(4.0)
+        (team_games["game_date"] - team_games["prev_team_date"]).dt.days.fillna(4.0).clip(1.0, 5.0)
     )
-    team_games["team_is_b2b"] = (team_games["team_days_rest"] == 1).astype(float)
 
     games_7d = np.zeros(len(team_games), dtype=float)
     dates_arr = team_games["game_date"].to_numpy()
@@ -124,12 +129,12 @@ def engineer_causal_features(
             cur = d_sub[k]
             games_7d[pos] = float(np.sum((d_sub[:k] >= cur - 7) & (d_sub[:k] < cur)))
     team_games["games_last_7d"] = games_7d
-
     team_games["prev_poss"] = tg["team_poss"].shift(1)
     team_games["team_pace_ewma"] = (
         tg["prev_poss"].transform(lambda s: s.ewm(alpha=0.15, min_periods=1).mean()).fillna(102.0)
     )
 
+    # Causal opponent defense multiplier
     opp_allowed = (
         team_games[["season", "game_id", "game_date", "opponent", "team_fpts"]]
         .rename(columns={"opponent": "def_team", "team_fpts": "fpts_allowed"})
@@ -141,7 +146,6 @@ def engineer_causal_features(
     opp_allowed["opp_fpts_allowed_ewma"] = (
         og["prev_allowed"].transform(lambda s: s.ewm(alpha=0.15, min_periods=1).mean()).fillna(145.0)
     )
-    # Strictly causal expanding league mean up to prior game
     opp_allowed["league_mean_prior"] = (
         opp_allowed.groupby("season", sort=False)["opp_fpts_allowed_ewma"]
         .transform(lambda s: s.shift(1).expanding(min_periods=10).mean())
@@ -151,30 +155,101 @@ def engineer_causal_features(
         opp_allowed["opp_fpts_allowed_ewma"] / np.maximum(80.0, opp_allowed["league_mean_prior"])
     ).clip(0.85, 1.18)
 
+    # Causal Empirical-Bayes regressed Defense vs Position (G / F / C)
+    dvp_games = (
+        df.groupby(["season", "game_id", "game_date", "opponent", "pos_bucket"], as_index=False)
+        .agg(dvp_fpts=("fpts", "sum"))
+        .sort_values(["season", "game_date", "game_id", "opponent", "pos_bucket"])
+        .reset_index(drop=True)
+    )
+    dg = dvp_games.groupby(["season", "opponent", "pos_bucket"], sort=False)
+    dvp_games["n_prior"] = dg.cumcount().astype(float)
+    dvp_games["prev_dvp"] = dg["dvp_fpts"].shift(1)
+    dvp_games["dvp_ewma"] = (
+        dg["prev_dvp"].transform(lambda s: s.ewm(alpha=0.15, min_periods=1).mean())
+    )
+    dvp_games["lg_pos_mean_prior"] = (
+        dvp_games.groupby(["season", "pos_bucket"], sort=False)["prev_dvp"]
+        .transform(lambda s: s.expanding(min_periods=15).mean())
+    )
+    raw_dvp_ratio = dvp_games["dvp_ewma"] / np.maximum(15.0, dvp_games["lg_pos_mean_prior"])
+    raw_dvp_ratio = raw_dvp_ratio.fillna(1.0)
+    shrink = dvp_games["n_prior"] / (dvp_games["n_prior"] + 10.0)
+    dvp_games["opp_dvp_mult"] = (1.0 + shrink * (raw_dvp_ratio - 1.0)).clip(0.85, 1.18)
+
+    # Merge team/opponent context back onto boxscores
     df = df.merge(
-        team_games[["season", "game_id", "team", "team_is_b2b", "games_last_7d", "team_pace_ewma"]],
+        team_games[["season", "game_id", "team", "team_game_seq", "team_days_rest", "games_last_7d", "team_pace_ewma"]],
         on=["season", "game_id", "team"],
         how="left",
     )
-    opp_sched = team_games[["season", "game_id", "team", "team_is_b2b", "team_pace_ewma"]].rename(
-        columns={"team": "opponent", "team_is_b2b": "opp_is_b2b", "team_pace_ewma": "opp_pace_ewma"}
+    opp_sched = team_games[["season", "game_id", "team", "team_pace_ewma"]].rename(
+        columns={"team": "opponent", "team_pace_ewma": "opp_pace_ewma"}
     )
     df = df.merge(opp_sched, on=["season", "game_id", "opponent"], how="left")
     df = df.merge(
-        opp_allowed[["season", "game_id", "def_team", "opp_def_mult"]].rename(
-            columns={"def_team": "opponent"}
-        ),
+        opp_allowed[["season", "game_id", "def_team", "opp_def_mult"]].rename(columns={"def_team": "opponent"}),
         on=["season", "game_id", "opponent"],
         how="left",
     )
-    df["is_altitude_b2b"] = (
-        (df["is_home"] == 0.0)
-        & (df["opponent"].isin(["DEN", "UTA"]))
-        & (df["team_is_b2b"] == 1.0)
-    ).astype(float)
+    df = df.merge(
+        dvp_games[["season", "game_id", "opponent", "pos_bucket", "opp_dvp_mult"]],
+        on=["season", "game_id", "opponent", "pos_bucket"],
+        how="left",
+    )
+    df["opp_dvp_mult"] = df["opp_dvp_mult"].fillna(1.0)
 
-    # Causal teammate vacuum & opponent rim protector out (computed per season)
+    # Player-level causal features
     df = df.sort_values(["season", "game_date", "game_id", "player_key"]).reset_index(drop=True)
+    g = df.groupby(["season", "player_key"], sort=False)
+    df["games_played_prior"] = g.cumcount().astype(float)
+    df["prev_fpts"] = g["fpts"].shift(1)
+    df["prev_min"] = g["minutes"].shift(1)
+    df["prev_starter"] = g["starter"].shift(1)
+    df["prev_seq"] = g["team_game_seq"].shift(1)
+
+    cum_fpts = g["fpts"].cumsum() - df["fpts"]
+    raw_avg = cum_fpts / np.maximum(1.0, df["games_played_prior"])
+    df["season_avg_fpts"] = np.where(
+        df["games_played_prior"] >= 3,
+        raw_avg,
+        (cum_fpts + 14.0) / (df["games_played_prior"] + 1.0),
+    )
+    df["star_hinge_24"] = np.maximum(0.0, df["season_avg_fpts"] - 24.0)
+
+    df["ewma_5g_fpts"] = g["prev_fpts"].transform(lambda s: s.ewm(alpha=0.35, min_periods=1).mean()).fillna(14.0)
+    df["ewma_10g_fpts"] = g["prev_fpts"].transform(lambda s: s.ewm(alpha=0.18, min_periods=1).mean()).fillna(14.0)
+    df["rolling_std_10g"] = g["prev_fpts"].transform(lambda s: s.rolling(10, min_periods=2).std()).fillna(6.5)
+
+    cum_min = g["minutes"].cumsum() - df["minutes"]
+    raw_min_avg = cum_min / np.maximum(1.0, df["games_played_prior"])
+    df["minutes_season_avg"] = np.where(
+        df["games_played_prior"] >= 3,
+        raw_min_avg,
+        (cum_min + 20.0) / (df["games_played_prior"] + 1.0),
+    )
+    df["minutes_ewma_3g"] = g["prev_min"].transform(lambda s: s.ewm(alpha=0.50, min_periods=1).mean()).fillna(20.0)
+    df["minutes_ewma_10g"] = g["prev_min"].transform(lambda s: s.ewm(alpha=0.18, min_periods=1).mean()).fillna(20.0)
+    df["minutes_trend"] = df["minutes_ewma_3g"] - df["minutes_ewma_10g"]
+    df["starter_rate_5g"] = g["prev_starter"].transform(lambda s: s.rolling(5, min_periods=1).mean()).fillna(0.4)
+
+    # Empirical-Bayes regressed FPTS/min (shrinks toward 0.85 over 120 prior minutes)
+    df["regressed_fpm"] = (cum_fpts + 120.0 * 0.85) / (cum_min + 120.0)
+
+    # Separate team rest from player missed games (injury return indicator)
+    df["player_games_missed_prior"] = np.where(
+        df["prev_seq"].notna(),
+        np.clip(df["team_game_seq"] - df["prev_seq"] - 1.0, 0.0, 10.0),
+        0.0,
+    )
+    df["is_injury_return"] = (df["player_games_missed_prior"] >= 2.0).astype(float)
+    df["is_home"] = df["home"].astype(float)
+
+    # Vegas environment & blowout risk
+    df["abs_spread"] = np.abs(df["team_spread"])
+    df["implied_team_total"] = 0.5 * df["vegas_total"] - 0.5 * df["team_spread"]
+
+    # Causal teammate vacuum & opponent rim protector out (per season)
     g2 = df.groupby(["season", "player_key"], sort=False)
     df["prev_blk_reb"] = g2["blk"].shift(1).fillna(0.0) + 0.20 * g2["reb"].shift(1).fillna(0.0)
     df["rim_score_prior"] = (
@@ -185,7 +260,6 @@ def engineer_causal_features(
 
     teammate_vac = np.zeros(len(df), dtype=float)
     opp_rim_out = np.zeros(len(df), dtype=float)
-
     for _, season_df in df.groupby("season", sort=True):
         team_recent_rosters: dict[str, list[set[str]]] = {}
         team_latest_fpts: dict[str, dict[str, float]] = {}
@@ -240,9 +314,6 @@ def engineer_causal_features(
 
     base_prior = 0.65 * df["season_avg_fpts"] + 0.35 * df["ewma_10g_fpts"]
     df["opp_def_x_base"] = (df["opp_def_mult"] - 1.0) * base_prior
-    df["vacuum_x_base"] = df["teammate_fpts_vacuum"] * np.sqrt(np.maximum(4.0, base_prior))
-    df["is_nba_cup"] = df["is_nba_cup"].astype(float)
-    df["cup_x_star"] = df["is_nba_cup"] * np.maximum(0.0, df["season_avg_fpts"] - 20.0)
     return df
 
 
@@ -252,50 +323,20 @@ def build_live_player_features(
     player_team_map: Mapping[str, str],
     injured_out_keys_by_team: Mapping[str, set[str]],
     scoring: Mapping[str, float] | None = None,
+    player_pos_map: Mapping[str, str] | None = None,
 ) -> pd.DataFrame:
-    """Build exact V5_FEATURES for upcoming games from live boxscore history + injuries."""
+    """Build exact V6_FEATURES for upcoming games from live boxscore history + Vegas + injuries."""
     if len(upcoming_games_df) == 0 or len(history_df) == 0:
-        return pd.DataFrame(columns=["player_key", "game_id", "game_date", "team", "opponent", "home", *V5_FEATURES])
+        return pd.DataFrame(columns=["player_key", "game_id", "game_date", "team", "opponent", "home", *V6_FEATURES])
 
-    hist = _ensure_season_and_keys(history_df)
+    hist = _ensure_schema(history_df)
     latest_season = int(hist["season"].max())
     hist = hist[hist["season"] == latest_season].copy()
     hist["fpts"] = calc_fpts_vec(hist, scoring=scoring)
     hist["poss_proxy"] = hist["fga"] + 0.44 * hist["fta"] + hist["tov"]
     hist = hist.sort_values(["game_date", "game_id", "player_key"]).reset_index(drop=True)
 
-    # Latest per-player state from current season boxscores
-    player_state: dict[str, dict] = {}
-    for pk, grp in hist.groupby("player_key", sort=False):
-        gp = float(len(grp))
-        cum_fpts = float(grp["fpts"].sum())
-        cum_min = float(grp["minutes"].sum())
-        raw_avg = cum_fpts / max(1.0, gp)
-        savg = raw_avg if gp >= 3.0 else (cum_fpts + 14.0) / (gp + 1.0)
-        ew5 = float(grp["fpts"].ewm(alpha=0.35, min_periods=1).mean().iloc[-1])
-        ew10 = float(grp["fpts"].ewm(alpha=0.18, min_periods=1).mean().iloc[-1])
-        emin = float(grp["minutes"].ewm(alpha=0.30, min_periods=1).mean().iloc[-1])
-        rstd = float(grp["fpts"].tail(10).std()) if len(grp) >= 2 else 6.5
-        if np.isnan(rstd):
-            rstd = 6.5
-        fpm = (cum_fpts / max(1.0, cum_min)) if cum_min > 15.0 else 0.75
-        rim_sc = float(
-            (grp["blk"] + 0.20 * grp["reb"]).ewm(alpha=0.20, min_periods=1).mean().iloc[-1]
-        )
-        player_state[pk] = {
-            "gp": gp,
-            "savg": savg,
-            "ew5": ew5,
-            "ew10": ew10,
-            "rstd": rstd,
-            "emin": emin,
-            "fpm": fpm,
-            "rim_sc": rim_sc,
-            "last_date": grp["game_date"].iloc[-1],
-            "last_team": str(grp["team"].iloc[-1]),
-        }
-
-    # Latest team-level pace, defense multiplier, and recent rosters
+    # Team games and dates
     team_games = (
         hist.groupby(["game_id", "game_date", "team", "opponent"], as_index=False)
         .agg(team_fpts=("fpts", "sum"), team_poss=("poss_proxy", "sum"))
@@ -307,6 +348,46 @@ def build_live_player_features(
         team_pace_map[tm] = float(tg["team_poss"].ewm(alpha=0.15, min_periods=1).mean().iloc[-1])
         team_dates_hist[tm] = list(tg["game_date"])
 
+    # Latest per-player state
+    player_state: dict[str, dict] = {}
+    for pk, grp in hist.groupby("player_key", sort=False):
+        gp = float(len(grp))
+        cum_fpts = float(grp["fpts"].sum())
+        cum_min = float(grp["minutes"].sum())
+        raw_avg = cum_fpts / max(1.0, gp)
+        savg = raw_avg if gp >= 3.0 else (cum_fpts + 14.0) / (gp + 1.0)
+        ew5 = float(grp["fpts"].ewm(alpha=0.35, min_periods=1).mean().iloc[-1])
+        ew10 = float(grp["fpts"].ewm(alpha=0.18, min_periods=1).mean().iloc[-1])
+        rstd = float(grp["fpts"].tail(10).std()) if len(grp) >= 2 else 6.5
+        if np.isnan(rstd):
+            rstd = 6.5
+
+        raw_min_avg = cum_min / max(1.0, gp)
+        min_avg = raw_min_avg if gp >= 3.0 else (cum_min + 20.0) / (gp + 1.0)
+        min_ew3 = float(grp["minutes"].ewm(alpha=0.50, min_periods=1).mean().iloc[-1])
+        min_ew10 = float(grp["minutes"].ewm(alpha=0.18, min_periods=1).mean().iloc[-1])
+        starter_5g = float(grp["starter"].tail(5).mean())
+        reg_fpm = (cum_fpts + 120.0 * 0.85) / (cum_min + 120.0)
+        rim_sc = float((grp["blk"] + 0.20 * grp["reb"]).ewm(alpha=0.20, min_periods=1).mean().iloc[-1])
+        pos_b = str(grp["pos_bucket"].iloc[-1])
+
+        player_state[pk] = {
+            "gp": gp,
+            "savg": savg,
+            "ew5": ew5,
+            "ew10": ew10,
+            "rstd": rstd,
+            "min_avg": min_avg,
+            "min_ew3": min_ew3,
+            "min_ew10": min_ew10,
+            "starter_5g": starter_5g,
+            "reg_fpm": reg_fpm,
+            "rim_sc": rim_sc,
+            "pos_bucket": pos_b,
+            "last_date": grp["game_date"].iloc[-1],
+        }
+
+    # Opponent overall defense multiplier
     opp_allowed = (
         team_games[["game_id", "game_date", "opponent", "team_fpts"]]
         .rename(columns={"opponent": "def_team", "team_fpts": "fpts_allowed"})
@@ -321,17 +402,29 @@ def build_live_player_features(
         for dt, val in opp_allowed_ewma.items()
     }
 
-    # Team recent rosters & team-level vacuum / rim protector status
+    # Opponent DvP multiplier (G / F / C)
+    dvp_games = (
+        hist.groupby(["game_id", "game_date", "opponent", "pos_bucket"], as_index=False)
+        .agg(dvp_fpts=("fpts", "sum"))
+        .sort_values(["game_date", "game_id", "opponent", "pos_bucket"])
+    )
+    lg_pos_means = dvp_games.groupby("pos_bucket")["dvp_fpts"].mean().to_dict()
+    opp_dvp_map: dict[tuple[str, str], float] = {}
+    for (opp_tm, pb), dg in dvp_games.groupby(["opponent", "pos_bucket"], sort=False):
+        n_g = float(len(dg))
+        ew = float(dg["dvp_fpts"].ewm(alpha=0.15, min_periods=1).mean().iloc[-1])
+        lg_p = max(15.0, float(lg_pos_means.get(pb, 50.0)))
+        ratio = ew / lg_p
+        shr = n_g / (n_g + 10.0)
+        opp_dvp_map[(opp_tm, pb)] = float(np.clip(1.0 + shr * (ratio - 1.0), 0.85, 1.18))
+
+    # Teammate injury vacuum & rim protector out
     team_vac_map: dict[str, float] = {}
     team_rim_out_map: dict[str, float] = {}
     for tm, tm_hist in hist.groupby("team", sort=False):
         recent_gids = list(tm_hist["game_id"].drop_duplicates().tail(5))
-        recent_sets = [
-            set(tm_hist[tm_hist["game_id"] == gid]["player_key"]) for gid in recent_gids
-        ]
+        recent_sets = [set(tm_hist[tm_hist["game_id"] == gid]["player_key"]) for gid in recent_gids]
         out_keys = injured_out_keys_by_team.get(tm, set())
-
-        # Players recently active on this team
         tm_pks = set(tm_hist["player_key"].unique())
         missing_fpts: list[float] = []
         elig_rim: list[tuple[str, float]] = []
@@ -354,11 +447,15 @@ def build_live_player_features(
                 rim_flag = 1.0
         team_rim_out_map[tm] = rim_flag
 
-    # Combine historical + upcoming team dates to compute rest / B2B / 7-day density accurately
+    # Combined historical + upcoming dates for rest & schedule density
     up = upcoming_games_df.copy()
     up["game_date"] = pd.to_datetime(up["game_date"])
     up["team"] = up["team"].astype(str).map(normalize_team)
     up["opponent"] = up["opponent"].astype(str).map(normalize_team)
+    if "vegas_total" not in up.columns:
+        up["vegas_total"] = 226.0
+    if "team_spread" not in up.columns:
+        up["team_spread"] = 0.0
 
     all_team_dates: dict[str, list[pd.Timestamp]] = {
         tm: list(ds) for tm, ds in team_dates_hist.items()
@@ -378,45 +475,51 @@ def build_live_player_features(
             continue
         st = player_state.get(pk)
         if st is None:
-            # Cold-start player with no current-season boxscores yet
             st = {
                 "gp": 0.0,
                 "savg": 14.0,
                 "ew5": 14.0,
                 "ew10": 14.0,
                 "rstd": 6.5,
-                "emin": 20.0,
-                "fpm": 0.75,
+                "min_avg": 20.0,
+                "min_ew3": 20.0,
+                "min_ew10": 20.0,
+                "starter_5g": 0.4,
+                "reg_fpm": 0.85,
+                "pos_bucket": (player_pos_map.get(pk, "F") if player_pos_map else "F"),
                 "last_date": None,
             }
 
         tm_dates = all_team_dates.get(tm, [])
-        for idx_g, g in enumerate(up_by_team[tm]):
-            gd = g.game_date
-            opp = g.opponent
+        hist_dates = team_dates_hist.get(tm, [])
+        missed_before_next = (
+            float(min(10, sum(1 for d in hist_dates if d > st["last_date"])))
+            if st["last_date"] is not None
+            else 0.0
+        )
+
+        for idx_g, g_row in enumerate(up_by_team[tm]):
+            gd = g_row.game_date
+            opp = g_row.opponent
             prev_tm = [d for d in tm_dates if d < gd]
-            tm_rest = float((gd - prev_tm[-1]).days) if prev_tm else 4.0
-            tb2b = 1.0 if tm_rest == 1.0 else 0.0
-
-            opp_dates = all_team_dates.get(opp, [])
-            prev_opp = [d for d in opp_dates if d < gd]
-            opp_rest = float((gd - prev_opp[-1]).days) if prev_opp else 4.0
-            ob2b = 1.0 if opp_rest == 1.0 else 0.0
-
+            tm_rest = float(np.clip((gd - prev_tm[-1]).days, 1.0, 5.0)) if prev_tm else 4.0
             g7d = float(sum(1 for d in prev_tm if 1 <= (gd - d).days <= 7))
-            if st["last_date"] is not None and idx_g == 0:
-                p_rest = float(np.clip((gd - st["last_date"]).days, 1.0, 7.0))
-            else:
-                p_rest = float(np.clip(tm_rest, 1.0, 7.0))
 
-            home = float(g.home)
-            alt = 1.0 if (home == 0.0 and opp in {"DEN", "UTA"} and tb2b == 1.0) else 0.0
+            missed_prior = missed_before_next if idx_g == 0 else 0.0
+            inj_ret = 1.0 if missed_prior >= 2.0 else 0.0
+
+            home = float(g_row.home)
+            vt = float(getattr(g_row, "vegas_total", 226.0) or 226.0)
+            tsp = float(getattr(g_row, "team_spread", 0.0) or 0.0)
+            abs_sp = abs(tsp)
+            imp_tot = 0.5 * vt - 0.5 * tsp
+
             defm = opp_def_map.get(opp, 1.0)
+            dvpm = opp_dvp_map.get((opp, st["pos_bucket"]), 1.0)
             tpace = team_pace_map.get(tm, 102.0)
             opace = team_pace_map.get(opp, 102.0)
             vac = team_vac_map.get(tm, 0.0)
             rim_out = team_rim_out_map.get(opp, 0.0)
-            is_cup = float(getattr(g, "is_nba_cup", 0.0))
 
             savg = st["savg"]
             ew10 = st["ew10"]
@@ -425,35 +528,41 @@ def build_live_player_features(
             out_rows.append(
                 {
                     "player_key": pk,
-                    "game_id": str(g.game_id),
+                    "game_id": str(g_row.game_id),
                     "game_date": gd,
                     "team": tm,
                     "opponent": opp,
                     "home": home,
-                    "completed": bool(getattr(g, "completed", False)),
+                    "completed": bool(getattr(g_row, "completed", False)),
+                    "is_nba_cup": float(getattr(g_row, "is_nba_cup", 0.0)),
                     "season_avg_fpts": savg,
                     "star_hinge_24": max(0.0, savg - 24.0),
                     "ewma_5g_fpts": st["ew5"],
                     "ewma_10g_fpts": ew10,
                     "rolling_std_10g": st["rstd"],
-                    "ewma_minutes": st["emin"],
-                    "fpts_per_min": st["fpm"],
+                    "minutes_season_avg": st["min_avg"],
+                    "minutes_ewma_3g": st["min_ew3"],
+                    "minutes_ewma_10g": st["min_ew10"],
+                    "minutes_trend": st["min_ew3"] - st["min_ew10"],
+                    "starter_rate_5g": st["starter_5g"],
+                    "regressed_fpm": st["reg_fpm"],
                     "games_played_prior": st["gp"] + idx_g,
                     "is_home": home,
-                    "days_rest": p_rest,
-                    "team_is_b2b": tb2b,
-                    "opp_is_b2b": ob2b,
+                    "team_days_rest": tm_rest,
+                    "player_games_missed_prior": missed_prior,
+                    "is_injury_return": inj_ret,
                     "games_last_7d": g7d,
-                    "is_altitude_b2b": alt,
+                    "vegas_total": vt,
+                    "team_spread": tsp,
+                    "abs_spread": abs_sp,
+                    "implied_team_total": imp_tot,
                     "opp_def_mult": defm,
                     "opp_def_x_base": (defm - 1.0) * base_prior,
+                    "opp_dvp_mult": dvpm,
                     "team_pace_ewma": tpace,
                     "opp_pace_ewma": opace,
                     "teammate_fpts_vacuum": vac,
-                    "vacuum_x_base": vac * np.sqrt(max(4.0, base_prior)),
                     "opp_rim_protector_out": rim_out,
-                    "is_nba_cup": is_cup,
-                    "cup_x_star": is_cup * max(0.0, savg - 20.0),
                 }
             )
 
