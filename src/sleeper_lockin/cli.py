@@ -16,6 +16,7 @@ from sleeper_lockin.data.sleeper import LeagueSnapshot, SleeperClient
 from sleeper_lockin.engine.backtest import run_walk_forward_backtest
 from sleeper_lockin.engine.draft_analyzer import analyze_draft
 from sleeper_lockin.engine.lockin_dp import analyze_matchup
+from sleeper_lockin.engine.manager_history import analyze_manager_history
 from sleeper_lockin.engine.power_rankings import simulate_league_season
 from sleeper_lockin.engine.team_guide import build_weekly_team_guide, render_weekly_gameplan_md
 from sleeper_lockin.engine.trades import compute_ros_valuations
@@ -288,6 +289,11 @@ def main(argv: list[str] | None = None) -> int:
     p_guide.add_argument("--user", default=None, help="Sleeper display name")
     p_guide.add_argument("--week", type=int, default=None, help="Fantasy week override")
 
+    p_hist = sub.add_parser("manager-history", help="Holistic historical manager rankings & round-robin all-play analysis")
+    p_hist.add_argument("--league", default=None, help="Sleeper league ID")
+    p_hist.add_argument("--season", default="current", help="'current', 'all', or season year e.g. '2025'")
+    p_hist.add_argument("--include-playoffs", action="store_true", help="Include playoff weeks")
+
     p_all = sub.add_parser("all", help="Fetch data, train, backtest, and run daily pipeline")
     p_all.add_argument("--league", default=None, help="Sleeper league ID")
     p_all.add_argument("--user", default=None, help="Sleeper display name")
@@ -323,6 +329,42 @@ def main(argv: list[str] | None = None) -> int:
     elif args.command == "weekly-guide":
         res = run_daily_pipeline(cfg, week=args.week, sync_recent_boxscores=False)
         print(f"Weekly Guide -> {res['outputs']['weekly_gameplan']}")
+    elif args.command == "manager-history":
+        client = SleeperClient(cache_dir=cfg.cache_dir)
+        snapshot = client.get_league_snapshot(cfg.league_id)
+        raw_hist = client.get_league_weekly_history(cfg.league_id)
+        try:
+            box_df = load_combined_game_logs(cfg)
+        except FileNotFoundError:
+            box_df = None
+        mh = analyze_manager_history(
+            raw_hist,
+            season_filter=args.season,
+            include_playoffs=args.include_playoffs,
+            history_df=box_df,
+            players_db=snapshot.players_db,
+            scoring=snapshot.scoring_settings,
+        )
+        cfg.reports_dir.mkdir(parents=True, exist_ok=True)
+        out_p = cfg.reports_dir / "manager_history.json"
+        out_p.write_text(
+            json.dumps(
+                {
+                    "meta": mh["meta"],
+                    "seasons_available": mh["seasons_available"],
+                    "summary": mh["summary_df"].to_dict(orient="records"),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        print(f"Manager History ({args.season}, {mh['meta'].get('n_weeks', 0)} wks, lockin_eval_wks={mh['meta'].get('n_lockin_eval_weeks', 0)}) -> {out_p}")
+        cols_pr = [
+            "allplay_rank", "manager", "h2h_record", "allplay_win_pct", "schedule_luck_wins",
+            "avg_fpts", "std_fpts", "norm_weekly_fpts", "avg_oracle_max", "oracle_capture_pct",
+            "skill_vs_passive_wk", "lockin_skill_pct", "perfect_lock_pct", "lockin_grade",
+        ]
+        print(mh["summary_df"][cols_pr].to_string(index=False))
     elif args.command == "all":
         counts = run_fetch_data(cfg, include_prev_season=True)
         print(f"Synced: {counts}")

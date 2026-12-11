@@ -6,6 +6,7 @@ import json
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -314,3 +315,158 @@ class SleeperClient:
             free_agent_ids=free_agent_ids,
             injured_out_keys_by_team=injured_out_keys_by_team,
         )
+
+    def get_league_weekly_history(
+        self,
+        league_id: str,
+        max_seasons: int = 4,
+        cache_ttl_hours: float = 2.0,
+    ) -> list[dict[str, Any]]:
+        """Fetch completed weekly matchup records across the league's multi-season chain."""
+        records: list[dict[str, Any]] = []
+        current_owner_names: dict[str, str] = {}
+        cur_lid: str | None = str(league_id)
+        visited: set[str] = set()
+
+        for season_idx in range(max_seasons):
+            if not cur_lid or cur_lid in visited:
+                break
+            visited.add(cur_lid)
+
+            lg = self.get_league(cur_lid)
+            status = str(lg.get("status") or "")
+            cache_path = (
+                self.cache_dir / f"history_season_{cur_lid}.json"
+                if self.cache_dir
+                else None
+            )
+            is_complete = status == "complete"
+            if cache_path and cache_path.exists():
+                age_hours = (time.time() - cache_path.stat().st_mtime) / 3600.0
+                if is_complete or age_hours < cache_ttl_hours:
+                    cached_rows = json.loads(cache_path.read_text(encoding="utf-8"))
+                    has_starters = bool(
+                        cached_rows
+                        and "starters" in cached_rows[0]
+                        and "starters_points" in cached_rows[0]
+                    )
+                    if has_starters:
+                        if season_idx == 0:
+                            for row in cached_rows:
+                                if row.get("owner_id") and row.get("manager"):
+                                    current_owner_names[str(row["owner_id"])] = str(row["manager"])
+                        records.extend(cached_rows)
+                        cur_lid = str(lg.get("previous_league_id") or "") or None
+                        continue
+
+            season_str = str(lg.get("season") or "")
+            settings = lg.get("settings") or {}
+            po_start = int(settings.get("playoff_week_start", 22) or 22)
+            users = self.get_users(cur_lid)
+            rosters = self.get_rosters(cur_lid)
+
+            user_map = {
+                str(u["user_id"]): str(u.get("display_name") or u.get("username") or u["user_id"])
+                for u in users
+            }
+            if season_idx == 0:
+                current_owner_names.update(user_map)
+
+            roster_owner: dict[int, tuple[str, str]] = {}
+            for r in rosters:
+                rid = int(r["roster_id"])
+                oid = str(r.get("owner_id") or f"r{rid}")
+                name = current_owner_names.get(oid) or user_map.get(oid, f"Team {rid}")
+                roster_owner[rid] = (oid, name)
+
+            if status == "in_season":
+                last_wk = int(settings.get("last_scored_leg") or max(0, int(settings.get("leg", 1) or 1) - 1))
+            else:
+                last_wk = int(settings.get("last_scored_leg") or (po_start + 2))
+
+            season_rows: list[dict[str, Any]] = []
+            if last_wk >= 1:
+                weeks_to_fetch = list(range(1, last_wk + 1))
+                week_matchups: dict[int, list[dict[str, Any]]] = {}
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    fut_map = {pool.submit(self.get_matchups, cur_lid, w): w for w in weeks_to_fetch}
+                    for fut in as_completed(fut_map):
+                        w = fut_map[fut]
+                        try:
+                            week_matchups[w] = fut.result()
+                        except Exception:
+                            week_matchups[w] = []
+
+                for w in weeks_to_fetch:
+                    ms = week_matchups.get(w, [])
+                    if not ms:
+                        continue
+                    max_pts = max(float(m.get("points") or 0.0) for m in ms)
+                    if max_pts <= 0.0:
+                        continue
+
+                    # Pair H2H opponents by matchup_id
+                    by_mid: dict[int, list[dict[str, Any]]] = {}
+                    for m in ms:
+                        if m.get("matchup_id") is not None:
+                            by_mid.setdefault(int(m["matchup_id"]), []).append(m)
+
+                    for m in ms:
+                        rid = int(m.get("roster_id") or 0)
+                        if rid not in roster_owner:
+                            continue
+                        oid, mgr_name = roster_owner[rid]
+                        pts = float(m.get("points") or 0.0)
+                        sp = m.get("starters_points") or []
+                        starters = m.get("starters") or []
+                        pp_vals = sorted(
+                            (float(v) for v in (m.get("players_points") or {}).values()),
+                            reverse=True,
+                        )
+                        tot_slots = len(starters) if starters else 9
+                        act_slots = sum(1 for x in sp if float(x or 0.0) != 0.0)
+                        opt_pts = sum(pp_vals[:tot_slots]) if pp_vals else pts
+
+                        mid = m.get("matchup_id")
+                        opp_pts: float | None = None
+                        h2h_win: float | None = None
+                        if mid is not None and len(by_mid.get(int(mid), [])) == 2:
+                            opp_m = next(x for x in by_mid[int(mid)] if int(x["roster_id"]) != rid)
+                            opp_pts = float(opp_m.get("points") or 0.0)
+                            if pts > opp_pts + 1e-9:
+                                h2h_win = 1.0
+                            elif abs(pts - opp_pts) <= 1e-9:
+                                h2h_win = 0.5
+                            else:
+                                h2h_win = 0.0
+
+                        season_rows.append(
+                            {
+                                "season": season_str,
+                                "league_id": cur_lid,
+                                "week": w,
+                                "is_playoff": bool(w >= po_start),
+                                "owner_id": oid,
+                                "manager": mgr_name,
+                                "roster_id": rid,
+                                "matchup_id": int(mid) if mid is not None else None,
+                                "points": round(pts, 2),
+                                "opp_points": round(opp_pts, 2) if opp_pts is not None else None,
+                                "h2h_win": h2h_win,
+                                "active_slots": int(act_slots),
+                                "total_slots": int(tot_slots),
+                                "optimal_points": round(opt_pts, 2),
+                                "starters": [str(p) for p in starters],
+                                "starters_points": [float(x or 0.0) for x in sp],
+                                "players": [str(p) for p in (m.get("players") or [])],
+                            }
+                        )
+
+            if cache_path and season_rows:
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                cache_path.write_text(json.dumps(season_rows), encoding="utf-8")
+
+            records.extend(season_rows)
+            cur_lid = str(lg.get("previous_league_id") or "") or None
+
+        return records

@@ -19,6 +19,7 @@ from sleeper_lockin.data.sleeper import SleeperClient
 from sleeper_lockin.engine.backtest import run_walk_forward_backtest
 from sleeper_lockin.engine.draft_analyzer import analyze_draft
 from sleeper_lockin.engine.lockin_dp import analyze_matchup
+from sleeper_lockin.engine.manager_history import analyze_manager_history
 from sleeper_lockin.engine.power_rankings import simulate_league_season
 from sleeper_lockin.engine.team_guide import build_weekly_team_guide, render_weekly_gameplan_md
 from sleeper_lockin.engine.trades import compute_ros_valuations, default_ros_health_prob, evaluate_trade
@@ -149,6 +150,13 @@ def _cached_ros_and_rankings(league_id: str, week_override: int | None, model_pa
         use_healthy_only=False,
     )
     return ros_df, pr_df
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def _load_manager_history(league_id: str) -> list[dict]:
+    cfg = load_config(league_id=league_id)
+    client = SleeperClient(cache_dir=cfg.cache_dir)
+    return client.get_league_weekly_history(league_id)
 
 
 def _win_gauge(win_prob: float) -> go.Figure:
@@ -301,13 +309,14 @@ def main() -> None:
         )
     ros_df, pr_df_default = _cached_ros_and_rankings(league_id, week_override, str(cfg.model_path))
 
-    tab1, tab_guide, tab2, tab3, tab4, tab5, tab6 = st.tabs(
+    tab1, tab_guide, tab2, tab3, tab4, tab_hist, tab5, tab6 = st.tabs(
         [
             "🎯 Game-Day Center",
             "📖 Weekly Guide & Slate",
             "🌊 Waivers & Streaming",
             "🔁 Trade Machine & ROS",
             "🏆 Power Rankings",
+            "📈 Manager History",
             "📋 Draft & ADP Analyzer",
             "🧪 Model Lab (v6)",
         ]
@@ -976,6 +985,276 @@ def main() -> None:
         )
         fig_pr.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(17,24,39,0.5)")
         st.plotly_chart(fig_pr, width="stretch")
+
+    # ------------------------------------------------------------------ TAB: MANAGER HISTORY
+    with tab_hist:
+        st.markdown('<div class="section-h">Holistic Historical Manager Rankings, Round-Robin All-Play & Lock-In Skill</div>', unsafe_allow_html=True)
+        with st.spinner("Loading multi-season Sleeper matchup history..."):
+            raw_hist = _load_manager_history(league_id)
+
+        if not raw_hist:
+            st.info("No completed historical weeks found yet for this league.")
+        else:
+            avail_seasons = sorted({str(r["season"]) for r in raw_hist}, reverse=True)
+            scope_options = [f"Current Season ({avail_seasons[0]})"] + [
+                f"Season {s}" for s in avail_seasons[1:]
+            ] + ["All-Time Combined"]
+
+            hc1, hc2 = st.columns([2.2, 1.0])
+            scope_choice = hc1.radio("History Scope", scope_options, horizontal=True, key="hist_scope")
+            incl_po = hc2.toggle("Include Playoff Weeks", value=False, key="hist_po")
+
+            if scope_choice.startswith("Current"):
+                s_filter = "current"
+            elif scope_choice == "All-Time Combined":
+                s_filter = "all"
+            else:
+                s_filter = scope_choice.replace("Season ", "").strip()
+
+            mh = analyze_manager_history(
+                raw_hist,
+                season_filter=s_filter,
+                include_playoffs=incl_po,
+                history_df=raw_df,
+                players_db=snapshot.players_db,
+                scoring=snapshot.scoring_settings,
+            )
+            sum_df = mh["summary_df"]
+            wdf = mh["weekly_df"]
+            mat_df = mh["matrix_df"]
+
+            if len(sum_df) == 0:
+                st.info("No weeks match the selected filter.")
+            else:
+                # Personal KPI Row
+                me_row = sum_df[sum_df["manager"] == my_team.display_name]
+                if len(me_row) > 0:
+                    mr = me_row.iloc[0]
+                    mk1, mk2, mk3, mk4, mk5 = st.columns(5)
+                    mk1.metric("All-Play Rank & %", f"#{int(mr['allplay_rank'])} ({mr['allplay_win_pct']:.1f}%)", f"All-Play {mr['allplay_record']} | H2H {mr['h2h_record']}")
+                    mk2.metric("Schedule Luck", f"{mr['schedule_luck_wins']:+.2f} W", f"Expected {mr['expected_h2h_wins']:.1f} W")
+                    mk3.metric("Avg Scoring +/- SD", f"{mr['avg_fpts']:.1f} ± {mr['std_fpts']:.1f}", f"Norm 9-Slot: {mr['norm_weekly_fpts']:.1f} ({mr['fpts_per_slot']:.1f}/slot)")
+                    if pd.notna(mr["lockin_skill_pct"]):
+                        mk4.metric("Lock-In Skill Grade", f"{mr['lockin_grade']} ({mr['lockin_skill_pct']:.1f}%)", f"{mr['skill_vs_passive_wk']:+.1f} pts/wk vs Passive")
+                        mk5.metric("Max Capture %", f"{mr['oracle_capture_pct']:.1f}%", f"Left {mr['pts_left_per_wk']:.1f}/wk | Perf {mr['perfect_lock_pct']:.0f}%")
+                    else:
+                        mk4.metric("Lineup Eff %", f"{mr['lineup_eff_pct']:.1f}%", f"Weekly Highs: {int(mr['weekly_highs'])}")
+                        mk5.metric("Peak / Floor Week", f"{mr['high_week']:.1f} / {mr['low_week']:.1f}", f"Top-3 Wks: {int(mr['top3_weeks'])}")
+
+                # Chart 1: Multi-Manager Trajectory OR Actual vs Theoretical Max
+                traj_opts = [
+                    "Cumulative All-Play Win%",
+                    "Historical Power Rank (1 = Best)",
+                    "Weekly FPTS",
+                    "Actual vs Theoretical Max (Selected Team)",
+                    "Normalized FPTS (9-Slot Equiv)",
+                    "3-Week Rolling Avg FPTS",
+                ]
+                traj_metric = st.selectbox("Trajectory Metric", traj_opts, index=0, key="hist_traj")
+
+                if traj_metric == "Actual vs Theoretical Max (Selected Team)":
+                    sel_w = wdf[wdf["manager"] == my_team.display_name].dropna(subset=["oracle_max_pts"]).copy()
+                    if len(sel_w) > 0:
+                        fig_t = go.Figure()
+                        fig_t.add_trace(go.Scatter(x=sel_w["period_label"], y=sel_w["oracle_max_pts"], name="Theoretical Oracle Max", mode="lines+markers", line=dict(color="#38BDF8", width=2.5, dash="dash")))
+                        fig_t.add_trace(go.Scatter(x=sel_w["period_label"], y=sel_w["points"], name="Actual Lock-In Score", mode="lines+markers", fill="tonexty", fillcolor="rgba(56,189,248,0.12)", line=dict(color="#22C55E", width=3.5)))
+                        fig_t.add_trace(go.Scatter(x=sel_w["period_label"], y=sel_w["passive_pts"], name="Passive Auto-Lock", mode="lines+markers", line=dict(color="#94A3B8", width=2, dash="dot")))
+                        fig_t.update_layout(title=f"{my_team.display_name}: Actual Lock-In vs Theoretical Max & Passive", height=360, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(17,24,39,0.5)", yaxis_title="Weekly FPTS")
+                        st.plotly_chart(fig_t, width="stretch")
+                    else:
+                        st.info("Boxscore logs for Theoretical Max are available for 2025–26 and 2026–27 seasons.")
+                else:
+                    y_col_map = {
+                        "Cumulative All-Play Win%": ("cum_allplay_pct", "All-Play Win %"),
+                        "Historical Power Rank (1 = Best)": ("cum_power_rank", "All-Play Rank"),
+                        "Weekly FPTS": ("points", "Weekly FPTS"),
+                        "Normalized FPTS (9-Slot Equiv)": ("full_slot_equiv", "Normalized 9-Slot FPTS"),
+                        "3-Week Rolling Avg FPTS": ("rolling_3wk_fpts", "3-Week Rolling Avg"),
+                    }
+                    y_c, y_t = y_col_map[traj_metric]
+                    fig_t = go.Figure()
+                    for mgr_name, mgrp in wdf.groupby("manager", sort=False):
+                        is_me = mgr_name == my_team.display_name
+                        fig_t.add_trace(
+                            go.Scatter(
+                                x=mgrp["period_label"],
+                                y=mgrp[y_c],
+                                name=mgr_name,
+                                mode="lines+markers" if len(mgrp) <= 25 else "lines",
+                                line=dict(width=4.0 if is_me else 1.8),
+                                opacity=1.0 if is_me else 0.72,
+                            )
+                        )
+                    fig_t.update_layout(
+                        title=f"Manager Historical Trajectory — {traj_metric}",
+                        yaxis_title=y_t,
+                        height=380,
+                        paper_bgcolor="rgba(0,0,0,0)",
+                        plot_bgcolor="rgba(17,24,39,0.5)",
+                        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+                    )
+                    if traj_metric == "Historical Power Rank (1 = Best)":
+                        fig_t.update_yaxes(autorange="reversed", dtick=1)
+                    st.plotly_chart(fig_t, width="stretch")
+
+                # Charts 2 & 3: Lock-In Skill / Volatility Quadrant + Schedule Luck
+                q_l, q_r = st.columns(2)
+                with q_l:
+                    has_li = sum_df["lockin_skill_pct"].notna().any()
+                    quad_mode = st.radio(
+                        "Left Quadrant View",
+                        ["Lock-In Skill vs Roster Ceiling", "Scoring vs Volatility (SD)"] if has_li else ["Scoring vs Volatility (SD)"],
+                        horizontal=True,
+                        key="hist_quad_mode",
+                    )
+                    if quad_mode == "Lock-In Skill vs Roster Ceiling" and has_li:
+                        q_df = sum_df.dropna(subset=["lockin_skill_pct", "avg_oracle_max"])
+                        fig_q1 = px.scatter(
+                            q_df,
+                            x="avg_oracle_max",
+                            y="lockin_skill_pct",
+                            text="manager",
+                            color="allplay_win_pct",
+                            color_continuous_scale="RdYlGn",
+                            hover_data=["avg_fpts", "pts_left_per_wk", "skill_vs_passive_wk", "perfect_lock_pct", "lockin_grade"],
+                            title="Lock-In Skill % vs Theoretical Roster Max",
+                            labels={"avg_oracle_max": "Avg Theoretical Max (Roster Ceiling)", "lockin_skill_pct": "Lock-In Skill % (Upside Above Passive)", "allplay_win_pct": "All-Play %"},
+                            height=370,
+                        )
+                        fig_q1.add_vline(x=float(q_df["avg_oracle_max"].mean()), line_dash="dash", line_color="#64748B")
+                        fig_q1.add_hline(y=float(q_df["lockin_skill_pct"].mean()), line_dash="dash", line_color="#64748B")
+                    else:
+                        fig_q1 = px.scatter(
+                            sum_df,
+                            x="std_fpts",
+                            y="norm_weekly_fpts",
+                            text="manager",
+                            color="allplay_win_pct",
+                            color_continuous_scale="RdYlGn",
+                            hover_data=["avg_fpts", "cv_pct", "fpts_per_slot", "high_week", "low_week"],
+                            title="Normalized Weekly Scoring vs Volatility (Std Dev)",
+                            labels={"std_fpts": "Weekly Std Dev (Volatility)", "norm_weekly_fpts": "Slot-Normalized Weekly FPTS", "allplay_win_pct": "All-Play %"},
+                            height=370,
+                        )
+                        fig_q1.add_vline(x=float(sum_df["std_fpts"].mean()), line_dash="dash", line_color="#64748B")
+                        fig_q1.add_hline(y=float(sum_df["norm_weekly_fpts"].mean()), line_dash="dash", line_color="#64748B")
+                    fig_q1.update_traces(textposition="top center")
+                    fig_q1.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(17,24,39,0.5)")
+                    st.plotly_chart(fig_q1, width="stretch")
+
+                with q_r:
+                    fig_luck = px.scatter(
+                        sum_df,
+                        x="allplay_win_pct",
+                        y="h2h_win_pct",
+                        text="manager",
+                        color="schedule_luck_wins",
+                        color_continuous_scale="RdYlGn",
+                        color_continuous_midpoint=0.0,
+                        hover_data=["h2h_record", "allplay_record", "expected_h2h_wins", "schedule_luck_wins"],
+                        title="Schedule Luck: Actual H2H Win% vs True All-Play Win%",
+                        labels={"allplay_win_pct": "Round-Robin All-Play Win %", "h2h_win_pct": "Actual H2H Win %", "schedule_luck_wins": "Luck (W)"},
+                        height=410,
+                    )
+                    fig_luck.add_shape(type="line", x0=0, y0=0, x1=100, y1=100, line=dict(color="#64748B", dash="dash"))
+                    fig_luck.update_traces(textposition="top center")
+                    fig_luck.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(17,24,39,0.5)")
+                    st.plotly_chart(fig_luck, width="stretch")
+
+                # Holistic Leaderboard Table (compact zero-scroll default + toggle)
+                lh_l, lh_r = st.columns([3.0, 1.3])
+                lh_l.markdown('<div class="section-h">Holistic Manager Leaderboard (Click Any Header to Sort)</div>', unsafe_allow_html=True)
+                show_all_hist_cols = lh_r.toggle("Show all 21 stats columns", value=False, key="hist_all_cols")
+
+                h_dict: dict[str, object] = {
+                    "Rank": sum_df["allplay_rank"],
+                    "Manager": sum_df["manager"],
+                    "H2H": sum_df["h2h_record"],
+                    "All-Play": sum_df["allplay_record"],
+                    "AP %": sum_df["allplay_win_pct"],
+                    "Luck (W)": sum_df["schedule_luck_wins"],
+                    "Avg": sum_df["avg_fpts"],
+                    "SD": sum_df["std_fpts"],
+                    "Norm 9": sum_df["norm_weekly_fpts"],
+                    "Oracle": sum_df["avg_oracle_max"],
+                    "Capture %": sum_df["oracle_capture_pct"],
+                    "Skill +/wk": sum_df["skill_vs_passive_wk"],
+                    "Lock Grade": sum_df["lockin_grade"],
+                }
+                if show_all_hist_cols:
+                    h_dict.update(
+                        {
+                            "Wks": sum_df["weeks_played"],
+                            "H2H %": sum_df["h2h_win_pct"],
+                            "Exp W": sum_df["expected_h2h_wins"],
+                            "CV %": sum_df["cv_pct"],
+                            "Act Slots": sum_df["avg_active_slots"],
+                            "FPTS/Slot": sum_df["fpts_per_slot"],
+                            "NBA G/wk": sum_df["avg_nba_games_wk"],
+                            "FPTS/NBA G": sum_df["fpts_per_nba_game"],
+                            "Left/wk": sum_df["pts_left_per_wk"],
+                            "Skill %": sum_df["lockin_skill_pct"],
+                            "Perf Lock %": sum_df["perfect_lock_pct"],
+                            "Dud Trap %": sum_df["dud_trap_pct"],
+                            "Lineup Eff %": sum_df["lineup_eff_pct"],
+                            "Best Wk": sum_df["high_week"],
+                            "Worst Wk": sum_df["low_week"],
+                            "#1 Wks": sum_df["weekly_highs"],
+                        }
+                    )
+
+                h_disp = pd.DataFrame(h_dict)
+                col_cfg_h = {
+                    "Rank": st.column_config.NumberColumn("#", format="%d", width="small"),
+                    "Manager": st.column_config.TextColumn("Manager", pinned=True),
+                    "H2H": st.column_config.TextColumn("H2H", width="small"),
+                    "All-Play": st.column_config.TextColumn("All-Play", width="small"),
+                    "AP %": st.column_config.ProgressColumn("AP %", min_value=0, max_value=100, format="%.1f%%", width="small"),
+                    "Luck (W)": st.column_config.NumberColumn("Luck", format="%+.2f", width="small"),
+                    "Avg": st.column_config.NumberColumn("Avg", format="%.1f", width="small"),
+                    "SD": st.column_config.NumberColumn("SD", format="%.1f", width="small"),
+                    "Norm 9": st.column_config.NumberColumn("Norm 9", format="%.1f", width="small"),
+                    "Oracle": st.column_config.NumberColumn("Oracle", format="%.1f", width="small"),
+                    "Capture %": st.column_config.NumberColumn("Cap %", format="%.1f%%", width="small"),
+                    "Skill +/wk": st.column_config.NumberColumn("vs Pass", format="%+.1f", width="small"),
+                    "Lock Grade": st.column_config.TextColumn("Skill", width="small"),
+                }
+                if show_all_hist_cols:
+                    col_cfg_h.update(
+                        {
+                            "Wks": st.column_config.NumberColumn("Wks", format="%d", width="small"),
+                            "H2H %": st.column_config.NumberColumn("H2H %", format="%.1f%%", width="small"),
+                            "Exp W": st.column_config.NumberColumn("Exp W", format="%.1f", width="small"),
+                            "CV %": st.column_config.NumberColumn("CV %", format="%.1f%%", width="small"),
+                            "Act Slots": st.column_config.NumberColumn("Slots", format="%.1f", width="small"),
+                            "FPTS/Slot": st.column_config.NumberColumn("/Slot", format="%.1f", width="small"),
+                            "NBA G/wk": st.column_config.NumberColumn("NBA G", format="%.1f", width="small"),
+                            "FPTS/NBA G": st.column_config.NumberColumn("/NBA G", format="%.1f", width="small"),
+                            "Left/wk": st.column_config.NumberColumn("Left", format="%.1f", width="small"),
+                            "Skill %": st.column_config.NumberColumn("Skill %", format="%.1f%%", width="small"),
+                            "Perf Lock %": st.column_config.NumberColumn("Perf %", format="%.0f%%", width="small"),
+                            "Dud Trap %": st.column_config.NumberColumn("Dud %", format="%.0f%%", width="small"),
+                            "Lineup Eff %": st.column_config.NumberColumn("Eff %", format="%.1f%%", width="small"),
+                            "Best Wk": st.column_config.NumberColumn("Best", format="%.1f", width="small"),
+                            "Worst Wk": st.column_config.NumberColumn("Worst", format="%.1f", width="small"),
+                            "#1 Wks": st.column_config.NumberColumn("#1s", format="%d", width="small"),
+                        }
+                    )
+                st.dataframe(h_disp, column_config=col_cfg_h, width="stretch", hide_index=True)
+
+                # Pairwise Round-Robin Head-to-Head Matrix
+                with st.expander("🔥 Round-Robin Head-to-Head Matrix (Row Manager Win% vs Column Manager)", expanded=True):
+                    fig_mat = px.imshow(
+                        mat_df,
+                        text_auto=".0f",
+                        color_continuous_scale="RdYlGn",
+                        zmin=0,
+                        zmax=100,
+                        aspect="auto",
+                        labels=dict(x="Opponent", y="Manager", color="Win %"),
+                    )
+                    fig_mat.update_layout(height=420, paper_bgcolor="rgba(0,0,0,0)")
+                    st.plotly_chart(fig_mat, width="stretch")
 
     # ------------------------------------------------------------------ TAB 5
     with tab5:

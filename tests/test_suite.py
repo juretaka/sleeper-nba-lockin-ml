@@ -15,6 +15,7 @@ from sleeper_lockin.engine.lockin_dp import (
     solve_ev_dp,
     solve_matchup_aware_cutoff,
 )
+from sleeper_lockin.engine.manager_history import analyze_manager_history
 from sleeper_lockin.engine.team_guide import build_weekly_team_guide, render_weekly_gameplan_md
 from sleeper_lockin.engine.trades import evaluate_trade
 from sleeper_lockin.features import V6_FEATURES, build_live_player_features, engineer_causal_features
@@ -461,3 +462,60 @@ def test_weekly_team_guide_generation():
     md = render_weekly_gameplan_md(guide)
     assert "Week 8 Team Analysis & Per-Game Guide" in md
     assert "Guard Star" in md
+
+
+def test_manager_history_allplay_luck_and_lockin_skill():
+    players_db = {
+        "p1": PlayerInfo("p1", "Alpha Player", "alpha player", "NYK", ("PG",), None, "ACT"),
+        "p2": PlayerInfo("p2", "Beta Player", "beta player", "BOS", ("C",), None, "ACT"),
+    }
+    # 2 games in 2026 Wk 1:
+    # Alpha Player scores [30.0 (60 pts), 15.0 (30 pts)] -> Oracle=30, Passive=15
+    # Beta Player scores [10.0 (20 pts), 25.0 (50 pts)] -> Oracle=25, Passive=25
+    hist_df = pd.DataFrame(
+        [
+            {"game_id": "g1", "game_date": "2026-10-21", "season": 2026, "player_id": "p1", "player_name": "Alpha Player", "player_key": "alpha player", "team": "NYK", "opponent": "MIA", "home": 1.0, "minutes": 32, "pts": 60, "reb": 0, "ast": 0, "stl": 0, "blk": 0, "fg3m": 0, "tov": 0},
+            {"game_id": "g2", "game_date": "2026-10-23", "season": 2026, "player_id": "p1", "player_name": "Alpha Player", "player_key": "alpha player", "team": "NYK", "opponent": "ORL", "home": 1.0, "minutes": 30, "pts": 30, "reb": 0, "ast": 0, "stl": 0, "blk": 0, "fg3m": 0, "tov": 0},
+            {"game_id": "g3", "game_date": "2026-10-21", "season": 2026, "player_id": "p2", "player_name": "Beta Player", "player_key": "beta player", "team": "BOS", "opponent": "DET", "home": 1.0, "minutes": 30, "pts": 20, "reb": 0, "ast": 0, "stl": 0, "blk": 0, "fg3m": 0, "tov": 0},
+            {"game_id": "g4", "game_date": "2026-10-23", "season": 2026, "player_id": "p2", "player_name": "Beta Player", "player_key": "beta player", "team": "BOS", "opponent": "CHA", "home": 1.0, "minutes": 34, "pts": 50, "reb": 0, "ast": 0, "stl": 0, "blk": 0, "fg3m": 0, "tov": 0},
+        ]
+    )
+    # Manager Smart locked 34.0 (30+40p/50p bonus=34) vs Passive 15.0!
+    # Manager Dud locked 10.0 on Beta Player (missed 29.0 w/ bonus=29)!
+    #Wait: let's keep pts <= 38 so no bonus triggers:
+    # pts=60 gave 30 + 2 + 2 = 34.0, pts=30 gave 15.0; pts=20 gave 10.0, pts=50 gave 25 + 2 + 2 = 29.0
+    weekly_records = [
+        {
+            "season": "2026", "league_id": "L1", "week": 1, "is_playoff": False,
+            "owner_id": "u1", "manager": "SmartLocker", "roster_id": 1, "matchup_id": 1,
+            "points": 34.0, "opp_points": 10.0, "h2h_win": 1.0,
+            "active_slots": 1, "total_slots": 2, "optimal_points": 34.0,
+            "starters": ["p1"], "starters_points": [34.0], "players": ["p1"],
+        },
+        {
+            "season": "2026", "league_id": "L1", "week": 1, "is_playoff": False,
+            "owner_id": "u2", "manager": "DudLocker", "roster_id": 2, "matchup_id": 1,
+            "points": 10.0, "opp_points": 34.0, "h2h_win": 0.0,
+            "active_slots": 1, "total_slots": 2, "optimal_points": 10.0,
+            "starters": ["p2"], "starters_points": [10.0], "players": ["p2"],
+        },
+    ]
+    res = analyze_manager_history(
+        weekly_records, season_filter="current", history_df=hist_df, players_db=players_db
+    )
+    sdf = res["summary_df"]
+    mat = res["matrix_df"]
+
+    assert np.isclose(sdf["allplay_win_pct"].mean(), 50.0)
+    assert np.isclose(sdf["schedule_luck_wins"].sum(), 0.0)
+    assert np.isclose(mat.loc["SmartLocker", "DudLocker"] + mat.loc["DudLocker", "SmartLocker"], 100.0)
+
+    sm = sdf[sdf["manager"] == "SmartLocker"].iloc[0]
+    dd = sdf[sdf["manager"] == "DudLocker"].iloc[0]
+    # Active slot normalization: 34.0 on 1/2 slots -> norm_weekly_fpts = 68.0
+    assert sm["norm_weekly_fpts"] == 68.0
+    assert sm["oracle_capture_pct"] == 100.0
+    assert sm["skill_vs_passive_wk"] == 19.0  # 34.0 - 15.0
+    assert sm["perfect_lock_pct"] == 100.0
+    assert dd["dud_trap_pct"] == 100.0
+    assert dd["skill_vs_passive_wk"] == -19.0  # 10.0 - 29.0
