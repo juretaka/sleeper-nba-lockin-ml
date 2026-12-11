@@ -556,3 +556,75 @@ def test_ui_table_gradients_handles_all_modes_and_edge_cases():
     empty_styler = apply_table_gradients(empty_df, diverging_cols=["Delta"], reverse_cols=["Rank"])
     assert isinstance(empty_styler, Styler)
     assert empty_styler.to_html()
+
+
+def test_web_api_endpoints_and_static_assets():
+    from fastapi.testclient import TestClient
+
+    from sleeper_lockin.web.server import app
+
+    client = TestClient(app)
+
+    # Static assets
+    assert client.get("/").status_code == 200
+    assert "LOCK-IN PRO" in client.get("/").text
+    assert client.get("/static/styles.css").status_code == 200
+    assert client.get("/static/tables.js").status_code == 200
+    assert client.get("/static/charts.js").status_code == 200
+    assert client.get("/static/app.js").status_code == 200
+
+    # Health & Bootstrap
+    r_health = client.get("/api/health")
+    assert r_health.status_code == 200
+    assert r_health.json()["status"] == "ok"
+
+    r_boot = client.get("/api/bootstrap")
+    assert r_boot.status_code == 200
+    boot = r_boot.json()
+    assert len(boot["teams"]) >= 2
+    user = boot["selected_user"]
+    partner = next(t["display_name"] for t in boot["teams"] if t["display_name"] != user)
+
+    # Core analytical endpoints
+    r_matchup = client.post("/api/matchup", json={"user": user, "locked_overrides": {}})
+    assert r_matchup.status_code == 200
+    m_json = r_matchup.json()
+    assert "decisions" in m_json and "lineup" in m_json
+
+    r_guide = client.post("/api/guide", json={"user": user, "locked_overrides": {}})
+    assert r_guide.status_code == 200
+    assert "daily_slate" in r_guide.json() and "markdown" in r_guide.json()
+
+    r_waivers = client.get("/api/waivers", params={"user": user})
+    assert r_waivers.status_code == 200
+    assert "rows" in r_waivers.json()
+
+    r_ros = client.get("/api/ros", params={"user": user})
+    assert r_ros.status_code == 200
+    ros_json = r_ros.json()
+    assert "ros" not in ros_json and "rows" in ros_json and user in ros_json["team_rosters"]
+
+    give_a = [ros_json["team_rosters"][user][0]["player_id"]] if ros_json["team_rosters"][user] else []
+    give_b = [ros_json["team_rosters"][partner][0]["player_id"]] if ros_json["team_rosters"][partner] else []
+    r_trade = client.post(
+        "/api/trade/evaluate",
+        json={"user": user, "partner": partner, "give_a_ids": give_a, "give_b_ids": give_b},
+    )
+    assert r_trade.status_code == 200
+    assert "a_delta_weekly_ev" in r_trade.json()
+
+    r_rank = client.get("/api/rankings")
+    assert r_rank.status_code == 200
+    assert len(r_rank.json()["rows"]) >= 2
+
+    r_hist = client.get("/api/history", params={"season": "current"})
+    assert r_hist.status_code == 200
+    assert "summary" in r_hist.json() and "matrix" in r_hist.json()
+
+    r_draft = client.get("/api/draft")
+    assert r_draft.status_code == 200
+    assert "picks" in r_draft.json() and "team_grades" in r_draft.json()
+
+    r_bt = client.get("/api/backtest")
+    assert r_bt.status_code == 200
+    assert "ready" in r_bt.json()

@@ -1,0 +1,684 @@
+"""FastAPI server exposing live Sleeper Lock-In analytics & Pro HTML/JS dashboard."""
+
+from __future__ import annotations
+
+import html
+import json
+import math
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from sleeper_lockin.cli import get_week_date_bounds, load_combined_game_logs, run_fetch_data
+from sleeper_lockin.config import SuiteConfig, load_config
+from sleeper_lockin.data.espn import fetch_schedule_range
+from sleeper_lockin.data.sleeper import SleeperClient
+from sleeper_lockin.engine.backtest import run_walk_forward_backtest
+from sleeper_lockin.engine.draft_analyzer import analyze_draft
+from sleeper_lockin.engine.lockin_dp import analyze_matchup
+from sleeper_lockin.engine.manager_history import analyze_manager_history
+from sleeper_lockin.engine.power_rankings import simulate_league_season
+from sleeper_lockin.engine.team_guide import build_weekly_team_guide, render_weekly_gameplan_md
+from sleeper_lockin.engine.trades import compute_ros_valuations, default_ros_health_prob, evaluate_trade
+from sleeper_lockin.engine.waivers import rank_waiver_targets
+from sleeper_lockin.model import LockInHybridModel
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+_CACHE_LOCK = threading.Lock()
+_CACHE_STORE: dict[tuple[Any, ...], tuple[float, Any]] = {}
+
+
+def clear_caches() -> None:
+    """Clear all server-side TTL caches (preserving loaded model singleton)."""
+    with _CACHE_LOCK:
+        for k in list(_CACHE_STORE.keys()):
+            if k[0] != "model":
+                _CACHE_STORE.pop(k, None)
+
+
+def _cached(key: tuple[Any, ...], ttl_sec: float, fn) -> Any:
+    """Thread-safe TTL cache helper."""
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        hit = _CACHE_STORE.get(key)
+        if hit is not None and (now - hit[0]) < ttl_sec:
+            return hit[1]
+    val = fn()
+    with _CACHE_LOCK:
+        _CACHE_STORE[key] = (time.monotonic(), val)
+    return val
+
+
+def _sanitize(obj: Any) -> Any:
+    """Recursively convert numpy/pandas/NaN/Inf values into strict JSON-safe types."""
+    if obj is None:
+        return None
+    if isinstance(obj, bool):
+        return obj
+    if isinstance(obj, (np.bool_,)):
+        return bool(obj)
+    if isinstance(obj, (int, np.integer)):
+        return int(obj)
+    if isinstance(obj, (float, np.floating)):
+        v = float(obj)
+        return None if (math.isnan(v) or math.isinf(v)) else v
+    if isinstance(obj, pd.Timestamp):
+        return None if pd.isna(obj) else obj.isoformat()
+    if isinstance(obj, np.ndarray):
+        return [_sanitize(x) for x in obj.tolist()]
+    if isinstance(obj, pd.DataFrame):
+        return [_sanitize(rec) for rec in obj.to_dict(orient="records")]
+    if isinstance(obj, pd.Series):
+        return [_sanitize(x) for x in obj.tolist()]
+    if isinstance(obj, dict):
+        return {str(k): _sanitize(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, set)):
+        return [_sanitize(x) for x in obj]
+    if pd.isna(obj) if not isinstance(obj, str) else False:
+        return None
+    return obj
+
+
+def _explain_decision(d: dict[str, Any], win_prob: float | None) -> dict[str, str]:
+    """Generate structured decision tone, pill, and plain-English explanation HTML."""
+    rec = str(d.get("recommendation", ""))
+    cur = d.get("current_score")
+    ev_cut = float(d.get("ev_cutoff", 0.0))
+    win_cut = float(d["win_opt_cutoff"]) if d.get("win_opt_cutoff") is not None else ev_cut
+    delta = d.get("win_prob_delta")
+    delta_txt = f"{delta * 100:+.1f}% Win%" if delta is not None else ""
+    wp_pct = (win_prob * 100.0) if win_prob is not None else 50.0
+
+    if rec == "LOCK":
+        if cur is not None and float(cur) < ev_cut:
+            why = (
+                f"Lock <b>{float(cur):.1f}</b> ({html.escape(delta_txt)}). Pure EV prefers passing below <b>{ev_cut:.1f}</b>, "
+                f"but at <b>{wp_pct:.0f}%</b> win odds your Win%-optimal floor drops to <b>{win_cut:.1f}</b> to protect the lead."
+            )
+        else:
+            why = (
+                f"Lock <b>{float(cur):.1f}</b> ({html.escape(delta_txt)}). Clears both your EV cutoff (<b>{ev_cut:.1f}</b>) "
+                f"and Win%-optimal cutoff (<b>{win_cut:.1f}</b>) ahead of {html.escape(str(d.get('next_game', '')))} "
+                f"(proj <b>{float(d.get('next_pred', 0.0)):.1f}</b>)."
+            )
+        return {"tone": "lock", "pill": f"LOCK {delta_txt}".strip(), "why_html": why}
+
+    if rec == "PASS":
+        if cur is not None and float(cur) >= ev_cut:
+            why = (
+                f"Pass <b>{float(cur):.1f}</b> ({html.escape(delta_txt)}). Even though it beats raw EV (<b>{ev_cut:.1f}</b>), "
+                f"chasing ceiling in {html.escape(str(d.get('next_game', '')))} (proj <b>{float(d.get('next_pred', 0.0)):.1f}</b>) "
+                f"raises your win odds."
+            )
+        else:
+            why = (
+                f"Pass <b>{float(cur):.1f}</b> ({html.escape(delta_txt)}). Next game {html.escape(str(d.get('next_game', '')))} "
+                f"projects <b>{float(d.get('next_pred', 0.0)):.1f}</b> "
+                f"(68% range {float(d.get('next_q16', 0.0)):.1f}–{float(d.get('next_q84', 0.0)):.1f}); "
+                f"target <b>{win_cut:.1f}+</b> to lock."
+            )
+        return {"tone": "pass", "pill": f"PASS {delta_txt}".strip(), "why_html": why}
+
+    return {"tone": "info", "pill": rec, "why_html": ""}
+
+
+def _get_cfg(league_id: str | None = None, user: str | None = None) -> SuiteConfig:
+    return load_config(league_id=league_id or None, username=user or None)
+
+
+def _load_model_cached(cfg: SuiteConfig) -> LockInHybridModel:
+    if not cfg.model_path.exists():
+        raise HTTPException(status_code=503, detail=f"Model artifact not found at {cfg.model_path}. Run `sleeper-lockin train`.")
+    return _cached(("model", str(cfg.model_path)), 86400.0, lambda: LockInHybridModel.load(cfg.model_path))
+
+
+def _load_logs_cached(cfg: SuiteConfig) -> pd.DataFrame:
+    return _cached(("logs", str(cfg.data_dir)), 1800.0, lambda: load_combined_game_logs(cfg))
+
+
+def _load_snapshot_bundles(cfg: SuiteConfig, week: int | None):
+    wk_key = week if week and week > 0 else None
+
+    def _fetch():
+        client = SleeperClient(cache_dir=cfg.cache_dir)
+        snap = client.get_league_snapshot(cfg.league_id, week=wk_key)
+        wk_start, wk_end = get_week_date_bounds(snap.season_start_date, snap.week)
+        nxt_start, nxt_end = get_week_date_bounds(snap.season_start_date, snap.week + 1)
+        po_start, _ = get_week_date_bounds(snap.season_start_date, snap.playoff_week_start)
+        _, po_end = get_week_date_bounds(snap.season_start_date, snap.playoff_week_start + 2)
+
+        wk_sched = fetch_schedule_range(
+            wk_start, wk_end, cache_path=cfg.cache_dir / f"sched_wk_{snap.week}.parquet", cache_ttl_hours=1.0
+        )
+        nxt_sched = fetch_schedule_range(
+            nxt_start, nxt_end, cache_path=cfg.cache_dir / f"sched_wk_{snap.week + 1}.parquet", cache_ttl_hours=6.0
+        )
+        fut_sched = fetch_schedule_range(
+            wk_start, po_end, cache_path=cfg.cache_dir / f"sched_ros_{snap.season}.parquet", cache_ttl_hours=12.0
+        )
+        return snap, wk_sched, nxt_sched, fut_sched, po_start, po_end
+
+    return _cached(("snapshot_bundle", cfg.league_id, wk_key), 600.0, _fetch)
+
+
+def _load_ros_and_rankings_cached(cfg: SuiteConfig, week: int | None):
+    snap, _, _, fut_sched, po_start, po_end = _load_snapshot_bundles(cfg, week)
+    mdl = _load_model_cached(cfg)
+    logs = _load_logs_cached(cfg)
+
+    def _compute_ros():
+        return compute_ros_valuations(
+            history_df=logs,
+            future_schedule_df=fut_sched,
+            playoff_start_date=po_start,
+            playoff_end_date=po_end,
+            snapshot=snap,
+            model=mdl,
+            seed=cfg.seed,
+        )
+
+    ros_df = _cached(("ros", cfg.league_id, snap.week, str(cfg.model_path)), 1800.0, _compute_ros)
+
+    def _compute_pr():
+        client = SleeperClient(cache_dir=cfg.cache_dir)
+        return simulate_league_season(
+            snap,
+            ros_df,
+            client=client,
+            n_sims=cfg.season_sims,
+            seed=cfg.seed,
+            use_healthy_only=False,
+        )
+
+    pr_df = _cached(("rankings", cfg.league_id, snap.week, False), 1800.0, _compute_pr)
+    return ros_df, pr_df
+
+
+def _load_draft_and_adp_cached(cfg: SuiteConfig, season: str, scoring: dict[str, float]):
+    scoring_items = tuple(sorted((k, float(v)) for k, v in scoring.items()))
+
+    def _fetch():
+        client = SleeperClient(cache_dir=cfg.cache_dir)
+        drafts = client.get_league_drafts(cfg.league_id)
+        if not drafts:
+            return [], {}
+        picks = client.get_draft_picks(str(drafts[0]["draft_id"]))
+        adp_map = client.get_season_adp_projections(season, scoring=dict(scoring_items))
+        return picks, adp_map
+
+    return _cached(("draft_adp", cfg.league_id, season, scoring_items), 3600.0, _fetch)
+
+
+def _load_manager_history_cached(cfg: SuiteConfig):
+    return _cached(
+        ("manager_hist_raw", cfg.league_id),
+        1800.0,
+        lambda: SleeperClient(cache_dir=cfg.cache_dir).get_league_weekly_history(cfg.league_id),
+    )
+
+
+def _sample_draws(arr: np.ndarray | list[float], max_points: int = 1500) -> list[float]:
+    a = np.asarray(arr, dtype=float)
+    if len(a) == 0:
+        return []
+    step = max(1, len(a) // max_points)
+    return [round(float(x), 1) for x in a[::step][:max_points]]
+
+
+class MatchupRequest(BaseModel):
+    league_id: str | None = None
+    week: int | None = None
+    user: str | None = None
+    locked_overrides: dict[str, bool] = Field(default_factory=dict)
+
+
+class TradeEvaluateRequest(BaseModel):
+    league_id: str | None = None
+    week: int | None = None
+    user: str | None = None
+    partner: str
+    give_a_ids: list[str] = Field(default_factory=list)
+    give_b_ids: list[str] = Field(default_factory=list)
+    use_healthy_only: bool = False
+    health_overrides: dict[str, float] = Field(default_factory=dict)
+
+
+def _compute_matchup_object(cfg: SuiteConfig, week: int | None, user: str | None, locked_overrides: dict[str, bool]):
+    snap, wk_sched, _, _, _, _ = _load_snapshot_bundles(cfg, week)
+    model = _load_model_cached(cfg)
+    raw_df = _load_logs_cached(cfg)
+    my_team = snap.find_team_by_username(user or cfg.username)
+    opp_team = snap.find_opponent(my_team.roster_id)
+    matchup = analyze_matchup(
+        my_team=my_team,
+        opp_team=opp_team,
+        snapshot=snap,
+        history_df=raw_df,
+        week_schedule_df=wk_sched,
+        model=model,
+        locked_overrides=locked_overrides,
+        n_sims=cfg.n_sims,
+        seed=cfg.seed,
+    )
+    return snap, wk_sched, my_team, opp_team, matchup
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(title="Sleeper NBA Lock-In Pro Suite", version="0.6.0")
+
+    if STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    @app.get("/")
+    def index():
+        idx = STATIC_DIR / "index.html"
+        if not idx.exists():
+            raise HTTPException(status_code=404, detail="Frontend assets missing.")
+        return FileResponse(idx)
+
+    @app.get("/api/health")
+    def health():
+        cfg = load_config()
+        return _sanitize(
+            {
+                "status": "ok",
+                "model_ready": cfg.model_path.exists(),
+                "version": "v6",
+            }
+        )
+
+    @app.get("/api/bootstrap")
+    def bootstrap(
+        league_id: str | None = Query(default=None),
+        week: int | None = Query(default=None),
+        user: str | None = Query(default=None),
+    ):
+        cfg = _get_cfg(league_id, user)
+        snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, week)
+        teams_sorted = sorted(
+            snap.teams.values(),
+            key=lambda t: (-t.wins, t.losses, -t.fpts, t.display_name),
+        )
+        teams_out = [
+            {
+                "roster_id": t.roster_id,
+                "display_name": t.display_name,
+                "wins": t.wins,
+                "losses": t.losses,
+                "points_for": round(float(t.fpts), 1),
+            }
+            for t in teams_sorted
+        ]
+        try:
+            my_team = snap.find_team_by_username(user or cfg.username)
+        except Exception:
+            my_team = teams_sorted[0]
+        opp_team = snap.find_opponent(my_team.roster_id)
+        return _sanitize(
+            {
+                "league_id": snap.league_id,
+                "league_name": snap.league_name,
+                "season": snap.season,
+                "week": snap.week,
+                "num_teams": snap.num_teams,
+                "playoff_week_start": snap.playoff_week_start,
+                "playoff_teams": snap.playoff_teams,
+                "teams": teams_out,
+                "selected_user": my_team.display_name,
+                "my_team": {
+                    "roster_id": my_team.roster_id,
+                    "display_name": my_team.display_name,
+                    "wins": my_team.wins,
+                    "losses": my_team.losses,
+                    "points_for": round(float(my_team.fpts), 1),
+                },
+                "opponent": {
+                    "roster_id": opp_team.roster_id,
+                    "display_name": opp_team.display_name,
+                    "wins": opp_team.wins,
+                    "losses": opp_team.losses,
+                    "points_for": round(float(opp_team.fpts), 1),
+                }
+                if opp_team
+                else None,
+                "model_ready": cfg.model_path.exists(),
+            }
+        )
+
+    @app.post("/api/matchup")
+    def api_matchup(req: MatchupRequest):
+        cfg = _get_cfg(req.league_id, req.user)
+        snap, _, my_team, opp_team, matchup = _compute_matchup_object(
+            cfg, req.week, req.user, req.locked_overrides
+        )
+        my_res = matchup["my"]
+        opp_res = matchup["opp"]
+        wp = matchup["win_prob"]
+
+        decisions_out = []
+        for d in matchup["decisions"]:
+            pid = str(d["player_id"])
+            exp = _explain_decision(d, wp)
+            decisions_out.append(
+                {
+                    **d,
+                    "locked": bool(req.locked_overrides.get(pid, False)),
+                    "tone": exp["tone"],
+                    "pill": exp["pill"],
+                    "why_html": exp["why_html"],
+                    "win_prob_delta_pct": round(float(d["win_prob_delta"] * 100.0), 1)
+                    if d.get("win_prob_delta") is not None
+                    else None,
+                }
+            )
+
+        lineup_out = []
+        for pid in my_res["starter_ids"] + my_res["bench_ids"]:
+            p = my_res["plans"][pid]
+            lineup_out.append(
+                {
+                    "player_id": pid,
+                    "slot": p.slot,
+                    "player_name": p.player_name,
+                    "team": p.team,
+                    "injury": p.injury_status or "Healthy",
+                    "status": p.status,
+                    "sleeper_score": round(float(p.sleeper_score), 1),
+                    "ev_total": round(float(p.ev_total), 1),
+                    "rem_games": len(p.remaining_games),
+                }
+            )
+
+        return _sanitize(
+            {
+                "week": snap.week,
+                "win_prob": wp,
+                "margin_mean": matchup["margin_mean"],
+                "my": {
+                    "display_name": my_team.display_name,
+                    "wins": my_team.wins,
+                    "losses": my_team.losses,
+                    "mean": round(float(my_res["mean"]), 1),
+                    "sd": round(float(my_res["sd"]), 1),
+                    "p10": round(float(my_res["p10"]), 1),
+                    "p90": round(float(my_res["p90"]), 1),
+                    "draws": _sample_draws(my_res["total_draws"]),
+                },
+                "opp": {
+                    "display_name": opp_team.display_name,
+                    "wins": opp_team.wins,
+                    "losses": opp_team.losses,
+                    "mean": round(float(opp_res["mean"]), 1),
+                    "sd": round(float(opp_res["sd"]), 1),
+                    "p10": round(float(opp_res["p10"]), 1),
+                    "p90": round(float(opp_res["p90"]), 1),
+                    "draws": _sample_draws(opp_res["total_draws"]),
+                }
+                if opp_res and opp_team
+                else None,
+                "decisions": decisions_out,
+                "lineup": lineup_out,
+            }
+        )
+
+    @app.post("/api/guide")
+    def api_guide(req: MatchupRequest):
+        cfg = _get_cfg(req.league_id, req.user)
+        snap, wk_sched, my_team, _, matchup = _compute_matchup_object(
+            cfg, req.week, req.user, req.locked_overrides
+        )
+        ros_df, pr_df = _load_ros_and_rankings_cached(cfg, req.week)
+        guide = build_weekly_team_guide(
+            snapshot=snap,
+            matchup=matchup,
+            ros_df=ros_df,
+            rankings_df=pr_df,
+            week_schedule_df=wk_sched,
+        )
+        md = render_weekly_gameplan_md(guide)
+        return _sanitize({**guide, "my_team": my_team.display_name, "markdown": md})
+
+    @app.get("/api/waivers")
+    def api_waivers(
+        league_id: str | None = Query(default=None),
+        week: int | None = Query(default=None),
+        user: str | None = Query(default=None),
+    ):
+        cfg = _get_cfg(league_id, user)
+        snap, wk_sched, nxt_sched, _, _, _ = _load_snapshot_bundles(cfg, week)
+        model = _load_model_cached(cfg)
+        raw_df = _load_logs_cached(cfg)
+        my_team = snap.find_team_by_username(user or cfg.username)
+        opp_team = snap.find_opponent(my_team.roster_id)
+        matchup = analyze_matchup(
+            my_team=my_team,
+            opp_team=opp_team,
+            snapshot=snap,
+            history_df=raw_df,
+            week_schedule_df=wk_sched,
+            model=model,
+            n_sims=cfg.n_sims,
+            seed=cfg.seed,
+        )
+        opp_draws = matchup["opp"]["total_draws"] if matchup["opp"] else None
+        w_df = rank_waiver_targets(
+            snapshot=snap,
+            history_df=raw_df,
+            week_schedule_df=wk_sched,
+            next_week_schedule_df=nxt_sched,
+            model=model,
+            my_analysis=matchup["my"],
+            opp_draws=opp_draws,
+            n_sims=cfg.n_sims,
+            seed=cfg.seed,
+        )
+        if len(w_df) > 0:
+            w_df = w_df.copy()
+            w_df["win_pct_gain_pct"] = (w_df["win_pct_gain"] * 100.0).round(2)
+        rows = _sanitize(w_df)
+        return _sanitize({"week": snap.week, "rows": rows, "top3": rows[:3]})
+
+    @app.get("/api/ros")
+    def api_ros(
+        league_id: str | None = Query(default=None),
+        week: int | None = Query(default=None),
+        user: str | None = Query(default=None),
+    ):
+        cfg = _get_cfg(league_id, user)
+        snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, week)
+        ros_df, _ = _load_ros_and_rankings_cached(cfg, week)
+        team_rosters: dict[str, list[dict[str, Any]]] = {}
+        for t in snap.teams.values():
+            plist: list[dict[str, Any]] = []
+            for pid in t.players:
+                info = snap.players_db.get(pid)
+                if not info:
+                    continue
+                plist.append(
+                    {
+                        "player_id": pid,
+                        "full_name": info.full_name,
+                        "team": info.team,
+                        "positions": "/".join(info.fantasy_positions),
+                        "injury_status": info.injury_status or "Healthy",
+                        "default_health_pct": int(round(default_ros_health_prob(info.injury_status) * 100)),
+                    }
+                )
+            team_rosters[t.display_name] = plist
+        return _sanitize({"rows": ros_df.head(120), "team_rosters": team_rosters})
+
+    @app.post("/api/trade/evaluate")
+    def api_trade_evaluate(req: TradeEvaluateRequest):
+        cfg = _get_cfg(req.league_id, req.user)
+        snap, _, _, fut_sched, po_start, po_end = _load_snapshot_bundles(cfg, req.week)
+        my_team = snap.find_team_by_username(req.user or cfg.username)
+        partner_team = snap.find_team_by_username(req.partner)
+        if req.health_overrides:
+            model = _load_model_cached(cfg)
+            raw_df = _load_logs_cached(cfg)
+            ros_eval_df = compute_ros_valuations(
+                history_df=raw_df,
+                future_schedule_df=fut_sched,
+                playoff_start_date=po_start,
+                playoff_end_date=po_end,
+                snapshot=snap,
+                model=model,
+                health_overrides=req.health_overrides,
+                seed=cfg.seed,
+            )
+        else:
+            ros_eval_df, _ = _load_ros_and_rankings_cached(cfg, req.week)
+        res = evaluate_trade(
+            team_a=my_team,
+            team_b=partner_team,
+            give_a_ids=req.give_a_ids,
+            give_b_ids=req.give_b_ids,
+            ros_df=ros_eval_df,
+            snapshot=snap,
+            use_healthy_only=req.use_healthy_only,
+        )
+        return _sanitize({**res, "team_a": my_team.display_name, "team_b": partner_team.display_name})
+
+    @app.get("/api/rankings")
+    def api_rankings(
+        league_id: str | None = Query(default=None),
+        week: int | None = Query(default=None),
+        healthy_only: bool = Query(default=False),
+    ):
+        cfg = _get_cfg(league_id)
+        snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, week)
+        ros_df, pr_df_default = _load_ros_and_rankings_cached(cfg, week)
+        if healthy_only:
+            def _compute_healthy():
+                client = SleeperClient(cache_dir=cfg.cache_dir)
+                return simulate_league_season(
+                    snap,
+                    ros_df,
+                    client=client,
+                    n_sims=cfg.season_sims,
+                    seed=cfg.seed,
+                    use_healthy_only=True,
+                )
+
+            pr_df = _cached(("rankings", cfg.league_id, snap.week, True), 1800.0, _compute_healthy)
+        else:
+            pr_df = pr_df_default
+        return _sanitize({"healthy_only": healthy_only, "rows": pr_df})
+
+    @app.get("/api/history")
+    def api_history(
+        league_id: str | None = Query(default=None),
+        season: str = Query(default="current"),
+        include_playoffs: bool = Query(default=False),
+    ):
+        cfg = _get_cfg(league_id)
+        snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, None)
+        raw_hist = _load_manager_history_cached(cfg)
+        if not raw_hist:
+            return _sanitize(
+                {
+                    "meta": {"n_weeks": 0},
+                    "seasons_available": [],
+                    "summary": [],
+                    "weekly": [],
+                    "matrix": {"managers": [], "values": []},
+                }
+            )
+        raw_df = _load_logs_cached(cfg)
+        mh = analyze_manager_history(
+            raw_hist,
+            season_filter=season,
+            include_playoffs=include_playoffs,
+            history_df=raw_df,
+            players_db=snap.players_db,
+            scoring=snap.scoring_settings,
+        )
+        mat_df = mh["matrix_df"]
+        matrix_payload = {
+            "managers": [str(c) for c in mat_df.columns] if len(mat_df) > 0 else [],
+            "values": _sanitize(mat_df.to_numpy().tolist()) if len(mat_df) > 0 else [],
+        }
+        return _sanitize(
+            {
+                "meta": mh["meta"],
+                "seasons_available": mh["seasons_available"],
+                "summary": mh["summary_df"],
+                "weekly": mh["weekly_df"],
+                "matrix": matrix_payload,
+            }
+        )
+
+    @app.get("/api/draft")
+    def api_draft(league_id: str | None = Query(default=None)):
+        cfg = _get_cfg(league_id)
+        snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, None)
+        raw_df = _load_logs_cached(cfg)
+        draft_picks, adp_map = _load_draft_and_adp_cached(cfg, snap.season, snap.scoring_settings)
+        if not draft_picks:
+            return _sanitize(
+                {
+                    "summary": {"total_picks": 0},
+                    "team_grades": [],
+                    "picks": [],
+                    "undrafted": [],
+                    "round_summary": [],
+                }
+            )
+        da = analyze_draft(
+            snapshot=snap,
+            history_df=raw_df,
+            draft_picks=draft_picks,
+            adp_map=adp_map,
+            scoring=snap.scoring_settings,
+        )
+        return _sanitize(
+            {
+                "summary": da["summary"],
+                "team_grades": da["team_grades_df"],
+                "picks": da["picks_df"],
+                "undrafted": da["undrafted_df"].head(30),
+                "round_summary": da["round_summary_df"],
+            }
+        )
+
+    @app.get("/api/backtest")
+    def api_backtest_get():
+        cfg = load_config()
+        if not cfg.backtest_report_path.exists():
+            return _sanitize({"ready": False})
+        rep = json.loads(cfg.backtest_report_path.read_text(encoding="utf-8"))
+        return _sanitize({"ready": True, **rep})
+
+    @app.post("/api/backtest/run")
+    def api_backtest_run(league_id: str | None = Query(default=None)):
+        cfg = _get_cfg(league_id)
+        snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, None)
+        raw_df = _load_logs_cached(cfg)
+        rep = run_walk_forward_backtest(
+            raw_df,
+            scoring=snap.scoring_settings,
+            report_path=cfg.backtest_report_path,
+            seed=cfg.seed,
+        )
+        return _sanitize({"ready": True, **rep})
+
+    @app.post("/api/refresh")
+    def api_refresh(league_id: str | None = Query(default=None)):
+        cfg = _get_cfg(league_id)
+        counts = run_fetch_data(cfg, include_prev_season=not cfg.game_logs_25_26_path.exists())
+        clear_caches()
+        return _sanitize({"status": "ok", "counts": counts})
+
+    return app
+
+
+app = create_app()

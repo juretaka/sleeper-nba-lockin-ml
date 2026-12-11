@@ -1,0 +1,1653 @@
+/* Sleeper NBA Lock-In Pro Dashboard — SPA Controller */
+(function () {
+  "use strict";
+
+  const { render: renderTable, escapeHtml, badgeClassFor } = window.SmartTables;
+  const Charts = window.ProCharts;
+
+  const state = {
+    leagueId: null,
+    user: null,
+    week: 0,
+    bootstrap: null,
+    activeTab: "gameday",
+    lockedOverrides: {},
+    cache: {},
+    // Tab-specific UI states
+    guideDayIdx: 0,
+    guideScope: "action",
+    waiverPos: "All",
+    tradeLensHealthy: false,
+    tradePartner: null,
+    tradeGiveA: new Set(),
+    tradeGiveB: new Set(),
+    tradeHealthPct: {},
+    tradeResult: null,
+    rankingsHealthy: false,
+    histSeason: "current",
+    histPlayoffs: false,
+    histMetric: "cum_allplay_pct",
+    histQuadMode: "skill",
+    draftLens: "combined",
+    draftCurveX: "pick",
+    draftRoundMax: null,
+    draftManagerFilter: "",
+    draftVerdictFilter: "",
+  };
+
+  function showToast(msg, isErr = false) {
+    const c = document.getElementById("toast-container");
+    if (!c) return;
+    const el = document.createElement("div");
+    el.className = `toast${isErr ? " err" : ""}`;
+    el.textContent = msg;
+    c.appendChild(el);
+    setTimeout(() => { el.remove(); }, 3800);
+  }
+
+  async function apiGet(url) {
+    const res = await fetch(url);
+    if (!res.ok) {
+      const errTxt = await res.text();
+      throw new Error(`${res.status}: ${errTxt}`);
+    }
+    return res.json();
+  }
+
+  async function apiPost(url, body) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    });
+    if (!res.ok) {
+      const errTxt = await res.text();
+      throw new Error(`${res.status}: ${errTxt}`);
+    }
+    return res.json();
+  }
+
+  function qs(params) {
+    const usp = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== null && v !== undefined && v !== "") usp.set(k, String(v));
+    });
+    return usp.toString();
+  }
+
+  function setSkeleton(viewId) {
+    const el = document.getElementById(`view-${viewId}`);
+    if (el) {
+      el.innerHTML = `<div class="skeleton-block"></div><div class="skeleton-block" style="height:280px;"></div>`;
+    }
+  }
+
+  function updateTopbarFromMatchup(matchupData) {
+    const pill = document.getElementById("top-win-pill");
+    if (!pill || !matchupData) return;
+    if (matchupData.win_prob === null || matchupData.win_prob === undefined) {
+      pill.textContent = "BYE WEEK";
+      pill.className = "win-pill";
+      return;
+    }
+    const wp = matchupData.win_prob * 100;
+    pill.textContent = `WIN ${wp.toFixed(1)}%`;
+    pill.className = `win-pill${wp >= 58 ? "" : (wp >= 42 ? " mid" : " low")}`;
+  }
+
+  function applyBootstrapUI(boot) {
+    state.bootstrap = boot;
+    state.leagueId = boot.league_id;
+    state.user = boot.selected_user;
+
+    document.getElementById("league-id-input").value = boot.league_id;
+    document.getElementById("topbar-league-title").textContent = `${boot.league_name} — Week ${boot.week}`;
+    const oppTxt = boot.opponent
+      ? `vs ${boot.opponent.display_name} (${boot.opponent.wins}-${boot.opponent.losses})`
+      : "Bye Week";
+    document.getElementById("topbar-matchup-sub").textContent =
+      `${boot.my_team.display_name} (${boot.my_team.wins}-${boot.my_team.losses}) ${oppTxt} • v6 Minutes × Efficiency + Skew DP`;
+
+    document.getElementById("rail-meta-text").innerHTML =
+      `<b>${escapeHtml(boot.league_name)}</b><br>Season ${escapeHtml(boot.season)} • Wk ${boot.week}<br>${boot.num_teams} Teams • PO Wk ${boot.playoff_week_start} (${boot.playoff_teams} teams)`;
+
+    const sel = document.getElementById("user-select");
+    sel.innerHTML = "";
+    boot.teams.forEach((t) => {
+      const o = document.createElement("option");
+      o.value = t.display_name;
+      o.textContent = `${t.display_name} (${t.wins}-${t.losses})`;
+      if (t.display_name === boot.selected_user) o.selected = true;
+      sel.appendChild(o);
+    });
+  }
+
+  async function initBootstrap() {
+    const q = qs({ league_id: state.leagueId, week: state.week || null, user: state.user });
+    const boot = await apiGet(`/api/bootstrap${q ? `?${q}` : ""}`);
+    applyBootstrapUI(boot);
+  }
+
+  function switchTab(tabId) {
+    state.activeTab = tabId;
+    document.querySelectorAll(".nav-item").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.tab === tabId);
+    });
+    document.querySelectorAll(".tab-view").forEach((v) => {
+      v.classList.toggle("active", v.id === `view-${tabId}`);
+    });
+    // Close mobile rail if open
+    document.getElementById("nav-rail").classList.remove("open");
+    document.getElementById("rail-backdrop").classList.remove("open");
+    loadTab(tabId);
+  }
+
+  async function loadTab(tabId, force = false) {
+    try {
+      if (tabId === "gameday") await loadGameDay(force);
+      else if (tabId === "guide") await loadGuide(force);
+      else if (tabId === "waivers") await loadWaivers(force);
+      else if (tabId === "trade") await loadTradeRos(force);
+      else if (tabId === "rankings") await loadRankings(force);
+      else if (tabId === "history") await loadHistory(force);
+      else if (tabId === "draft") await loadDraft(force);
+      else if (tabId === "backtest") await loadBacktest(force);
+    } catch (err) {
+      const el = document.getElementById(`view-${tabId}`);
+      if (el) {
+        el.innerHTML = `<div class="glass-card"><div class="kpi-lbl kpi-neg">Load Error</div><div class="call-why">${escapeHtml(err.message)}</div></div>`;
+      }
+      showToast(err.message, true);
+    }
+  }
+
+  // ------------------------------------------------------------------ TAB 1: GAME-DAY CENTER
+  async function loadGameDay(force = false) {
+    const key = `gameday:${state.leagueId}:${state.week}:${state.user}:${JSON.stringify(state.lockedOverrides)}`;
+    if (!force && state.cache[key]) {
+      renderGameDay(state.cache[key]);
+      return;
+    }
+    const view = document.getElementById("view-gameday");
+    const hasExisting = Boolean(view && view.querySelector(".hero-grid"));
+    if (!hasExisting) {
+      setSkeleton("gameday");
+    } else {
+      const pill = document.getElementById("top-win-pill");
+      if (pill) pill.textContent = "⏳ Updating...";
+    }
+    const openStates = hasExisting
+      ? [...view.querySelectorAll("details")].map((d) => d.open)
+      : [];
+    const data = await apiPost("/api/matchup", {
+      league_id: state.leagueId,
+      week: state.week || null,
+      user: state.user,
+      locked_overrides: state.lockedOverrides,
+    });
+    state.cache[key] = data;
+    renderGameDay(data);
+    if (openStates.length) {
+      [...view.querySelectorAll("details")].forEach((d, i) => {
+        if (openStates[i]) d.open = true;
+      });
+    }
+  }
+
+  function renderGameDay(data) {
+    updateTopbarFromMatchup(data);
+    const view = document.getElementById("view-gameday");
+    const margin = data.margin_mean;
+    const mCls = margin !== null && margin >= 0 ? "kpi-pos" : "kpi-neg";
+
+    const openPlayed = (data.decisions || [])
+      .filter((d) => d.status === "PLAYED_OPEN")
+      .sort((a, b) => (a.recommendation === "PASS" ? 0 : 1) - (b.recommendation === "PASS" ? 0 : 1) || Math.abs(a.win_prob_delta || 0) - Math.abs(b.win_prob_delta || 0));
+
+    const cardsHtml = openPlayed.length
+      ? openPlayed.slice(0, 6).map((d) => {
+          const pillCls = d.tone === "lock" ? "badge-emerald" : "badge-amber";
+          return `
+            <div class="call-card ${d.tone}">
+              <div class="call-head">
+                <div>
+                  <span class="badge badge-slate">[${escapeHtml(d.slot)}]</span>
+                  <span class="call-player"> ${escapeHtml(d.player_name)}</span>
+                  <span class="team-tag">${escapeHtml(d.team)}</span>
+                </div>
+                <span class="badge ${pillCls}">${escapeHtml(d.pill)}</span>
+              </div>
+              <div class="call-why">${d.why_html}</div>
+              <div class="call-actions">
+                <button class="btn btn-sm sim-lock-btn" data-pid="${escapeHtml(d.player_id)}" data-locked="${d.locked ? "1" : "0"}">
+                  ${d.locked ? "🔓 Un-simulate Lock" : "🔒 Simulate Lock"}
+                </button>
+              </div>
+            </div>`;
+        }).join("")
+      : `<div class="glass-card muted">No open post-game Lock/Pass decisions right now — upcoming schedule &amp; optimal cutoffs are shown below.</div>`;
+
+    view.innerHTML = `
+      <div class="hero-grid">
+        <div class="glass-card gauge-card" id="gd-gauge"></div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">${escapeHtml(data.my.display_name)} Projected</div>
+          <div class="kpi-val kpi-cyan">${data.my.mean.toFixed(1)}</div>
+          <div class="kpi-sub">10th–90th: ${data.my.p10.toFixed(0)} – ${data.my.p90.toFixed(0)} (SD ${data.my.sd.toFixed(1)})</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">${data.opp ? `${escapeHtml(data.opp.display_name)} Projected` : "Opponent"}</div>
+          <div class="kpi-val">${data.opp ? data.opp.mean.toFixed(1) : "—"}</div>
+          <div class="kpi-sub">${data.opp ? `10th–90th: ${data.opp.p10.toFixed(0)} – ${data.opp.p90.toFixed(0)} (SD ${data.opp.sd.toFixed(1)})` : "Bye week"}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">Expected Margin</div>
+          <div class="kpi-val ${mCls}">${margin !== null ? `${margin >= 0 ? "+" : ""}${margin.toFixed(1)}` : "—"}</div>
+          <div class="kpi-sub">Across 40,000 correlated game simulations</div>
+        </div>
+      </div>
+
+      <div class="section-header">
+        <div>
+          <div class="section-title">Your Top Lock-In Calls Right Now</div>
+          <div class="section-sub">Highest-leverage open decisions sorted by closeness to cutoff</div>
+        </div>
+        ${Object.keys(state.lockedOverrides).length ? `<button class="btn btn-sm" id="clear-sim-locks-btn">Reset Simulated Locks (${Object.keys(state.lockedOverrides).length})</button>` : ""}
+      </div>
+      <div class="calls-grid">${cardsHtml}</div>
+
+      <div class="section-header">
+        <div>
+          <div class="section-title">Interactive Lock-In Decision Matrix</div>
+          <div class="section-sub">Toggle "Lock?" checkboxes to immediately re-simulate your matchup win odds &amp; cutoffs</div>
+        </div>
+      </div>
+      <div id="gd-matrix-table"></div>
+
+      ${data.opp ? `<div class="chart-card"><div id="gd-dist-chart" class="chart-box"></div></div>` : ""}
+
+      <details class="pro-details">
+        <summary>📋 Full Optimal 9-Man Lineup &amp; Bench Breakdown (${data.lineup.length} Players)</summary>
+        <div class="pro-details-body" id="gd-lineup-table"></div>
+      </details>
+    `;
+
+    Charts.renderWinGauge("#gd-gauge", data.win_prob);
+    if (data.opp) Charts.plotMatchupDist("gd-dist-chart", data);
+
+    view.querySelectorAll(".sim-lock-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pid = btn.dataset.pid;
+        if (state.lockedOverrides[pid]) delete state.lockedOverrides[pid];
+        else state.lockedOverrides[pid] = true;
+        loadGameDay(true);
+      });
+    });
+    const resetBtn = document.getElementById("clear-sim-locks-btn");
+    if (resetBtn) {
+      resetBtn.addEventListener("click", () => {
+        state.lockedOverrides = {};
+        loadGameDay(true);
+      });
+    }
+
+    renderTable({
+      container: "#gd-matrix-table",
+      rows: data.decisions || [],
+      searchPlaceholder: "Filter player, slot, call...",
+      columns: [
+        { key: "locked", label: "Lock?", type: "checkbox", help: "Check to simulate already locking this player in Sleeper" },
+        { key: "slot", label: "Slot", type: "badge", help: "Optimal Sleeper lineup slot (PG..UTIL, BN, IR)" },
+        { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Player full name & NBA team" },
+        { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Latest played open FPTS (or currently locked score)" },
+        { key: "next_game", label: "Next Game", type: "text", help: "Next scheduled NBA game & opponent" },
+        { key: "next_pred", label: "Pred", type: "num", decimals: 1, grad: "seq", help: "v6 model projected FPTS for next game" },
+        { key: "ev_cutoff", label: "EV Cut", type: "num", decimals: 1, help: "Minimum score to lock now for maximum expected weekly points" },
+        { key: "win_opt_cutoff", label: "Win% Cut", type: "num", decimals: 1, help: "Matchup-aware cutoff maximizing H2H win probability" },
+        { key: "recommendation", label: "Call", type: "badge", help: "Recommended action: LOCK, PASS, UPCOMING, LOCKED, or OUT" },
+        { key: "win_prob_delta_pct", label: "Win% Δ", type: "pct", signed: true, decimals: 1, grad: "div", help: "Win probability change from locking current score vs waiting" },
+        { key: "next_min", label: "Min", type: "num", decimals: 1, optional: true, grad: "seq", help: "v6 Stage-1 predicted minutes" },
+        { key: "vegas_total", label: "O/U", type: "num", decimals: 1, optional: true, grad: "seq", help: "Vegas Over/Under game total" },
+      ],
+      onCheckboxChange: (row, checked) => {
+        const pid = String(row.player_id);
+        if (checked) state.lockedOverrides[pid] = true;
+        else delete state.lockedOverrides[pid];
+        loadGameDay(true);
+      },
+      legend: [
+        ["Lock?", "Toggle checkbox to simulate locking this score in Sleeper right now"],
+        ["Cur", "Current week score eligible to lock (or already locked score)"],
+        ["EV Cut", "Expected-value threshold computed via Skew Dynamic Programming"],
+        ["Win% Cut", "Matchup-score-aware threshold optimizing H2H win odds"],
+        ["Win% Δ", "H2H win probability gain/loss from locking immediately"],
+      ],
+      colorKey: "Blue → Emerald gradient marks higher Cur/Pred scores; Emerald/Rose highlights positive/negative Win% Δ; Call uses semantic badges.",
+    });
+
+    renderTable({
+      container: "#gd-lineup-table",
+      rows: data.lineup || [],
+      searchable: false,
+      columns: [
+        { key: "slot", label: "Slot", type: "badge", help: "Assigned optimal weekly lineup slot" },
+        { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Player full name & NBA team" },
+        { key: "injury", label: "Injury", type: "badge", help: "Current Sleeper availability designation" },
+        { key: "status", label: "Status", type: "badge", help: "Slot state (LOCKED, PLAYED_OPEN, UPCOMING, OUT)" },
+        { key: "sleeper_score", label: "Sleeper Pts", type: "num", decimals: 1, grad: "seq", help: "Points logged or locked in Sleeper this week" },
+        { key: "ev_total", label: "Slot EV", type: "num", decimals: 1, grad: "seq", help: "Expected weekly FPTS from this slot" },
+        { key: "rem_games", label: "Rem G", type: "rank", grad: "seq", help: "Remaining NBA games left this scoring week" },
+      ],
+      legend: [
+        ["Slot EV", "Expected final Lock-In points generated by this lineup slot"],
+        ["Rem G", "Remaining NBA games this scoring week"],
+      ],
+      colorKey: "Blue → Emerald gradient marks higher Sleeper Pts, Slot EV & remaining game volume.",
+    });
+  }
+
+  // ------------------------------------------------------------------ TAB 2: WEEKLY GUIDE & SLATE
+  async function loadGuide(force = false) {
+    const key = `guide:${state.leagueId}:${state.week}:${state.user}:${JSON.stringify(state.lockedOverrides)}`;
+    if (!force && state.cache[key]) {
+      renderGuide(state.cache[key]);
+      return;
+    }
+    setSkeleton("guide");
+    const data = await apiPost("/api/guide", {
+      league_id: state.leagueId,
+      week: state.week || null,
+      user: state.user,
+      locked_overrides: state.lockedOverrides,
+    });
+    state.cache[key] = data;
+    renderGuide(data);
+  }
+
+  function renderGuide(guide) {
+    const view = document.getElementById("view-guide");
+    const tp = guide.team_profile;
+    const pos = guide.posture;
+    const toneCls = pos.tone === "favorable" ? "lock" : (pos.tone === "underdog" ? "pass" : "stream");
+    const pillCls = pos.tone === "favorable" ? "badge-emerald" : (pos.tone === "underdog" ? "badge-amber" : "badge-cyan");
+    const slate = guide.daily_slate || [];
+    if (state.guideDayIdx >= slate.length) state.guideDayIdx = 0;
+
+    view.innerHTML = `
+      <div class="call-card ${toneCls}" style="margin-bottom:16px;">
+        <div class="call-head">
+          <div>
+            <span class="call-player">Weekly Posture: ${escapeHtml(pos.label)}</span>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <span class="badge ${pillCls}">Week ${guide.week} Gameplan</span>
+            <button class="btn btn-sm btn-primary" id="dl-guide-md">⬇️ Export .md</button>
+          </div>
+        </div>
+        <div class="call-why">${escapeHtml(pos.advice)}</div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-lbl">Remaining Open Games</div>
+          <div class="kpi-val kpi-cyan">${tp.my_open_games} yours</div>
+          <div class="kpi-sub">Opponent: ${tp.opp_open_games} games</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">Power Rank &amp; Playoff Odds</div>
+          <div class="kpi-val">#${tp.power_rank || "—"}</div>
+          <div class="kpi-sub">PO ${(tp.playoff_pct || 0).toFixed(0)}% • Title ${(tp.champ_pct || 0).toFixed(1)}%</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">Top-3 Star Share</div>
+          <div class="kpi-val">${tp.star_share_pct.toFixed(1)}%</div>
+          <div class="kpi-sub">League Avg: ${tp.league_star_share_pct.toFixed(1)}%</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">Injury Watch</div>
+          <div class="kpi-val">${tp.injured_players.length} flagged</div>
+          <div class="kpi-sub">${tp.injured_players.length ? escapeHtml(tp.injured_players.slice(0, 2).join(", ")) : "Clean roster"}</div>
+        </div>
+      </div>
+
+      <div class="two-col-wide">
+        <div class="chart-card" style="margin-bottom:0;"><div id="guide-pos-chart" class="chart-box" style="min-height:270px;"></div></div>
+        <div class="glass-card">
+          <div class="kpi-lbl" style="margin-bottom:8px;">Roster Identity &amp; Matchup Outlook</div>
+          <div class="call-why">
+            <b>Strengths:</b> ${escapeHtml(tp.strengths.length ? tp.strengths.join(", ") : "Balanced across positions")}<br><br>
+            <b>Focus / Upgrade Areas:</b> ${escapeHtml(tp.focus_areas.length ? tp.focus_areas.join(", ") : "No major positional holes")}<br><br>
+            <b>Bench Avg EV:</b> <span class="mono">${tp.bench_avg_ev.toFixed(1)}</span> FPTS/wk<br><br>
+            <b>Projected Total:</b> <span class="mono">${guide.my_proj.toFixed(1)}</span> (10th–90th: <span class="mono">${escapeHtml(guide.my_range)}</span>)
+          </div>
+        </div>
+      </div>
+
+      <div class="section-header">
+        <div>
+          <div class="section-title">Day-by-Day Slate &amp; Expectations</div>
+          <div class="section-sub">Switch days to inspect exact v6 projections, Vegas totals, DvP boosts &amp; DP cutoffs</div>
+        </div>
+      </div>
+      ${slate.length ? `
+        <div class="control-bar">
+          <div class="segmented" id="guide-day-pills">
+            ${slate.map((d, i) => `<button class="seg-btn${i === state.guideDayIdx ? " active" : ""}" data-idx="${i}">${escapeHtml(d.day_label)} (${d.my_starter_count}g)</button>`).join("")}
+          </div>
+          <span class="section-sub" id="guide-day-cap"></span>
+        </div>
+        <div id="guide-my-day-table"></div>
+        <details class="pro-details" id="guide-opp-day-wrap" style="margin-top:8px;">
+          <summary id="guide-opp-day-summary">👀 Opponent Starters</summary>
+          <div class="pro-details-body" id="guide-opp-day-table"></div>
+        </details>
+      ` : `<div class="glass-card muted">No remaining games left on this week's slate.</div>`}
+
+      <div class="section-header">
+        <div>
+          <div class="section-title">Player-by-Player Per-Game Deep Dive</div>
+          <div class="section-sub">Single consolidated view with every starter's upcoming slate, cutoffs &amp; context</div>
+        </div>
+        <div class="segmented" id="guide-scope-seg">
+          <button class="seg-btn${state.guideScope === "action" ? " active" : ""}" data-scope="action">Action Needed</button>
+          <button class="seg-btn${state.guideScope === "starters" ? " active" : ""}" data-scope="starters">All Starters</button>
+          <button class="seg-btn${state.guideScope === "all" ? " active" : ""}" data-scope="all">Full Roster</button>
+        </div>
+      </div>
+      <div id="guide-deep-table"></div>
+
+      ${(guide.opp_threats || []).length ? `
+        <details class="pro-details">
+          <summary>🚨 Opponent Remaining Ceiling Threats (${guide.opp_threats.length})</summary>
+          <div class="pro-details-body" id="guide-threats-table"></div>
+        </details>` : ""}
+    `;
+
+    Charts.plotPosComparison("guide-pos-chart", guide.my_team, tp.pos_comparison);
+
+    document.getElementById("dl-guide-md").addEventListener("click", () => {
+      const blob = new Blob([guide.markdown || ""], { type: "text/markdown" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `weekly_guide_wk${guide.week}_${guide.my_team}.md`;
+      a.click();
+    });
+
+    function paintDay(idx) {
+      state.guideDayIdx = idx;
+      view.querySelectorAll("#guide-day-pills .seg-btn").forEach((b, i) => b.classList.toggle("active", i === idx));
+      const d = slate[idx];
+      if (!d) return;
+      document.getElementById("guide-day-cap").textContent =
+        `Leverage: ${d.leverage} • Your Starters: ${d.my_starter_count} • Opp Starters: ${d.opp_starter_count}`;
+      renderTable({
+        container: "#guide-my-day-table",
+        rows: d.my_games || [],
+        searchable: false,
+        columns: [
+          { key: "slot", label: "Slot", type: "badge", help: "Starter or bench slot" },
+          { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Player full name & NBA team" },
+          { key: "matchup", label: "Matchup", type: "text", help: "Home/away opponent" },
+          { key: "pred", label: "Pred", type: "num", decimals: 1, grad: "seq", help: "v6 projected FPTS for today's game" },
+          { key: "floor_ceil", label: "16%–84%", type: "text", help: "Conformal 16th% downside to 84th% upside range" },
+          { key: "pred_min", label: "Min", type: "num", decimals: 0, grad: "seq", help: "Stage-1 projected minutes" },
+          { key: "vegas_total", label: "O/U", type: "num", decimals: 1, grad: "seq", help: "Vegas Over/Under game total" },
+          { key: "dvpm", label: "DvP", type: "num", decimals: 2, grad: "seq", help: "Defense-vs-Position multiplier (>1.00 = softer defense)" },
+          { key: "cutoff", label: "DP Target", type: "text", help: "Score required tonight to Lock instead of passing" },
+          { key: "tags", label: "Context", type: "text", help: "Rest, pace, Vegas & injury context" },
+        ],
+        legend: [
+          ["Pred / 16%–84%", "v6 expected FPTS and conformal downside/upside band"],
+          ["Min / O/U / DvP", "Projected minutes, Vegas total & opponent Defense-vs-Position boost"],
+          ["DP Target", "Minimum game score needed to justify locking tonight"],
+        ],
+        colorKey: "Blue → Emerald highlights higher Pred, Min, Vegas O/U & DvP matchup spots.",
+      });
+      const oppWrap = document.getElementById("guide-opp-day-wrap");
+      if ((d.opp_games || []).length) {
+        oppWrap.classList.remove("hidden");
+        document.getElementById("guide-opp-day-summary").textContent = `👀 Opponent Starters on ${d.day_label} (${d.opp_games.length})`;
+        renderTable({
+          container: "#guide-opp-day-table",
+          rows: d.opp_games,
+          searchable: false,
+          columns: [
+            { key: "slot", label: "Slot", type: "badge", help: "Opponent slot" },
+            { key: "player_name", label: "Opponent", type: "player", teamKey: "team", pinned: true, help: "Opponent player" },
+            { key: "matchup", label: "Matchup", type: "text", help: "Opponent game matchup" },
+            { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Opponent current open or logged score" },
+            { key: "pred", label: "Pred", type: "num", decimals: 1, grad: "seq", help: "v6 projected FPTS" },
+            { key: "floor_ceil", label: "16%–84%", type: "text", help: "16th–84th percentile range" },
+          ],
+        });
+      } else {
+        oppWrap.classList.add("hidden");
+      }
+    }
+
+    if (slate.length) {
+      view.querySelectorAll("#guide-day-pills .seg-btn").forEach((b) => {
+        b.addEventListener("click", () => paintDay(Number(b.dataset.idx)));
+      });
+      paintDay(state.guideDayIdx);
+    }
+
+    function paintDeepDive() {
+      let cards = guide.player_cards || [];
+      if (state.guideScope === "action") {
+        cards = cards.filter((c) => c.is_starter && (c.status === "PLAYED_OPEN" || c.status === "UPCOMING"));
+      } else if (state.guideScope === "starters") {
+        cards = cards.filter((c) => c.is_starter);
+      }
+      const flatRows = [];
+      cards.forEach((c) => {
+        if (!c.games || !c.games.length) {
+          flatRows.push({
+            slot: c.slot,
+            player_name: c.player_name,
+            team: c.team,
+            recommendation: c.recommendation,
+            ev_total: c.ev_total,
+            game_label: "No games remaining",
+            pred: null,
+            q16: null,
+            q84: null,
+            pred_min: null,
+            vegas_total: null,
+            dvpm: null,
+            cutoff: "—",
+            tags: c.gameplan,
+          });
+        } else {
+          c.games.forEach((g) => {
+            flatRows.push({
+              slot: c.slot,
+              player_name: c.player_name,
+              team: c.team,
+              recommendation: c.recommendation,
+              ev_total: c.ev_total,
+              game_label: g.label,
+              pred: g.pred,
+              q16: g.q16,
+              q84: g.q84,
+              pred_min: g.pred_min,
+              vegas_total: g.vegas_total,
+              dvpm: g.dvpm,
+              cutoff: g.cutoff,
+              tags: g.tags,
+            });
+          });
+        }
+      });
+
+      renderTable({
+        container: "#guide-deep-table",
+        rows: flatRows,
+        searchPlaceholder: "Filter player, matchup, cutoff...",
+        columns: [
+          { key: "slot", label: "Slot", type: "badge", help: "Lineup slot" },
+          { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Player full name" },
+          { key: "recommendation", label: "Call", type: "badge", help: "Current player-level DP action" },
+          { key: "game_label", label: "Game", type: "text", help: "Scheduled game date & matchup" },
+          { key: "pred", label: "Pred", type: "num", decimals: 1, grad: "seq", help: "v6 projected FPTS" },
+          { key: "q16", label: "Floor", type: "num", decimals: 1, help: "16th percentile downside" },
+          { key: "q84", label: "Ceil", type: "num", decimals: 1, grad: "seq", help: "84th percentile ceiling" },
+          { key: "pred_min", label: "Min", type: "num", decimals: 0, grad: "seq", help: "Projected minutes" },
+          { key: "vegas_total", label: "O/U", type: "num", decimals: 1, grad: "seq", help: "Vegas game Over/Under" },
+          { key: "dvpm", label: "DvP", type: "num", decimals: 2, grad: "seq", help: "Defense-vs-Position multiplier" },
+          { key: "cutoff", label: "DP Cut", type: "text", help: "Lock-In threshold for this game" },
+          { key: "ev_total", label: "Slot EV", type: "num", decimals: 1, optional: true, grad: "seq", help: "Weekly expected value of slot" },
+          { key: "tags", label: "Context", type: "text", help: "Matchup drivers" },
+        ],
+        legend: [
+          ["Floor / Ceil", "16th-percentile floor & 84th-percentile ceiling via conformal split intervals"],
+          ["DP Cut", "Score needed to Lock after this game rather than wait for remaining games"],
+        ],
+        colorKey: "Blue → Emerald highlights higher Pred, Ceil, Min, Vegas O/U & DvP matchups.",
+      });
+    }
+
+    view.querySelectorAll("#guide-scope-seg .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.guideScope = b.dataset.scope;
+        view.querySelectorAll("#guide-scope-seg .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        paintDeepDive();
+      });
+    });
+    paintDeepDive();
+
+    if ((guide.opp_threats || []).length) {
+      renderTable({
+        container: "#guide-threats-table",
+        rows: guide.opp_threats,
+        searchable: false,
+        columns: [
+          { key: "slot", label: "Slot", type: "badge", help: "Opponent slot" },
+          { key: "player_name", label: "Opponent", type: "player", teamKey: "team", pinned: true, help: "Opponent threat player" },
+          { key: "status", label: "Status", type: "badge", help: "Slot state" },
+          { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Current open or banked score" },
+          { key: "next_game", label: "Next Game", type: "text", help: "Next opponent matchup" },
+          { key: "next_pred", label: "Next Pred", type: "num", decimals: 1, grad: "seq", help: "Next game v6 projection" },
+          { key: "max_ceiling", label: "Max Ceil", type: "num", decimals: 1, grad: "seq", help: "Peak 84th% ceiling remaining this week" },
+          { key: "ev_total", label: "Slot EV", type: "num", decimals: 1, grad: "seq", help: "Expected weekly slot output" },
+          { key: "rem_games", label: "Rem G", type: "rank", help: "Remaining games this week" },
+        ],
+      });
+    }
+  }
+
+  // ------------------------------------------------------------------ TAB 3: WAIVERS & STREAMING
+  async function loadWaivers(force = false) {
+    const key = `waivers:${state.leagueId}:${state.week}:${state.user}`;
+    if (!force && state.cache[key]) {
+      renderWaivers(state.cache[key]);
+      return;
+    }
+    setSkeleton("waivers");
+    const q = qs({ league_id: state.leagueId, week: state.week || null, user: state.user });
+    const data = await apiGet(`/api/waivers?${q}`);
+    state.cache[key] = data;
+    renderWaivers(data);
+  }
+
+  function renderWaivers(data) {
+    const view = document.getElementById("view-waivers");
+    const top3 = data.top3 || [];
+    const cardsHtml = top3.map((r, i) => {
+      const badge = r.win_pct_gain_pct !== null && r.win_pct_gain_pct !== undefined
+        ? `${r.win_pct_gain_pct >= 0 ? "+" : ""}${Number(r.win_pct_gain_pct).toFixed(2)}% Win%`
+        : `${r.ev_gain >= 0 ? "+" : ""}${Number(r.ev_gain).toFixed(1)} EV`;
+      return `
+        <div class="call-card stream">
+          <div class="call-head">
+            <div><span class="badge badge-cyan">#${i + 1}</span> <span class="call-player">${escapeHtml(r.player_name)}</span><span class="team-tag">${escapeHtml(r.team)}</span></div>
+            <span class="badge badge-emerald">${escapeHtml(badge)}</span>
+          </div>
+          <div class="call-why">
+            Pos: <b>${escapeHtml(r.positions)}</b> • Rem EV: <b>${Number(r.rem_week_ev).toFixed(1)}</b> (${r.rem_games}g) • Next Wk: <b>${Number(r.next_week_ev).toFixed(1)}</b><br>
+            Replaces: <b>${escapeHtml(r.replaces)}</b><br>
+            <span class="muted">${escapeHtml(r.tags)}</span>
+          </div>
+        </div>`;
+    }).join("");
+
+    view.innerHTML = `
+      <div class="section-header">
+        <div>
+          <div class="section-title">Best Legal Waiver &amp; Streaming Adds This Week</div>
+          <div class="section-sub">Evaluated with bipartite positional swap constraints across this week + next week</div>
+        </div>
+        <div class="segmented" id="waiver-pos-seg">
+          ${["All", "Guard (PG/SG)", "Forward (SF/PF)", "Center (C)"].map((p) => `<button class="seg-btn${state.waiverPos === p ? " active" : ""}" data-pos="${p}">${p}</button>`).join("")}
+        </div>
+      </div>
+      <div class="calls-grid">${cardsHtml}</div>
+      <div id="waivers-table"></div>
+    `;
+
+    function paintWaiverTable() {
+      let rows = data.rows || [];
+      if (state.waiverPos === "Guard (PG/SG)") rows = rows.filter((r) => /PG|SG|G/.test(r.positions || ""));
+      else if (state.waiverPos === "Forward (SF/PF)") rows = rows.filter((r) => /SF|PF|F/.test(r.positions || ""));
+      else if (state.waiverPos === "Center (C)") rows = rows.filter((r) => /C/.test(r.positions || ""));
+
+      renderTable({
+        container: "#waivers-table",
+        rows,
+        defaultSort: { key: "ev_gain", asc: false },
+        searchPlaceholder: "Filter free agent, team, replaced player...",
+        columns: [
+          { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Free agent name & NBA team" },
+          { key: "positions", label: "Pos", type: "badge", help: "Sleeper eligible positions" },
+          { key: "rem_games", label: "G", type: "rank", grad: "seq", help: "Remaining NBA games left this scoring week" },
+          { key: "rem_week_ev", label: "Rem EV", type: "bar", decimals: 1, help: "Projected Lock-In EV across remaining games this week" },
+          { key: "ev_gain", label: "EV +", type: "num", signed: true, decimals: 1, grad: "div", help: "Net weekly EV gain replacing your weakest legal roster spot" },
+          { key: "next_week_ev", label: "Next Wk", type: "num", decimals: 1, grad: "seq", help: "Projected Lock-In EV across next week's schedule" },
+          { key: "win_pct_gain_pct", label: "Win% +", type: "pct", signed: true, decimals: 2, grad: "div", help: "H2H matchup Win% improvement from adding right now" },
+          { key: "replaces", label: "Replaces", type: "text", help: "Weakest legal swap candidate on your roster" },
+          { key: "tags", label: "Context", type: "text", help: "Schedule density, DvP & Vegas drivers" },
+          { key: "schedule", label: "Schedule", type: "text", optional: true, help: "Full remaining weekly schedule" },
+        ],
+        legend: [
+          ["EV + / Win% +", "Net gain over the weakest legal positional replacement on your roster"],
+          ["Rem EV / Next Wk", "Expected Lock-In value over remaining games this week & full slate next week"],
+        ],
+        colorKey: "Emerald/Rose = positive vs negative EV + and Win% +; Blue → Emerald = higher Next Wk & G.",
+      });
+    }
+
+    view.querySelectorAll("#waiver-pos-seg .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.waiverPos = b.dataset.pos;
+        view.querySelectorAll("#waiver-pos-seg .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        paintWaiverTable();
+      });
+    });
+    paintWaiverTable();
+  }
+
+  // ------------------------------------------------------------------ TAB 4: TRADE MACHINE & ROS
+  async function loadTradeRos(force = false) {
+    const key = `ros:${state.leagueId}:${state.week}:${state.user}`;
+    if (!force && state.cache[key]) {
+      renderTradeRos(state.cache[key]);
+      return;
+    }
+    setSkeleton("trade");
+    const q = qs({ league_id: state.leagueId, week: state.week || null, user: state.user });
+    const data = await apiGet(`/api/ros?${q}`);
+    state.cache[key] = data;
+    renderTradeRos(data);
+  }
+
+  function renderTradeRos(data) {
+    const view = document.getElementById("view-trade");
+    const teams = Object.keys(data.team_rosters || {}).filter((n) => n !== state.user).sort();
+    if (!state.tradePartner || !teams.includes(state.tradePartner)) {
+      state.tradePartner = teams[0] || "";
+    }
+
+    view.innerHTML = `
+      <div class="section-header">
+        <div>
+          <div class="section-title">Trade Machine &amp; Rest-of-Season Valuations</div>
+          <div class="section-sub">Click players to toggle trade package • Injury-adjusted ROS vs Healthy Talent toggle</div>
+        </div>
+        <div class="segmented" id="trade-lens-seg">
+          <button class="seg-btn${!state.tradeLensHealthy ? " active" : ""}" data-hlth="0">Injury-Adjusted ROS</button>
+          <button class="seg-btn${state.tradeLensHealthy ? " active" : ""}" data-hlth="1">Healthy Only (No Discount)</button>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="roster-panel">
+          <div class="call-head">
+            <span class="call-player">${escapeHtml(state.user)} Sends</span>
+            <span class="badge badge-cyan" id="give-a-count">${state.tradeGiveA.size} selected</span>
+          </div>
+          <div class="roster-chip-list" id="roster-chips-a"></div>
+        </div>
+        <div class="roster-panel">
+          <div class="call-head">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="call-player">Partner:</span>
+              <select id="trade-partner-sel" class="st-preset-select">
+                ${teams.map((t) => `<option value="${escapeHtml(t)}"${t === state.tradePartner ? " selected" : ""}>${escapeHtml(t)}</option>`).join("")}
+              </select>
+            </div>
+            <span class="badge badge-cyan" id="give-b-count">${state.tradeGiveB.size} selected</span>
+          </div>
+          <div class="roster-chip-list" id="roster-chips-b"></div>
+        </div>
+      </div>
+
+      <div id="trade-inj-box" class="glass-card hidden" style="margin-bottom:14px;"></div>
+      <div id="trade-verdict-box" style="margin-bottom:16px;"></div>
+
+      <div class="section-header">
+        <div class="section-title">Rest-of-Season Player Value Board</div>
+      </div>
+      <div id="ros-board-table"></div>
+    `;
+
+    function renderChips() {
+      const listA = (data.team_rosters[state.user] || []);
+      const listB = (data.team_rosters[state.tradePartner] || []);
+      const mapChips = (list, setObj, targetId) => {
+        const el = document.getElementById(targetId);
+        el.innerHTML = list.map((p) => {
+          const sel = setObj.has(p.player_id);
+          const inj = p.injury_status && p.injury_status !== "Healthy" ? `<span class="badge badge-rose">${escapeHtml(p.injury_status)}</span>` : "";
+          return `<button class="roster-chip${sel ? " selected" : ""}" data-pid="${escapeHtml(p.player_id)}">${escapeHtml(p.full_name)} <span class="muted">${escapeHtml(p.team)}</span>${inj}</button>`;
+        }).join("");
+        el.querySelectorAll(".roster-chip").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const pid = btn.dataset.pid;
+            if (setObj.has(pid)) setObj.delete(pid); else setObj.add(pid);
+            renderChips();
+            evaluateCurrentTrade();
+          });
+        });
+      };
+      mapChips(listA, state.tradeGiveA, "roster-chips-a");
+      mapChips(listB, state.tradeGiveB, "roster-chips-b");
+      document.getElementById("give-a-count").textContent = `${state.tradeGiveA.size} selected`;
+      document.getElementById("give-b-count").textContent = `${state.tradeGiveB.size} selected`;
+
+      // Check injured players in trade
+      const allSel = [...listA, ...listB].filter((p) => (state.tradeGiveA.has(p.player_id) || state.tradeGiveB.has(p.player_id)) && ["Out", "IR", "OFS", "SUS", "DTD", "Doubtful", "Questionable"].includes(p.injury_status));
+      const injBox = document.getElementById("trade-inj-box");
+      if (allSel.length && !state.tradeLensHealthy) {
+        injBox.classList.remove("hidden");
+        injBox.innerHTML = `<div class="kpi-lbl" style="margin-bottom:6px;">🩺 Custom ROS Return / Availability % Override</div>` + allSel.map((p) => {
+          const val = state.tradeHealthPct[p.player_id] ?? p.default_health_pct;
+          state.tradeHealthPct[p.player_id] = val;
+          return `<div class="inj-slider-row">
+            <span style="min-width:210px;font-weight:600;">${escapeHtml(p.full_name)} (${escapeHtml(p.injury_status)})</span>
+            <input type="range" min="0" max="96" step="5" value="${val}" class="inj-slider" data-pid="${escapeHtml(p.player_id)}" style="flex:1;" />
+            <span class="mono" style="min-width:44px;text-align:right;">${val}%</span>
+          </div>`;
+        }).join("");
+        injBox.querySelectorAll(".inj-slider").forEach((sl) => {
+          sl.addEventListener("input", () => {
+            state.tradeHealthPct[sl.dataset.pid] = Number(sl.value);
+            sl.nextElementSibling.textContent = `${sl.value}%`;
+          });
+          sl.addEventListener("change", () => evaluateCurrentTrade());
+        });
+      } else {
+        injBox.classList.add("hidden");
+      }
+    }
+
+    async function evaluateCurrentTrade() {
+      const box = document.getElementById("trade-verdict-box");
+      if (state.tradeGiveA.size === 0 && state.tradeGiveB.size === 0) {
+        box.innerHTML = "";
+        return;
+      }
+      const healthOverrides = {};
+      Object.entries(state.tradeHealthPct).forEach(([pid, pct]) => {
+        if (state.tradeGiveA.has(pid) || state.tradeGiveB.has(pid)) healthOverrides[pid] = pct / 100;
+      });
+      const res = await apiPost("/api/trade/evaluate", {
+        league_id: state.leagueId,
+        week: state.week || null,
+        user: state.user,
+        partner: state.tradePartner,
+        give_a_ids: [...state.tradeGiveA],
+        give_b_ids: [...state.tradeGiveB],
+        use_healthy_only: state.tradeLensHealthy,
+        health_overrides: state.tradeLensHealthy ? {} : healthOverrides,
+      });
+      const aCls = res.a_delta_weekly_ev >= 0 ? "kpi-pos" : "kpi-neg";
+      const bCls = res.b_delta_weekly_ev >= 0 ? "kpi-pos" : "kpi-neg";
+      box.innerHTML = `
+        <div class="kpi-grid" style="margin-bottom:0;">
+          <div class="kpi-card">
+            <div class="kpi-lbl">${escapeHtml(res.team_a)} Weekly EV Δ</div>
+            <div class="kpi-val ${aCls}">${res.a_delta_weekly_ev >= 0 ? "+" : ""}${res.a_delta_weekly_ev.toFixed(2)}</div>
+            <div class="kpi-sub">Playoff Wks 22–24 Δ: ${res.a_delta_playoff_ev >= 0 ? "+" : ""}${res.a_delta_playoff_ev.toFixed(2)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">${escapeHtml(res.team_b)} Weekly EV Δ</div>
+            <div class="kpi-val ${bCls}">${res.b_delta_weekly_ev >= 0 ? "+" : ""}${res.b_delta_weekly_ev.toFixed(2)}</div>
+            <div class="kpi-sub">Playoff Wks 22–24 Δ: ${res.b_delta_playoff_ev >= 0 ? "+" : ""}${res.b_delta_playoff_ev.toFixed(2)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Waiver Replacement Baseline</div>
+            <div class="kpi-val kpi-cyan">${res.replacement_weekly_ev.toFixed(1)} / wk</div>
+            <div class="kpi-sub">Mode: ${escapeHtml(res.mode)}</div>
+          </div>
+        </div>`;
+    }
+
+    function paintRosTable() {
+      const rows = (data.rows || []).map((r) => ({
+        ...r,
+        po_ev_disp: state.tradeLensHealthy ? r.playoff_healthy_ev : r.playoff_weekly_ev,
+      }));
+      renderTable({
+        container: "#ros-board-table",
+        rows,
+        defaultSort: { key: "weekly_lockin_ev", asc: false },
+        searchPlaceholder: "Filter player, team, injury status...",
+        columns: [
+          { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Player full name & NBA team" },
+          { key: "injury_status", label: "Status", type: "badge", help: "Current injury designation" },
+          { key: "ros_health_pct", label: "Hlth%", type: "pct", decimals: 0, grad: "seq", help: "Expected rest-of-season availability %" },
+          { key: "ros_pg_mu", label: "PG", type: "num", decimals: 1, grad: "seq", help: "Projected per-game FPTS when active" },
+          { key: "healthy_weekly_ev", label: "Hlth/wk", type: "num", decimals: 1, grad: "seq", help: "Weekly Lock-In EV assuming 100% health" },
+          { key: "weekly_lockin_ev", label: "Adj/wk", type: "num", decimals: 1, grad: "seq", help: "Injury-adjusted expected weekly Lock-In value" },
+          { key: "injury_discount_ev", label: "Drag", type: "num", signed: true, decimals: 1, grad: "div", help: "Weekly Lock-In EV lost to injury risk" },
+          { key: "po_ev_disp", label: "PO/wk", type: "num", decimals: 1, grad: "seq", help: "Projected Playoff weekly Lock-In EV (Wks 22–24)" },
+          { key: "playoff_games", label: "PO G", type: "rank", grad: "seq", help: "Scheduled NBA games during Sleeper Playoffs" },
+        ],
+        legend: [
+          ["Hlth/wk vs Adj/wk", "Weekly Lock-In value before vs after injury-risk discounting"],
+          ["Drag", "Expected weekly Lock-In FPTS lost due to health uncertainty"],
+          ["PO/wk & PO G", "Playoff schedule EV & total playoff games (Wks 22–24)"],
+        ],
+        colorKey: "Blue → Emerald = higher ROS & Playoff value; Rose = heavier injury drag.",
+      });
+    }
+
+    document.getElementById("trade-partner-sel").addEventListener("change", (e) => {
+      state.tradePartner = e.target.value;
+      state.tradeGiveB.clear();
+      renderChips();
+      evaluateCurrentTrade();
+    });
+    view.querySelectorAll("#trade-lens-seg .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.tradeLensHealthy = b.dataset.hlth === "1";
+        view.querySelectorAll("#trade-lens-seg .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        renderChips();
+        evaluateCurrentTrade();
+        paintRosTable();
+      });
+    });
+
+    renderChips();
+    evaluateCurrentTrade();
+    paintRosTable();
+  }
+
+  // ------------------------------------------------------------------ TAB 5: POWER RANKINGS
+  async function loadRankings(force = false) {
+    const key = `rankings:${state.leagueId}:${state.week}:${state.rankingsHealthy}`;
+    if (!force && state.cache[key]) {
+      renderRankings(state.cache[key]);
+      return;
+    }
+    setSkeleton("rankings");
+    const q = qs({ league_id: state.leagueId, week: state.week || null, healthy_only: state.rankingsHealthy });
+    const data = await apiGet(`/api/rankings?${q}`);
+    state.cache[key] = data;
+    renderRankings(data);
+  }
+
+  function renderRankings(data) {
+    const view = document.getElementById("view-rankings");
+    const rows = data.rows || [];
+    const top3Html = rows.slice(0, 3).map((r) => `
+      <div class="kpi-card">
+        <div class="kpi-lbl">#${r.power_rank} Contender • ${escapeHtml(r.record)}</div>
+        <div class="kpi-val kpi-cyan" style="font-size:21px;">${escapeHtml(r.team)}</div>
+        <div class="kpi-sub">Title: <b>${Number(r.champ_pct).toFixed(1)}%</b> • PO: <b>${Number(r.playoff_pct).toFixed(0)}%</b> • Wk EV: <b>${Number(r.true_weekly_ev).toFixed(1)}</b></div>
+      </div>`).join("");
+
+    view.innerHTML = `
+      <div class="section-header">
+        <div>
+          <div class="section-title">League Power Rankings &amp; 10,000-Season Playoff Simulation</div>
+          <div class="section-sub">Correlated Lock-In season + 6-team Playoff bracket simulation</div>
+        </div>
+        <div class="segmented" id="po-lens-seg">
+          <button class="seg-btn${!state.rankingsHealthy ? " active" : ""}" data-h="0">Injury-Adjusted ROS</button>
+          <button class="seg-btn${state.rankingsHealthy ? " active" : ""}" data-h="1">Healthy Ceiling</button>
+        </div>
+      </div>
+      <div class="kpi-grid">${top3Html}</div>
+      <div id="rankings-table"></div>
+      <div class="chart-card"><div id="rankings-chart" class="chart-box"></div></div>
+    `;
+
+    view.querySelectorAll("#po-lens-seg .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.rankingsHealthy = b.dataset.h === "1";
+        loadRankings(false);
+      });
+    });
+
+    renderTable({
+      container: "#rankings-table",
+      rows,
+      defaultSort: { key: "power_rank", asc: true },
+      searchable: false,
+      columns: [
+        { key: "power_rank", label: "#", type: "rank", grad: "rev", help: "Overall Championship Power Rank" },
+        { key: "team", label: "Manager", type: "player", pinned: true, help: "Sleeper manager" },
+        { key: "record", label: "Rec", type: "code", sortType: "record", help: "Current H2H record" },
+        { key: "true_weekly_ev", label: "Wk EV", type: "num", decimals: 1, grad: "seq", help: "Projected regular-season weekly Lock-In EV" },
+        { key: "playoff_weekly_ev", label: "PO EV", type: "num", decimals: 1, grad: "seq", help: "Projected playoff weekly Lock-In EV (Wks 22–24)" },
+        { key: "proj_wins", label: "Proj W", type: "num", decimals: 1, grad: "seq", help: "Mean simulated regular-season wins" },
+        { key: "playoff_pct", label: "PO %", type: "bar", barMax: 100, suffix: "%", decimals: 1, help: "Probability of qualifying for 6-team playoffs" },
+        { key: "bye_pct", label: "Bye %", type: "bar", barMax: 100, suffix: "%", decimals: 1, help: "Probability of Top-2 seed & First-Round Bye" },
+        { key: "champ_pct", label: "Title %", type: "bar", barMax: 100, suffix: "%", decimals: 1, help: "Simulated Championship win probability" },
+      ],
+      legend: [
+        ["Wk EV / PO EV", "Expected weekly Lock-In score across remaining regular season vs Playoffs (Wks 22–24)"],
+        ["PO % / Bye % / Title %", "Monte Carlo odds across 10,000 simulated seasons"],
+      ],
+      colorKey: "Blue → Emerald marks top rank (#1), highest EV & Projected Wins; inline bars visualize odds %.",
+    });
+
+    Charts.plotPowerOdds("rankings-chart", rows);
+  }
+
+  // ------------------------------------------------------------------ TAB 6: MANAGER HISTORY
+  async function loadHistory(force = false) {
+    const key = `history:${state.leagueId}:${state.histSeason}:${state.histPlayoffs}`;
+    if (!force && state.cache[key]) {
+      renderHistory(state.cache[key]);
+      return;
+    }
+    setSkeleton("history");
+    const q = qs({ league_id: state.leagueId, season: state.histSeason, include_playoffs: state.histPlayoffs });
+    const data = await apiGet(`/api/history?${q}`);
+    state.cache[key] = data;
+    renderHistory(data);
+  }
+
+  function renderHistory(data) {
+    const view = document.getElementById("view-history");
+    const sum = data.summary || [];
+    const seasons = data.seasons_available || [];
+    const scopeOpts = [
+      { key: "current", label: seasons.length ? `Current (${seasons[0]})` : "Current" },
+      ...seasons.slice(1).map((s) => ({ key: s, label: `Season ${s}` })),
+      { key: "all", label: "All-Time Combined" },
+    ];
+
+    const me = sum.find((r) => r.manager === state.user) || sum[0];
+    const hasLi = sum.some((r) => r.lockin_skill_pct !== null && r.lockin_skill_pct !== undefined);
+
+    view.innerHTML = `
+      <div class="section-header">
+        <div>
+          <div class="section-title">Historical Manager Rankings, Round-Robin &amp; Lock-In Skill</div>
+          <div class="section-sub">True schedule-free All-Play performance, Luck, Slot Normalization &amp; Oracle Max Capture</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <div class="segmented" id="hist-season-seg">
+            ${scopeOpts.map((s) => `<button class="seg-btn${state.histSeason === s.key ? " active" : ""}" data-s="${escapeHtml(s.key)}">${escapeHtml(s.label)}</button>`).join("")}
+          </div>
+          <label class="pill-check">
+            <input type="checkbox" id="hist-po-cb"${state.histPlayoffs ? " checked" : ""} /> Include Playoffs
+          </label>
+        </div>
+      </div>
+
+      ${me ? `
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-lbl">All-Play Rank &amp; Win%</div>
+            <div class="kpi-val kpi-cyan">#${me.allplay_rank} (${Number(me.allplay_win_pct).toFixed(1)}%)</div>
+            <div class="kpi-sub">All-Play ${escapeHtml(me.allplay_record)} • H2H ${escapeHtml(me.h2h_record)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Schedule Luck</div>
+            <div class="kpi-val ${me.schedule_luck_wins >= 0 ? "kpi-pos" : "kpi-neg"}">${me.schedule_luck_wins >= 0 ? "+" : ""}${Number(me.schedule_luck_wins).toFixed(2)} W</div>
+            <div class="kpi-sub">Expected Wins: ${Number(me.expected_h2h_wins).toFixed(1)} W</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Avg Score ± Std Dev</div>
+            <div class="kpi-val">${Number(me.avg_fpts).toFixed(1)} ± ${Number(me.std_fpts).toFixed(1)}</div>
+            <div class="kpi-sub">Norm 9-Slot: ${Number(me.norm_weekly_fpts).toFixed(1)} (${Number(me.fpts_per_slot).toFixed(1)}/slot)</div>
+          </div>
+          ${me.lockin_skill_pct !== null && me.lockin_skill_pct !== undefined ? `
+            <div class="kpi-card">
+              <div class="kpi-lbl">Lock-In Skill Grade</div>
+              <div class="kpi-val kpi-pos">${escapeHtml(me.lockin_grade)} (${Number(me.lockin_skill_pct).toFixed(1)}%)</div>
+              <div class="kpi-sub">${me.skill_vs_passive_wk >= 0 ? "+" : ""}${Number(me.skill_vs_passive_wk).toFixed(1)} pts/wk vs Passive</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-lbl">Oracle Max Capture</div>
+              <div class="kpi-val">${Number(me.oracle_capture_pct).toFixed(1)}%</div>
+              <div class="kpi-sub">Left ${Number(me.pts_left_per_wk).toFixed(1)}/wk • Perf ${Number(me.perfect_lock_pct).toFixed(0)}%</div>
+            </div>` : `
+            <div class="kpi-card">
+              <div class="kpi-lbl">Lineup Eff %</div>
+              <div class="kpi-val">${Number(me.lineup_eff_pct).toFixed(1)}%</div>
+              <div class="kpi-sub">Weekly #1 Highs: ${me.weekly_highs}</div>
+            </div>`}
+        </div>` : `<div class="glass-card muted">No historical weeks found for this selection.</div>`}
+
+      ${sum.length ? `
+        <div class="chart-card">
+          <div class="control-bar">
+            <span class="section-title">Historical Trajectory</span>
+            <select id="hist-metric-sel" class="st-preset-select">
+              <option value="cum_allplay_pct"${state.histMetric === "cum_allplay_pct" ? " selected" : ""}>Cumulative All-Play Win%</option>
+              <option value="cum_power_rank"${state.histMetric === "cum_power_rank" ? " selected" : ""}>Historical Power Rank (1 = Best)</option>
+              <option value="points"${state.histMetric === "points" ? " selected" : ""}>Weekly FPTS Scored</option>
+              <option value="oracle_vs_actual"${state.histMetric === "oracle_vs_actual" ? " selected" : ""}>Actual vs Theoretical Oracle Max (${escapeHtml(state.user)})</option>
+              <option value="full_slot_equiv"${state.histMetric === "full_slot_equiv" ? " selected" : ""}>Normalized FPTS (9-Slot Equiv)</option>
+              <option value="rolling_3wk_fpts"${state.histMetric === "rolling_3wk_fpts" ? " selected" : ""}>3-Week Rolling Avg FPTS</option>
+            </select>
+          </div>
+          <div id="hist-traj-chart" class="chart-box"></div>
+        </div>
+
+        <div class="two-col">
+          <div class="chart-card" style="margin-bottom:0;">
+            <div class="control-bar">
+              <div class="segmented" id="hist-quad-seg">
+                ${hasLi ? `<button class="seg-btn${state.histQuadMode === "skill" ? " active" : ""}" data-q="skill">Lock-In Skill vs Ceiling</button>` : ""}
+                <button class="seg-btn${state.histQuadMode === "vol" || !hasLi ? " active" : ""}" data-q="vol">Scoring vs Volatility</button>
+              </div>
+            </div>
+            <div id="hist-quad-chart" class="chart-box"></div>
+          </div>
+          <div class="chart-card" style="margin-bottom:0;">
+            <div id="hist-luck-chart" class="chart-box" style="margin-top:38px;"></div>
+          </div>
+        </div>
+
+        <div class="section-header" style="margin-top:16px;">
+          <div>
+            <div class="section-title">Holistic Manager Leaderboard</div>
+            <div class="section-sub">Click any header to sort • Toggle All Columns for all 29 historical &amp; Lock-In Skill metrics</div>
+          </div>
+        </div>
+        <div id="hist-leaderboard-table"></div>
+
+        <details class="pro-details" open>
+          <summary>🔥 Round-Robin Head-to-Head Win% Matrix</summary>
+          <div class="pro-details-body"><div id="hist-heatmap-chart" class="chart-box"></div></div>
+        </details>
+      ` : ""}
+    `;
+
+    view.querySelectorAll("#hist-season-seg .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.histSeason = b.dataset.s;
+        loadHistory(false);
+      });
+    });
+    document.getElementById("hist-po-cb").addEventListener("change", (e) => {
+      state.histPlayoffs = e.target.checked;
+      loadHistory(false);
+    });
+
+    if (!sum.length) return;
+
+    const metricSel = document.getElementById("hist-metric-sel");
+    metricSel.addEventListener("change", () => {
+      state.histMetric = metricSel.value;
+      Charts.plotHistoryTrajectory("hist-traj-chart", data.weekly, state.histMetric, state.user);
+    });
+    view.querySelectorAll("#hist-quad-seg .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.histQuadMode = b.dataset.q;
+        view.querySelectorAll("#hist-quad-seg .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        Charts.plotHistoryQuadrant("hist-quad-chart", sum, state.histQuadMode);
+      });
+    });
+
+    Charts.plotHistoryTrajectory("hist-traj-chart", data.weekly, state.histMetric, state.user);
+    Charts.plotHistoryQuadrant("hist-quad-chart", sum, hasLi ? state.histQuadMode : "vol");
+    Charts.plotHistoryLuck("hist-luck-chart", sum);
+    Charts.plotHistoryHeatmap("hist-heatmap-chart", data.matrix);
+
+    renderTable({
+      container: "#hist-leaderboard-table",
+      rows: sum,
+      defaultSort: { key: "allplay_rank", asc: true },
+      searchPlaceholder: "Filter manager...",
+      allColsLabel: "All 29 Stats Columns",
+      columns: [
+        { key: "allplay_rank", label: "#", type: "rank", grad: "rev", help: "Round-Robin All-Play rank (#1 = best vs every opponent weekly)" },
+        { key: "manager", label: "Manager", type: "player", pinned: true, help: "Sleeper manager" },
+        { key: "h2h_record", label: "H2H", type: "code", sortType: "record", help: "Actual Head-to-Head record" },
+        { key: "allplay_record", label: "All-Play", type: "code", sortType: "record", help: "Round-robin record vs every other manager each week" },
+        { key: "allplay_win_pct", label: "AP %", type: "bar", barMax: 100, suffix: "%", decimals: 1, help: "Schedule-neutral All-Play win percentage" },
+        { key: "schedule_luck_wins", label: "Luck", type: "num", signed: true, decimals: 2, grad: "div", help: "Actual H2H wins minus Expected wins from All-Play %" },
+        { key: "avg_fpts", label: "Avg", type: "num", decimals: 1, grad: "seq", help: "Mean actual weekly FPTS" },
+        { key: "std_fpts", label: "SD", type: "num", decimals: 1, help: "Weekly standard deviation (volatility)" },
+        { key: "norm_weekly_fpts", label: "Norm 9", type: "num", decimals: 1, grad: "seq", help: "Weekly points normalized to 9 active starter slots" },
+        { key: "avg_oracle_max", label: "Oracle", type: "num", decimals: 1, grad: "seq", help: "Theoretical Max if locking every starter's best game" },
+        { key: "oracle_capture_pct", label: "Cap %", type: "pct", decimals: 1, grad: "seq", help: "Actual weekly FPTS / Theoretical Oracle Max %" },
+        { key: "skill_vs_passive_wk", label: "vs Pass", type: "num", signed: true, decimals: 1, grad: "div", help: "Weekly points gained over passively taking last game" },
+        { key: "lockin_grade", label: "Skill", type: "badge", sortType: "grade", help: "Peer-relative Lock-In skill letter grade" },
+        // Expanded columns
+        { key: "weeks_played", label: "Wks", type: "rank", optional: true, help: "Completed weeks included" },
+        { key: "h2h_win_pct", label: "H2H %", type: "pct", decimals: 1, optional: true, grad: "seq", help: "Actual H2H win%" },
+        { key: "expected_h2h_wins", label: "Exp W", type: "num", decimals: 1, optional: true, grad: "seq", help: "Expected wins given All-Play %" },
+        { key: "cv_pct", label: "CV %", type: "pct", decimals: 1, optional: true, help: "Coefficient of variation (SD / Avg)" },
+        { key: "avg_active_slots", label: "Slots", type: "num", decimals: 1, optional: true, grad: "seq", help: "Avg active starter slots per week" },
+        { key: "fpts_per_slot", label: "/Slot", type: "num", decimals: 1, optional: true, grad: "seq", help: "Points per active starter slot" },
+        { key: "avg_nba_games_wk", label: "NBA G", type: "num", decimals: 1, optional: true, grad: "seq", help: "Avg eligible NBA games across starters weekly" },
+        { key: "fpts_per_nba_game", label: "/NBA G", type: "num", decimals: 1, optional: true, grad: "seq", help: "Locked FPTS per eligible NBA game" },
+        { key: "pts_left_per_wk", label: "Left", type: "num", decimals: 1, optional: true, grad: "rev", help: "Weekly points left on the table vs Oracle Max (lower = better)" },
+        { key: "lockin_skill_pct", label: "Skill %", type: "pct", decimals: 1, optional: true, grad: "seq", help: "Fraction of Oracle-vs-Passive upside captured" },
+        { key: "perfect_lock_pct", label: "Perf %", type: "pct", decimals: 0, optional: true, grad: "seq", help: "% of starter-weeks locking player's #1 game" },
+        { key: "dud_trap_pct", label: "Dud %", type: "pct", decimals: 0, optional: true, grad: "rev", help: "% of multi-game weeks locking worst game (lower = better)" },
+        { key: "lineup_eff_pct", label: "Eff %", type: "pct", decimals: 1, optional: true, grad: "seq", help: "Starter lineup selection efficiency vs bench" },
+        { key: "high_week", label: "Best", type: "num", decimals: 1, optional: true, grad: "seq", help: "Highest single-week score" },
+        { key: "low_week", label: "Worst", type: "num", decimals: 1, optional: true, grad: "seq", help: "Lowest single-week score" },
+        { key: "weekly_highs", label: "#1s", type: "rank", optional: true, grad: "seq", help: "Weeks leading the league in scoring" },
+      ],
+      legend: [
+        ["AP % & Luck", "All-Play Win% = schedule-free strength vs every team weekly; Luck = Actual W minus Expected W"],
+        ["Oracle & Cap %", "Theoretical Max if locking every starter's highest-scoring game, and Actual / Oracle %"],
+        ["vs Pass & Left", "Points gained over passively taking each starter's final game; Left = missed Oracle pts/wk"],
+        ["Perf % & Dud %", "% of starter-weeks hitting the true #1 game vs locking the worst game of the week"],
+      ],
+      colorKey: "Emerald/Rose = positive vs negative Luck & Skill +/wk; Blue → Emerald = stronger averages & Capture % (reversed for #, Left & Dud %).",
+    });
+  }
+
+  // ------------------------------------------------------------------ TAB 7: DRAFT & ADP ANALYZER
+  async function loadDraft(force = false) {
+    const key = `draft:${state.leagueId}`;
+    if (!force && state.cache[key]) {
+      renderDraft(state.cache[key]);
+      return;
+    }
+    setSkeleton("draft");
+    const q = qs({ league_id: state.leagueId });
+    const data = await apiGet(`/api/draft?${q}`);
+    state.cache[key] = data;
+    renderDraft(data);
+  }
+
+  function renderDraft(data) {
+    const view = document.getElementById("view-draft");
+    const picks = data.picks || [];
+    if (!picks.length) {
+      view.innerHTML = `<div class="glass-card muted">No completed draft found for this Sleeper league.</div>`;
+      return;
+    }
+    const grades = data.team_grades || [];
+    const mg = grades.find((g) => g.manager === state.user);
+    const repLevel = data.summary?.replacement_weekly_ev ?? 18.5;
+
+    view.innerHTML = `
+      ${mg ? `
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-lbl">Combined Draft Grade</div>
+            <div class="kpi-val kpi-cyan">${escapeHtml(mg.grade)} <span style="font-size:15px;">(#${mg.draft_rank})</span></div>
+            <div class="kpi-sub">WAR Surplus: ${mg.combined_surplus_fpts >= 0 ? "+" : ""}${Number(mg.combined_surplus_fpts).toFixed(1)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Healthy Talent Grade</div>
+            <div class="kpi-val kpi-pos">${escapeHtml(mg.healthy_grade)}</div>
+            <div class="kpi-sub">${mg.healthy_surplus_wk_avg >= 0 ? "+" : ""}${Number(mg.healthy_surplus_wk_avg).toFixed(2)} FPTS/wk</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Roster Availability</div>
+            <div class="kpi-val">${Number(mg.avg_availability_pct).toFixed(1)}%</div>
+            <div class="kpi-sub">Injury Drag: ${Number(mg.total_injury_drag_fpts).toFixed(1)}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Best Combined Steal</div>
+            <div class="kpi-val" style="font-size:17px;">${escapeHtml((mg.best_steal || "").split(" (")[0])}</div>
+            <div class="kpi-sub">${escapeHtml(((mg.best_steal || "").split(" (")[1] || "").replace(")", ""))}</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">Best When Healthy</div>
+            <div class="kpi-val" style="font-size:17px;">${escapeHtml((mg.healthiest_hit || "").split(" (")[0])}</div>
+            <div class="kpi-sub">${escapeHtml(((mg.healthiest_hit || "").split(" (")[1] || "").replace(")", ""))}</div>
+          </div>
+        </div>` : ""}
+
+      <div class="control-bar">
+        <div class="segmented" id="draft-lens-seg">
+          <button class="seg-btn${state.draftLens === "combined" ? " active" : ""}" data-l="combined">Combined (Replacement-Adjusted WAR)</button>
+          <button class="seg-btn${state.draftLens === "healthy" ? " active" : ""}" data-l="healthy">Healthy Talent Only (No Injury)</button>
+          <button class="seg-btn${state.draftLens === "raw" ? " active" : ""}" data-l="raw">Raw Unadjusted Total</button>
+        </div>
+        <span class="section-sub">Waiver Replacement R = <b class="mono">${Number(repLevel).toFixed(1)} FPTS/wk</b> (missed weeks backfilled at R)</span>
+      </div>
+
+      <div class="two-col">
+        <div class="chart-card" style="margin-bottom:0;"><div id="draft-quad-chart" class="chart-box" style="margin-top:30px;"></div></div>
+        <div class="chart-card" style="margin-bottom:0;">
+          <div class="control-bar" style="margin-bottom:0;">
+            <div class="segmented" id="draft-x-seg">
+              <button class="seg-btn${state.draftCurveX === "pick" ? " active" : ""}" data-x="pick">Draft Pick #</button>
+              <button class="seg-btn${state.draftCurveX === "adp" ? " active" : ""}" data-x="adp">Sleeper ADP</button>
+            </div>
+          </div>
+          <div id="draft-curve-chart" class="chart-box"></div>
+        </div>
+      </div>
+
+      <div class="section-header" style="margin-top:16px;">
+        <div class="section-title">Manager Draft Report Cards</div>
+      </div>
+      <div id="draft-grades-table"></div>
+
+      <div class="section-header">
+        <div>
+          <div class="section-title">Pick-by-Pick Draft &amp; ADP Explorer</div>
+          <div class="section-sub">Click any header to sort, or choose a preset • Includes Round.Pick notation (e.g. 1.9)</div>
+        </div>
+      </div>
+      <div id="draft-picks-table"></div>
+
+      <div class="two-col-wide" style="margin-top:14px;">
+        <div>
+          <div class="section-header" style="margin-top:6px;"><div class="section-title">Top Undrafted Waiver Gems</div></div>
+          <div id="draft-undrafted-table"></div>
+        </div>
+        <div>
+          <div class="section-header" style="margin-top:6px;"><div class="section-title">Round-by-Round Value</div></div>
+          <div id="draft-round-table"></div>
+        </div>
+      </div>
+    `;
+
+    Charts.plotDraftQuadrant("draft-quad-chart", picks);
+    Charts.plotDraftCurve("draft-curve-chart", picks, state.draftLens, state.draftCurveX);
+
+    renderTable({
+      container: "#draft-grades-table",
+      rows: grades,
+      defaultSort: { key: "draft_rank", asc: true },
+      searchable: false,
+      columns: [
+        { key: "draft_rank", label: "#", type: "rank", grad: "rev", help: "Draft rank by Combined Replacement-Adjusted WAR" },
+        { key: "manager", label: "Manager", type: "player", pinned: true, help: "Drafting manager" },
+        { key: "grade", label: "Grade", type: "badge", sortType: "grade", help: "Overall draft grade (Combined WAR)" },
+        { key: "healthy_grade", label: "Healthy", type: "badge", sortType: "grade", help: "Talent-only draft grade ignoring missed injury games" },
+        { key: "combined_surplus_fpts", label: "WAR +/-", type: "num", signed: true, decimals: 1, grad: "div", help: "Cumulative replacement-adjusted surplus vs draft curve" },
+        { key: "healthy_surplus_wk_avg", label: "Hlth/wk", type: "num", signed: true, decimals: 2, grad: "div", help: "Average healthy weekly surplus vs pick curve" },
+        { key: "avg_availability_pct", label: "Avail %", type: "bar", barMax: 100, suffix: "%", decimals: 0, help: "Average % of weeks drafted players played" },
+        { key: "total_injury_drag_fpts", label: "Inj Drag", type: "num", signed: true, decimals: 1, grad: "div", help: "Opportunity cost FPTS lost to injuries above replacement" },
+        { key: "hit_rate_pct", label: "Hit %", type: "pct", decimals: 0, grad: "seq", help: "% of picks delivering >= 0 Combined surplus" },
+        { key: "best_steal", label: "Best Steal", type: "text", help: "Top surplus pick in draft" },
+        { key: "biggest_bust", label: "Biggest Miss", type: "text", help: "Largest WAR deficit pick" },
+      ],
+      legend: [
+        ["Grade vs Healthy", "Combined WAR backfills missed weeks with replacement R so healthy talent & injury durability are separated"],
+        ["Inj Drag", "Cumulative FPTS above replacement forfeited while drafted players missed weeks"],
+      ],
+      colorKey: "Emerald/Rose = positive vs negative WAR & Injury Drag; Blue → Emerald = Hit % and top # rank.",
+    });
+
+    function paintPickExplorer() {
+      const lensCols = state.draftLens === "combined"
+        ? ["actual_rank_combined", "rank_vs_adp_combined", "rank_vs_pick_combined", "combined_surplus_fpts"]
+        : (state.draftLens === "healthy"
+          ? ["actual_rank_healthy", "rank_vs_adp_healthy", "rank_vs_pick_healthy", "healthy_surplus_wk"]
+          : ["actual_rank_lockin", "rank_vs_adp_raw", "rank_vs_pick_raw", "raw_total_surplus_fpts"]);
+
+      const mappedPicks = picks.map((r) => ({
+        ...r,
+        lens_rank: r[lensCols[0]],
+        lens_vs_adp: r[lensCols[1]],
+        lens_vs_pick: r[lensCols[2]],
+        lens_surplus: r[lensCols[3]],
+      }));
+
+      const managers = [...new Set(mappedPicks.map((r) => r.drafted_by))].sort();
+      const verdicts = [...new Set(mappedPicks.map((r) => r.verdict))].sort();
+
+      renderTable({
+        container: "#draft-picks-table",
+        rows: mappedPicks,
+        searchPlaceholder: "Filter player, team, manager...",
+        allColsLabel: "All 20 Draft Columns",
+        filters: [
+          { key: "drafted_by", label: "Manager", options: managers },
+          { key: "verdict", label: "Verdict", options: verdicts },
+        ],
+        presets: [
+          { label: "ADP Order (Default)", key: "adp_std", asc: true },
+          { label: "Draft Pick Order", key: "pick_no", asc: true },
+          { label: "Actual Rank Now (Best)", key: "lens_rank", asc: true },
+          { label: "Biggest Risers vs ADP (+)", key: "lens_vs_adp", asc: false },
+          { label: "Biggest Fallers vs ADP (-)", key: "lens_vs_adp", asc: true },
+          { label: "Biggest Steals vs Pick (+)", key: "lens_surplus", asc: false },
+          { label: "Biggest Misses vs Pick (-)", key: "lens_surplus", asc: true },
+        ],
+        columns: [
+          { key: "adp_std", label: "ADP", type: "num", decimals: 1, grad: "rev", help: "Sleeper preseason redraft ADP" },
+          { key: "lens_rank", label: "Rank", type: "rank", grad: "rev", help: "Actual season rank under active Evaluation Lens" },
+          { key: "lens_vs_adp", label: "vs ADP", type: "num", signed: true, decimals: 1, grad: "div", help: "ADP minus Actual Rank (+ = outperforming ADP)" },
+          { key: "pick_no", label: "Pick", type: "rank", grad: "rev", help: "Overall league draft pick number" },
+          { key: "round_pick", label: "Rd.Pk", type: "code", sortType: "round_pick", help: "Round.Pick slot (e.g. 1.9 = Round 1 Pick 9)" },
+          { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Drafted player & NBA team" },
+          { key: "drafted_by", label: "Drafted By", type: "text", help: "Manager who drafted this player" },
+          { key: "availability_pct", label: "Avail %", type: "bar", barMax: 100, suffix: "%", decimals: 0, help: "% of league weeks played" },
+          { key: "healthy_weekly_avg", label: "Hlth/wk", type: "num", decimals: 1, grad: "seq", help: "Weekly Lock-In average when active" },
+          { key: "lens_surplus", label: "Surplus", type: "num", signed: true, decimals: 1, grad: "div", help: "Surplus vs expected pick curve under active Lens" },
+          { key: "verdict", label: "Verdict", type: "badge", help: "Diagnosis separating talent from injury drag" },
+          // Optional expanded
+          { key: "current_owner", label: "Owner", type: "text", optional: true, help: "Current roster holder (or Waivers)" },
+          { key: "draft_vs_adp", label: "Pick vs ADP", type: "num", signed: true, decimals: 1, optional: true, grad: "div", help: "Pick # minus ADP (+ = fell in draft)" },
+          { key: "lens_vs_pick", label: "vs Pick", type: "num", signed: true, decimals: 1, optional: true, grad: "div", help: "Pick # minus Actual Rank (+ = beat draft slot)" },
+          { key: "games_played", label: "GP", type: "rank", optional: true, grad: "seq", help: "NBA games played this season" },
+          { key: "avg_fpts", label: "Avg FPTS", type: "num", decimals: 1, optional: true, grad: "seq", help: "Per-game fantasy average" },
+          { key: "preseason_proj_fpts", label: "Proj", type: "num", decimals: 1, optional: true, grad: "seq", help: "Preseason projected FPTS" },
+          { key: "healthy_surplus_wk", label: "Hlth +/-", type: "num", signed: true, decimals: 1, optional: true, grad: "div", help: "Healthy weekly surplus vs pick curve" },
+          { key: "injury_drag_fpts", label: "Inj Drag", type: "num", signed: true, decimals: 1, optional: true, grad: "div", help: "FPTS missed above replacement R due to absences" },
+          { key: "combined_surplus_fpts", label: "WAR +/-", type: "num", signed: true, decimals: 1, optional: true, grad: "div", help: "Combined replacement-adjusted surplus vs pick curve" },
+        ],
+        legend: [
+          ["vs ADP / vs Pick", "How many spots a player outperformed (+) or fell behind (-) draft expectations"],
+          ["Rd.Pk", "Draft round and pick-in-round (e.g. 2.4 = Round 2, Pick 4)"],
+          ["Verdict", "Distinguishes healthy Elite Steals/Hits from Injured Talent vs Talent Misses"],
+        ],
+        colorKey: "Emerald/Rose = positive vs negative surplus & ADP/Pick deltas; Blue → Emerald = higher Healthy/wk & lower Rank/ADP.",
+      });
+    }
+
+    view.querySelectorAll("#draft-lens-seg .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.draftLens = b.dataset.l;
+        view.querySelectorAll("#draft-lens-seg .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        Charts.plotDraftCurve("draft-curve-chart", picks, state.draftLens, state.draftCurveX);
+        paintPickExplorer();
+      });
+    });
+    view.querySelectorAll("#draft-x-seg .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.draftCurveX = b.dataset.x;
+        view.querySelectorAll("#draft-x-seg .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        Charts.plotDraftCurve("draft-curve-chart", picks, state.draftLens, state.draftCurveX);
+      });
+    });
+    paintPickExplorer();
+
+    renderTable({
+      container: "#draft-undrafted-table",
+      rows: data.undrafted || [],
+      defaultSort: { key: "total_lockin_fpts", asc: false },
+      searchable: false,
+      columns: [
+        { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Undrafted breakout player" },
+        { key: "current_owner", label: "Owner", type: "text", help: "Current holder (or Waivers)" },
+        { key: "games_played", label: "GP", type: "rank", grad: "seq", help: "Games played" },
+        { key: "avg_fpts", label: "Avg", type: "num", decimals: 1, grad: "seq", help: "Per-game average" },
+        { key: "weekly_lockin_avg", label: "Wk Lock", type: "num", decimals: 1, grad: "seq", help: "Weekly best-game average" },
+        { key: "total_lockin_fpts", label: "Tot Lock", type: "num", decimals: 1, grad: "seq", help: "Cumulative Lock-In total" },
+        { key: "lockin_war", label: "WAR", type: "num", decimals: 1, grad: "seq", help: "Lock-In value above replacement" },
+        { key: "actual_rank_lockin", label: "Rank", type: "rank", grad: "rev", help: "Overall Lock-In rank" },
+      ],
+    });
+
+    renderTable({
+      container: "#draft-round-table",
+      rows: data.round_summary || [],
+      defaultSort: { key: "round", asc: true },
+      searchable: false,
+      columns: [
+        { key: "round", label: "Rd", type: "rank", help: "Draft round" },
+        { key: "picks", label: "Picks", type: "rank", help: "Picks in round" },
+        { key: "avg_availability_pct", label: "Avail %", type: "pct", decimals: 1, grad: "seq", help: "Mean availability %" },
+        { key: "avg_healthy_weekly", label: "Hlth/wk", type: "num", decimals: 2, grad: "seq", help: "Mean healthy Lock-In weekly average" },
+        { key: "avg_effective_total", label: "Eff Tot", type: "num", decimals: 1, grad: "seq", help: "Mean replacement-adjusted total FPTS" },
+        { key: "hit_rate_pct", label: "Hit %", type: "pct", decimals: 1, grad: "seq", help: "% of picks beating curve" },
+      ],
+    });
+  }
+
+  // ------------------------------------------------------------------ TAB 8: MODEL LAB
+  async function loadBacktest(force = false) {
+    if (!force && state.cache.backtest) {
+      renderBacktest(state.cache.backtest);
+      return;
+    }
+    setSkeleton("backtest");
+    const data = await apiGet("/api/backtest");
+    state.cache.backtest = data;
+    renderBacktest(data);
+  }
+
+  function renderBacktest(rep) {
+    const view = document.getElementById("view-backtest");
+    if (!rep.ready) {
+      view.innerHTML = `
+        <div class="glass-card">
+          <div class="section-title" style="margin-bottom:8px;">Walk-Forward Backtest Report Not Generated Yet</div>
+          <button class="btn btn-primary" id="run-bt-btn">🔄 Run Walk-Forward Backtest</button>
+        </div>`;
+      document.getElementById("run-bt-btn").addEventListener("click", triggerBacktestRun);
+      return;
+    }
+    const m = rep.metrics || {};
+    const pol = rep.lockin_policy || {};
+    const maeKey = m.v6_mae !== undefined ? "v6_mae" : "v5_mae";
+    const dpKey = pol.v6_dp_fpts !== undefined ? "v6_dp_fpts" : "v5_dp_fpts";
+    const tierRows = (rep.tier_calibration || []).map((r) => ({ ...r, model_mae: r.v6_mae ?? r.v5_mae }));
+
+    view.innerHTML = `
+      <div class="section-header">
+        <div>
+          <div class="section-title">v6 Model Audit &amp; Walk-Forward Out-of-Sample Backtest (${escapeHtml(rep.eval_season)})</div>
+          <div class="section-sub">Evaluated chronologically across ${Number(rep.n_eval_games || 0).toLocaleString()} out-of-sample games</div>
+        </div>
+        <button class="btn btn-primary" id="run-bt-btn">🔄 Re-Run Backtest</button>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-lbl">Model MAE vs Season Avg</div>
+          <div class="kpi-val kpi-pos">${Number(m[maeKey]).toFixed(3)}</div>
+          <div class="kpi-sub">${(m[maeKey] - m.season_avg_mae).toFixed(3)} vs Avg (${Number(m.season_avg_mae).toFixed(3)})</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">Minutes MAE</div>
+          <div class="kpi-val">${Number(m.minutes_mae || 0).toFixed(2)} min</div>
+          <div class="kpi-sub">Stage-1 Minutes predictor</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">68% Conformal Coverage</div>
+          <div class="kpi-val kpi-cyan">${Number(m.overall_68_coverage_pct).toFixed(1)}%</div>
+          <div class="kpi-sub">Target calibration: ~68.0%</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">DP Policy FPTS/Slot</div>
+          <div class="kpi-val kpi-pos">${Number(pol[dpKey]).toFixed(2)}</div>
+          <div class="kpi-sub">+${Number(pol.edge_vs_naive).toFixed(2)} vs Naive Heuristic</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">Edge vs Passive</div>
+          <div class="kpi-val">+${Number(pol.edge_vs_passive).toFixed(2)}</div>
+          <div class="kpi-sub">${Number(pol.diff_win_rate_pct).toFixed(1)}% H2H win when differing</div>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div>
+          <div class="section-header" style="margin-top:4px;"><div class="section-title">Tier Calibration Audit</div></div>
+          <div id="bt-tier-table"></div>
+        </div>
+        <div class="chart-card" style="margin-bottom:0;"><div id="bt-imp-chart" class="chart-box"></div></div>
+      </div>
+    `;
+
+    document.getElementById("run-bt-btn").addEventListener("click", triggerBacktestRun);
+
+    renderTable({
+      container: "#bt-tier-table",
+      rows: tierRows,
+      searchable: false,
+      columns: [
+        { key: "tier", label: "Tier", type: "player", pinned: true, help: "Player scoring tier bucket" },
+        { key: "n", label: "Games", type: "rank", help: "Out-of-sample evaluation games" },
+        { key: "season_avg_mae", label: "Avg MAE", type: "num", decimals: 3, grad: "rev", help: "Baseline Season Avg MAE" },
+        { key: "model_mae", label: "v6 MAE", type: "num", decimals: 3, grad: "rev", help: "v6 model MAE (lower = more accurate)" },
+        { key: "bias", label: "Bias", type: "num", signed: true, decimals: 3, grad: "div", help: "Mean error (pred minus actual)" },
+        { key: "coverage_68_pct", label: "68% Cov", type: "pct", decimals: 1, grad: "seq", help: "Empirical coverage of 16%–84% conformal bounds" },
+      ],
+      legend: [
+        ["v6 MAE vs Avg MAE", "Mean Absolute Error improvement over simple season average"],
+        ["Bias & 68% Cov", "Signed mean error (near 0 ideal) & conformal interval accuracy (~68% ideal)"],
+      ],
+      colorKey: "Blue → Emerald = lower MAE & higher 68% Cov; Emerald/Rose = positive vs negative Bias.",
+    });
+
+    Charts.plotFeatureImportance("bt-imp-chart", rep.feature_importance);
+  }
+
+  async function triggerBacktestRun() {
+    const btn = document.getElementById("run-bt-btn");
+    if (btn) { btn.disabled = true; btn.textContent = "⏳ Running Walk-Forward..."; }
+    try {
+      const rep = await apiPost(`/api/backtest/run?${qs({ league_id: state.leagueId })}`, {});
+      state.cache.backtest = rep;
+      renderBacktest(rep);
+      showToast("Walk-forward backtest updated.");
+    } catch (err) {
+      showToast(err.message, true);
+      if (btn) { btn.disabled = false; btn.textContent = "🔄 Re-Run Backtest"; }
+    }
+  }
+
+  // ------------------------------------------------------------------ EVENT WIRING
+  async function boot() {
+    document.querySelectorAll(".nav-item").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    });
+
+    document.getElementById("mobile-menu-btn").addEventListener("click", () => {
+      document.getElementById("nav-rail").classList.toggle("open");
+      document.getElementById("rail-backdrop").classList.toggle("open");
+    });
+    document.getElementById("rail-backdrop").addEventListener("click", () => {
+      document.getElementById("nav-rail").classList.remove("open");
+      document.getElementById("rail-backdrop").classList.remove("open");
+    });
+
+    document.getElementById("user-select").addEventListener("change", (e) => {
+      state.user = e.target.value;
+      state.lockedOverrides = {};
+      state.tradeGiveA.clear();
+      state.tradeGiveB.clear();
+      initBootstrap().then(() => loadTab(state.activeTab, true));
+    });
+
+    document.getElementById("week-input").addEventListener("change", (e) => {
+      state.week = Math.max(0, Number(e.target.value) || 0);
+      state.cache = {};
+      state.lockedOverrides = {};
+      initBootstrap().then(() => loadTab(state.activeTab, true));
+    });
+
+    const settingsPop = document.getElementById("settings-popover");
+    document.getElementById("settings-btn").addEventListener("click", (e) => {
+      e.stopPropagation();
+      settingsPop.classList.toggle("hidden");
+    });
+    document.addEventListener("click", (e) => {
+      if (!settingsPop.contains(e.target) && e.target.id !== "settings-btn") {
+        settingsPop.classList.add("hidden");
+      }
+    });
+    document.getElementById("apply-league-btn").addEventListener("click", () => {
+      const lid = document.getElementById("league-id-input").value.trim();
+      if (!lid) return;
+      state.leagueId = lid;
+      state.user = null;
+      state.cache = {};
+      state.lockedOverrides = {};
+      settingsPop.classList.add("hidden");
+      initBootstrap().then(() => loadTab(state.activeTab, true)).catch((err) => showToast(err.message, true));
+    });
+
+    document.getElementById("refresh-btn").addEventListener("click", async () => {
+      const btn = document.getElementById("refresh-btn");
+      btn.disabled = true;
+      btn.textContent = "⏳ Syncing...";
+      try {
+        await apiPost(`/api/refresh?${qs({ league_id: state.leagueId })}`, {});
+        state.cache = {};
+        await initBootstrap();
+        await loadTab(state.activeTab, true);
+        showToast("Live Sleeper & ESPN boxscores refreshed.");
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = `<span class="btn-ic">🔄</span><span>Refresh Data</span>`;
+      }
+    });
+
+    try {
+      await initBootstrap();
+      await loadGameDay(false);
+    } catch (err) {
+      showToast(err.message, true);
+      document.getElementById("view-gameday").innerHTML =
+        `<div class="glass-card"><div class="kpi-lbl kpi-neg">Startup Error</div><div class="call-why">${escapeHtml(err.message)}</div></div>`;
+    }
+  }
+
+  window.addEventListener("DOMContentLoaded", boot);
+})();

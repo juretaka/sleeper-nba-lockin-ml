@@ -294,6 +294,11 @@ def main(argv: list[str] | None = None) -> int:
     p_hist.add_argument("--season", default="current", help="'current', 'all', or season year e.g. '2025'")
     p_hist.add_argument("--include-playoffs", action="store_true", help="Include playoff weeks")
 
+    p_serve = sub.add_parser("serve", help="Launch the modern Pro Web Dashboard (FastAPI + HTML/JS)")
+    p_serve.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1)")
+    p_serve.add_argument("--port", type=int, default=8050, help="Bind port (default 8050)")
+    p_serve.add_argument("--no-open", action="store_true", help="Do not automatically open the browser")
+
     p_all = sub.add_parser("all", help="Fetch data, train, backtest, and run daily pipeline")
     p_all.add_argument("--league", default=None, help="Sleeper league ID")
     p_all.add_argument("--user", default=None, help="Sleeper display name")
@@ -365,6 +370,16 @@ def main(argv: list[str] | None = None) -> int:
             "skill_vs_passive_wk", "lockin_skill_pct", "perfect_lock_pct", "lockin_grade",
         ]
         print(mh["summary_df"][cols_pr].to_string(index=False))
+    elif args.command == "serve":
+        import threading
+        import webbrowser
+        import uvicorn
+
+        url = f"http://{args.host}:{args.port}"
+        print(f"Launching Sleeper NBA Lock-In Pro Dashboard at {url}")
+        if not args.no_open:
+            threading.Timer(1.2, lambda: webbrowser.open(url)).start()
+        uvicorn.run("sleeper_lockin.web.server:app", host=args.host, port=args.port)
     elif args.command == "all":
         counts = run_fetch_data(cfg, include_prev_season=True)
         print(f"Synced: {counts}")
