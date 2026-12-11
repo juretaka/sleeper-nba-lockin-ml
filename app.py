@@ -33,7 +33,7 @@ st.set_page_config(
 
 CUSTOM_CSS = """
 <style>
-  .block-container { padding-top: 1.4rem; padding-bottom: 2.5rem; max-width: 1360px; }
+  .block-container { padding-top: 1.4rem; padding-bottom: 2.5rem; max-width: 100%; padding-left: 1.5rem; padding-right: 1.5rem; }
   .hero-banner {
     background: linear-gradient(135deg, #0F172A 0%, #1E293B 100%);
     border: 1px solid #334155;
@@ -355,43 +355,49 @@ def main() -> None:
             st.info("No open post-game Lock/Pass decisions right now — upcoming players are shown below.")
 
         # Interactive Inline What-If Lock Simulator
-        st.markdown('<div class="section-h">Interactive Lock-In Decision Matrix (Toggle "Locked?" to Simulate)</div>', unsafe_allow_html=True)
+        h_col, t_col = st.columns([3.0, 1.2])
+        h_col.markdown('<div class="section-h">Interactive Lock-In Decision Matrix (Toggle "Locked?" to Simulate)</div>', unsafe_allow_html=True)
+        show_vegas_cols = t_col.toggle("Show Pred Min & Vegas O/U", value=False, key="t1_all_cols")
         if matchup["decisions"]:
             dec_rows = []
             for d in matchup["decisions"]:
                 pid = d["player_id"]
-                dec_rows.append(
-                    {
-                        "player_id": pid,
-                        "Locked?": bool(locked_overrides.get(pid, False)),
-                        "Slot": d["slot"],
-                        "Player": d["player_name"],
-                        "Team": d["team"],
-                        "Current": round(float(d["current_score"]), 1) if d["current_score"] is not None else None,
-                        "Next Game": d["next_game"],
-                        "Next Pred": round(float(d["next_pred"]), 1),
-                        "Pred Min": round(float(d["next_min"]), 1),
-                        "Vegas O/U": round(float(d["vegas_total"]), 1),
-                        "EV Cut": round(float(d["ev_cutoff"]), 1),
-                        "Win% Cut": round(float(d["win_opt_cutoff"]), 1) if d["win_opt_cutoff"] is not None else None,
-                        "Call": d["recommendation"],
-                        "Win% Delta": round(float(d["win_prob_delta"] * 100.0), 1) if d["win_prob_delta"] is not None else None,
-                    }
-                )
+                row_d = {
+                    "player_id": pid,
+                    "Locked?": bool(locked_overrides.get(pid, False)),
+                    "Slot": d["slot"],
+                    "Player": f"{d['player_name']} ({d['team']})",
+                    "Cur": round(float(d["current_score"]), 1) if d["current_score"] is not None else None,
+                    "Next Game": d["next_game"],
+                    "Pred": round(float(d["next_pred"]), 1),
+                    "EV Cut": round(float(d["ev_cutoff"]), 1),
+                    "Win% Cut": round(float(d["win_opt_cutoff"]), 1) if d["win_opt_cutoff"] is not None else None,
+                    "Call": d["recommendation"],
+                    "Win% Δ": round(float(d["win_prob_delta"] * 100.0), 1) if d["win_prob_delta"] is not None else None,
+                }
+                if show_vegas_cols:
+                    row_d["Min"] = round(float(d["next_min"]), 1)
+                    row_d["O/U"] = round(float(d["vegas_total"]), 1)
+                dec_rows.append(row_d)
             dec_df = pd.DataFrame(dec_rows)
+            col_cfg_t1 = {
+                "player_id": None,
+                "Locked?": st.column_config.CheckboxColumn("Lock?", width="small", help="Check if you already locked this player in Sleeper"),
+                "Slot": st.column_config.TextColumn("Slot", width="small"),
+                "Player": st.column_config.TextColumn("Player", pinned=True),
+                "Cur": st.column_config.NumberColumn("Cur", format="%.1f", width="small"),
+                "Pred": st.column_config.NumberColumn("Pred", format="%.1f", width="small"),
+                "EV Cut": st.column_config.NumberColumn("EV Cut", format="%.1f", width="small"),
+                "Win% Cut": st.column_config.NumberColumn("Win% Cut", format="%.1f", width="small"),
+                "Call": st.column_config.TextColumn("Call", width="small"),
+                "Win% Δ": st.column_config.NumberColumn("Win% Δ", format="%+.1f%%", width="small"),
+            }
+            if show_vegas_cols:
+                col_cfg_t1["Min"] = st.column_config.NumberColumn("Min", format="%.1f", width="small")
+                col_cfg_t1["O/U"] = st.column_config.NumberColumn("O/U", format="%.1f", width="small")
             edited = st.data_editor(
                 dec_df,
-                column_config={
-                    "player_id": None,
-                    "Locked?": st.column_config.CheckboxColumn("Locked?", help="Check if you already locked this player in Sleeper"),
-                    "Current": st.column_config.NumberColumn("Current", format="%.1f"),
-                    "Next Pred": st.column_config.NumberColumn("Next Pred", format="%.1f"),
-                    "Pred Min": st.column_config.NumberColumn("Min", format="%.1f"),
-                    "Vegas O/U": st.column_config.NumberColumn("O/U", format="%.1f"),
-                    "EV Cut": st.column_config.NumberColumn("EV Cut", format="%.1f"),
-                    "Win% Cut": st.column_config.NumberColumn("Win% Cut", format="%.1f"),
-                    "Win% Delta": st.column_config.NumberColumn("Win% Δ", format="%+.1f%%"),
-                },
+                column_config=col_cfg_t1,
                 disabled=[c for c in dec_df.columns if c != "Locked?"],
                 width="stretch",
                 hide_index=True,
@@ -486,7 +492,9 @@ def main() -> None:
                         unsafe_allow_html=True,
                     )
 
-            pos_filter = st.radio("Filter Position", ["All", "Guard (PG/SG)", "Forward (SF/PF)", "Center (C)"], horizontal=True)
+            f_w1, f_w2 = st.columns([2.5, 1.2])
+            pos_filter = f_w1.radio("Filter Position", ["All", "Guard (PG/SG)", "Forward (SF/PF)", "Center (C)"], horizontal=True)
+            show_sched = f_w2.toggle("Show full game schedule column", value=False, key="t2_all_cols")
             wf = w_df.copy()
             if pos_filter == "Guard (PG/SG)":
                 wf = wf[wf["positions"].str.contains("PG|SG|G")]
@@ -495,26 +503,30 @@ def main() -> None:
             elif pos_filter == "Center (C)":
                 wf = wf[wf["positions"].str.contains("C")]
 
-            wf_disp = pd.DataFrame(
-                {
-                    "Player": wf["player_name"],
-                    "Team": wf["team"],
-                    "Pos": wf["positions"],
-                    "Rem G": wf["rem_games"],
-                    "Rem EV": wf["rem_week_ev"],
-                    "EV Gain": wf["ev_gain"],
-                    "Next Wk EV": wf["next_week_ev"],
-                    "Win% Gain": (wf["win_pct_gain"] * 100.0).round(2) if wf["win_pct_gain"].notna().any() else np.nan,
-                    "Replaces (Legal Slot)": wf["replaces"],
-                    "Context": wf["tags"],
-                    "Schedule": wf["schedule"],
-                }
-            )
+            wf_dict = {
+                "Player": [f"{r.player_name} ({r.team})" for r in wf.itertuples(index=False)],
+                "Pos": wf["positions"],
+                "G": wf["rem_games"],
+                "Rem EV": wf["rem_week_ev"],
+                "EV +": wf["ev_gain"],
+                "Next Wk": wf["next_week_ev"],
+                "Win% +": (wf["win_pct_gain"] * 100.0).round(2) if wf["win_pct_gain"].notna().any() else np.nan,
+                "Replaces": wf["replaces"],
+                "Context": wf["tags"],
+            }
+            if show_sched:
+                wf_dict["Schedule"] = wf["schedule"]
+            wf_disp = pd.DataFrame(wf_dict)
             st.dataframe(
                 wf_disp,
                 column_config={
-                    "Win% Gain": st.column_config.NumberColumn("Win% Gain", format="%+.2f%%"),
-                    "Rem EV": st.column_config.ProgressColumn("Rem EV", min_value=0, max_value=float(max(30.0, wf["rem_week_ev"].max())), format="%.1f"),
+                    "Player": st.column_config.TextColumn("Player", pinned=True),
+                    "Pos": st.column_config.TextColumn("Pos", width="small"),
+                    "G": st.column_config.NumberColumn("G", format="%d", width="small"),
+                    "Rem EV": st.column_config.ProgressColumn("Rem EV", min_value=0, max_value=float(max(30.0, wf["rem_week_ev"].max())), format="%.1f", width="small"),
+                    "EV +": st.column_config.NumberColumn("EV +", format="%+.1f", width="small"),
+                    "Next Wk": st.column_config.NumberColumn("Next Wk", format="%.1f", width="small"),
+                    "Win% +": st.column_config.NumberColumn("Win% +", format="%+.2f%%", width="small"),
                 },
                 width="stretch",
                 hide_index=True,
@@ -620,23 +632,36 @@ def main() -> None:
             tc3.metric("Waiver Replacement Level", f"{res_t['replacement_weekly_ev']:.1f} / wk", res_t["mode"])
 
         st.markdown('<div class="section-h">Rest-of-Season Player Value Board (Healthy vs Injury-Adjusted)</div>', unsafe_allow_html=True)
+        ros_head = ros_df.head(80)
         ros_disp = pd.DataFrame(
             {
-                "Player": ros_df["player_name"],
-                "Team": ros_df["team"],
-                "Status": ros_df["injury_status"],
-                "Health %": ros_df["ros_health_pct"],
-                "Per-Game Pred": ros_df["ros_pg_mu"],
-                "Healthy EV/wk": ros_df["healthy_weekly_ev"],
-                "Injury-Adj EV/wk": ros_df["weekly_lockin_ev"],
-                "Injury Drag": ros_df["injury_discount_ev"],
-                "Playoff EV/wk": ros_df["playoff_healthy_ev"] if use_healthy_trade else ros_df["playoff_weekly_ev"],
-                "Reg G": ros_df["rem_reg_games"],
-                "PO G": ros_df["playoff_games"],
-                "Rostered": ros_df["rostered"],
+                "Player": [f"{r.player_name} ({r.team})" for r in ros_head.itertuples(index=False)],
+                "Status": ros_head["injury_status"],
+                "Health %": ros_head["ros_health_pct"],
+                "PG": ros_head["ros_pg_mu"],
+                "Healthy/wk": ros_head["healthy_weekly_ev"],
+                "Adj/wk": ros_head["weekly_lockin_ev"],
+                "Inj Drag": ros_head["injury_discount_ev"],
+                "PO/wk": ros_head["playoff_healthy_ev"] if use_healthy_trade else ros_head["playoff_weekly_ev"],
+                "PO G": ros_head["playoff_games"],
             }
         )
-        st.dataframe(ros_disp.head(80), width="stretch", hide_index=True)
+        st.dataframe(
+            ros_disp,
+            column_config={
+                "Player": st.column_config.TextColumn("Player", pinned=True),
+                "Status": st.column_config.TextColumn("Status", width="small"),
+                "Health %": st.column_config.NumberColumn("Hlth%", format="%.0f%%", width="small"),
+                "PG": st.column_config.NumberColumn("PG", format="%.1f", width="small"),
+                "Healthy/wk": st.column_config.NumberColumn("Hlth/wk", format="%.1f", width="small"),
+                "Adj/wk": st.column_config.NumberColumn("Adj/wk", format="%.1f", width="small"),
+                "Inj Drag": st.column_config.NumberColumn("Drag", format="%+.1f", width="small"),
+                "PO/wk": st.column_config.NumberColumn("PO/wk", format="%.1f", width="small"),
+                "PO G": st.column_config.NumberColumn("PO G", format="%d", width="small"),
+            },
+            width="stretch",
+            hide_index=True,
+        )
 
     # ------------------------------------------------------------------ TAB 4
     with tab4:
@@ -686,9 +711,15 @@ def main() -> None:
         st.dataframe(
             pr_disp,
             column_config={
-                "Playoff %": st.column_config.ProgressColumn("Playoff %", min_value=0, max_value=100, format="%.1f%%"),
-                "Top-2 Bye %": st.column_config.ProgressColumn("Top-2 Bye %", min_value=0, max_value=100, format="%.1f%%"),
-                "Title %": st.column_config.ProgressColumn("Title %", min_value=0, max_value=100, format="%.1f%%"),
+                "Rank": st.column_config.NumberColumn("#", format="%d", width="small"),
+                "Manager": st.column_config.TextColumn("Manager", pinned=True),
+                "Record": st.column_config.TextColumn("Rec", width="small"),
+                "Weekly EV": st.column_config.NumberColumn("Wk EV", format="%.1f", width="small"),
+                "Playoff EV": st.column_config.NumberColumn("PO EV", format="%.1f", width="small"),
+                "Proj Wins": st.column_config.NumberColumn("Proj W", format="%.1f", width="small"),
+                "Playoff %": st.column_config.ProgressColumn("PO %", min_value=0, max_value=100, format="%.1f%%", width="small"),
+                "Top-2 Bye %": st.column_config.ProgressColumn("Bye %", min_value=0, max_value=100, format="%.1f%%", width="small"),
+                "Title %": st.column_config.ProgressColumn("Title %", min_value=0, max_value=100, format="%.1f%%", width="small"),
             },
             width="stretch",
             hide_index=True,
@@ -812,60 +843,146 @@ def main() -> None:
                 {
                     "Rank": grades_df["draft_rank"],
                     "Manager": grades_df["manager"],
-                    "Combined Grade": grades_df["grade"],
-                    "Healthy Grade": grades_df["healthy_grade"],
-                    "WAR Surplus": grades_df["combined_surplus_fpts"],
-                    "Healthy Surplus/wk": grades_df["healthy_surplus_wk_avg"],
+                    "Grade": grades_df["grade"],
+                    "Healthy": grades_df["healthy_grade"],
+                    "WAR +/-": grades_df["combined_surplus_fpts"],
+                    "Hlth/wk": grades_df["healthy_surplus_wk_avg"],
                     "Avail %": grades_df["avg_availability_pct"],
-                    "Injury Drag": grades_df["total_injury_drag_fpts"],
-                    "Hit Rate %": grades_df["hit_rate_pct"],
+                    "Inj Drag": grades_df["total_injury_drag_fpts"],
+                    "Hit %": grades_df["hit_rate_pct"],
                     "Best Steal": grades_df["best_steal"],
                     "Biggest Miss": grades_df["biggest_bust"],
                 }
             )
-            st.dataframe(g_disp, width="stretch", hide_index=True)
+            st.dataframe(
+                g_disp,
+                column_config={
+                    "Rank": st.column_config.NumberColumn("#", format="%d", width="small"),
+                    "Manager": st.column_config.TextColumn("Manager", pinned=True),
+                    "Grade": st.column_config.TextColumn("Grade", width="small"),
+                    "Healthy": st.column_config.TextColumn("Healthy", width="small"),
+                    "WAR +/-": st.column_config.NumberColumn("WAR +/-", format="%+.1f", width="small"),
+                    "Hlth/wk": st.column_config.NumberColumn("Hlth/wk", format="%+.2f", width="small"),
+                    "Avail %": st.column_config.ProgressColumn("Avail %", min_value=0, max_value=100, format="%.0f%%", width="small"),
+                    "Inj Drag": st.column_config.NumberColumn("Inj Drag", format="%+.1f", width="small"),
+                    "Hit %": st.column_config.NumberColumn("Hit %", format="%.0f%%", width="small"),
+                },
+                width="stretch",
+                hide_index=True,
+            )
 
-            st.markdown('<div class="section-h">Pick-by-Pick Draft & ADP Explorer</div>', unsafe_allow_html=True)
-            f1, f2, f3 = st.columns(3)
+            dh_col, dt_col = st.columns([3.0, 1.3])
+            dh_col.markdown('<div class="section-h">Pick-by-Pick Draft & ADP Explorer (Click Any Column Header to Sort)</div>', unsafe_allow_html=True)
+            show_all_draft_cols = dt_col.toggle("Show all 19 stats columns", value=False, key="t5_all_cols")
+
+            f1, f2, f3, f4 = st.columns([1.1, 1.1, 1.0, 1.3])
             mgr_filter = f1.multiselect("Manager", options=sorted(picks_df["drafted_by"].unique()))
             verd_filter = f2.multiselect("Cause Verdict", options=sorted(picks_df["verdict"].unique()))
             max_r = int(picks_df["round"].max()) if len(picks_df) else 14
             rnd_range = f3.slider("Rounds", min_value=1, max_value=max(1, max_r), value=(1, max(1, max_r)))
+            sort_preset = f4.selectbox(
+                "Quick Sort Preset",
+                options=[
+                    "ADP Order (Default)",
+                    "Draft Pick Order",
+                    "Actual Rank Now (Best First)",
+                    "Biggest Risers vs ADP (+)",
+                    "Biggest Fallers vs ADP (-)",
+                    "Biggest Steals vs Pick (+)",
+                    "Biggest Misses vs Pick (-)",
+                ],
+                index=0,
+            )
 
-            filt = picks_df[(picks_df["round"] >= rnd_range[0]) & (picks_df["round"] <= rnd_range[1])]
+            filt = picks_df[(picks_df["round"] >= rnd_range[0]) & (picks_df["round"] <= rnd_range[1])].copy()
             if mgr_filter:
                 filt = filt[filt["drafted_by"].isin(mgr_filter)]
             if verd_filter:
                 filt = filt[filt["verdict"].isin(verd_filter)]
 
-            p_disp = pd.DataFrame(
-                {
-                    "Pick": filt["pick_no"],
-                    "Rd": filt["round"],
-                    "Drafted By": filt["drafted_by"],
-                    "Current Owner": filt["current_owner"],
-                    "Player": filt["player_name"],
-                    "Team": filt["team"],
-                    "ADP": filt["adp_std"],
-                    "Pick vs ADP": filt["draft_vs_adp"],
-                    "Avail %": filt["availability_pct"],
-                    "Healthy Wk Avg": filt["healthy_weekly_avg"],
-                    "Healthy +/-/wk": filt["healthy_surplus_wk"],
-                    "Injury Drag": filt["injury_drag_fpts"],
-                    "Combined Surplus": filt["combined_surplus_fpts"],
-                    "Lock-In Rank": filt["actual_rank_lockin"],
-                    "Healthy Rank": filt["actual_rank_healthy"],
-                    "Verdict": filt["verdict"],
-                }
-            )
-            st.dataframe(
-                p_disp,
-                column_config={
-                    "Avail %": st.column_config.ProgressColumn("Avail %", min_value=0, max_value=100, format="%.0f%%"),
-                },
-                width="stretch",
-                hide_index=True,
-            )
+            if lens_mode.startswith("Combined"):
+                rank_col, adp_diff_col, pick_diff_col, lens_surp_col = (
+                    "actual_rank_combined",
+                    "rank_vs_adp_combined",
+                    "rank_vs_pick_combined",
+                    "combined_surplus_fpts",
+                )
+            elif lens_mode.startswith("Healthy"):
+                rank_col, adp_diff_col, pick_diff_col, lens_surp_col = (
+                    "actual_rank_healthy",
+                    "rank_vs_adp_healthy",
+                    "rank_vs_pick_healthy",
+                    "healthy_surplus_wk",
+                )
+            else:
+                rank_col, adp_diff_col, pick_diff_col, lens_surp_col = (
+                    "actual_rank_lockin",
+                    "rank_vs_adp_raw",
+                    "rank_vs_pick_raw",
+                    "raw_total_surplus_fpts",
+                )
+
+            p_dict: dict[str, object] = {
+                "ADP": filt["adp_std"],
+                "Actual Rank": filt[rank_col],
+                "vs ADP": filt[adp_diff_col],
+                "Pick #": filt["pick_no"],
+                "Rd.Pk": filt["round_pick"],
+                "Player": [f"{r.player_name} ({r.team})" for r in filt.itertuples(index=False)],
+                "Drafted By": filt["drafted_by"],
+                "Avail %": filt["availability_pct"],
+                "Healthy/wk": filt["healthy_weekly_avg"],
+                "Surplus": filt[lens_surp_col],
+                "Verdict": filt["verdict"],
+            }
+            if show_all_draft_cols:
+                p_dict["Current Owner"] = filt["current_owner"]
+                p_dict["Pick vs ADP"] = filt["draft_vs_adp"]
+                p_dict["vs Pick"] = filt[pick_diff_col]
+                p_dict["GP"] = filt["games_played"]
+                p_dict["Avg FPTS"] = filt["avg_fpts"]
+                p_dict["Proj FPTS"] = filt["preseason_proj_fpts"]
+                p_dict["Healthy +/-/wk"] = filt["healthy_surplus_wk"]
+                p_dict["Injury Drag"] = filt["injury_drag_fpts"]
+                p_dict["Combined Surplus"] = filt["combined_surplus_fpts"]
+
+            p_disp = pd.DataFrame(p_dict)
+            sort_spec = {
+                "ADP Order (Default)": ("ADP", True),
+                "Draft Pick Order": ("Pick #", True),
+                "Actual Rank Now (Best First)": ("Actual Rank", True),
+                "Biggest Risers vs ADP (+)": ("vs ADP", False),
+                "Biggest Fallers vs ADP (-)": ("vs ADP", True),
+                "Biggest Steals vs Pick (+)": ("Surplus", False),
+                "Biggest Misses vs Pick (-)": ("Surplus", True),
+            }[sort_preset]
+            p_disp = p_disp.sort_values(sort_spec[0], ascending=sort_spec[1], na_position="last").reset_index(drop=True)
+
+            col_cfg_t5 = {
+                "ADP": st.column_config.NumberColumn("ADP", format="%.1f", width="small"),
+                "Actual Rank": st.column_config.NumberColumn("Rank", format="%.0f", width="small"),
+                "vs ADP": st.column_config.NumberColumn("vs ADP", format="%+.1f", width="small", help="Positive = outperforming ADP; Negative = underperforming ADP"),
+                "Pick #": st.column_config.NumberColumn("Pick", format="%d", width="small"),
+                "Rd.Pk": st.column_config.TextColumn("Rd.Pk", width="small"),
+                "Player": st.column_config.TextColumn("Player", pinned=True),
+                "Avail %": st.column_config.ProgressColumn("Avail %", min_value=0, max_value=100, format="%.0f%%", width="small"),
+                "Healthy/wk": st.column_config.NumberColumn("Hlth/wk", format="%.1f", width="small"),
+                "Surplus": st.column_config.NumberColumn("Surplus", format="%+.1f", width="small"),
+            }
+            if show_all_draft_cols:
+                col_cfg_t5.update(
+                    {
+                        "Pick vs ADP": st.column_config.NumberColumn("Pick vs ADP", format="%+.1f", width="small"),
+                        "vs Pick": st.column_config.NumberColumn("vs Pick", format="%+.1f", width="small"),
+                        "GP": st.column_config.NumberColumn("GP", format="%d", width="small"),
+                        "Avg FPTS": st.column_config.NumberColumn("Avg FPTS", format="%.1f", width="small"),
+                        "Proj FPTS": st.column_config.NumberColumn("Proj FPTS", format="%.1f", width="small"),
+                        "Healthy +/-/wk": st.column_config.NumberColumn("Hlth +/-/wk", format="%+.1f", width="small"),
+                        "Injury Drag": st.column_config.NumberColumn("Inj Drag", format="%+.1f", width="small"),
+                        "Combined Surplus": st.column_config.NumberColumn("WAR +/-", format="%+.1f", width="small"),
+                    }
+                )
+            st.dataframe(p_disp, column_config=col_cfg_t5, width="stretch", hide_index=True)
 
             col_u, col_r = st.columns([1.4, 1.0])
             with col_u:

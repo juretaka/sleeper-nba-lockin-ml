@@ -144,14 +144,24 @@ def analyze_draft(
         war_map = {}
 
     perf_df["lockin_war"] = perf_df["player_key"].map(lambda k: float(war_map.get(k, 0.0)))
+    if len(perf_df) > 0:
+        perf_missed = np.maximum(0, league_weeks - perf_df["weeks_played"].fillna(0).to_numpy(dtype=float))
+        perf_df["effective_total_fpts"] = perf_df["total_lockin_fpts"].fillna(0.0).to_numpy(dtype=float) + perf_missed * rep_ev
+    else:
+        perf_df["effective_total_fpts"] = pd.Series(dtype=float)
+
     perf_df["actual_rank_lockin"] = np.nan
     perf_df["actual_rank_healthy"] = np.nan
+    perf_df["actual_rank_combined"] = np.nan
     elig_li = perf_df["games_played"] >= 3
     if elig_li.any():
         perf_df.loc[elig_li, "actual_rank_lockin"] = perf_df.loc[elig_li, "total_lockin_fpts"].rank(
             ascending=False, method="min"
         )
         perf_df.loc[elig_li, "actual_rank_healthy"] = perf_df.loc[elig_li, "weekly_lockin_avg"].rank(
+            ascending=False, method="min"
+        )
+        perf_df.loc[elig_li, "actual_rank_combined"] = perf_df.loc[elig_li, "effective_total_fpts"].rank(
             ascending=False, method="min"
         )
 
@@ -194,6 +204,9 @@ def analyze_draft(
         drafted_by = snapshot.teams[rid].display_name if rid in snapshot.teams else f"Team {rid}"
         pick_no = int(pk_item.get("pick_no") or 0)
         rnd = int(pk_item.get("round") or 0)
+        n_teams = max(1, int(snapshot.num_teams or 10))
+        pick_in_round = ((pick_no - 1) % n_teams) + 1 if pick_no > 0 else 0
+        round_pick = f"{rnd}.{pick_in_round}" if rnd > 0 and pick_in_round > 0 else ""
 
         adp_info = adp_map.get(pid, {})
         adp_std = adp_info.get("adp_std")
@@ -208,6 +221,7 @@ def analyze_draft(
         war_val = float(perf.get("lockin_war", 0.0) or 0.0)
         act_rank_li = perf.get("actual_rank_lockin")
         act_rank_hlth = perf.get("actual_rank_healthy")
+        act_rank_comb = perf.get("actual_rank_combined")
         act_rank_pg = perf.get("actual_rank_pg")
 
         missed_wks = max(0, league_weeks - wks)
@@ -218,6 +232,8 @@ def analyze_draft(
             {
                 "pick_no": pick_no,
                 "round": rnd,
+                "pick_in_round": pick_in_round,
+                "round_pick": round_pick,
                 "drafted_by_id": rid,
                 "drafted_by": drafted_by,
                 "current_owner": owner_of_pid.get(pid, "Waivers"),
@@ -239,6 +255,7 @@ def analyze_draft(
                 "total_lockin_fpts": round(tot_li, 1),
                 "effective_total_fpts": eff_total,
                 "lockin_war": round(war_val, 1),
+                "actual_rank_combined": float(act_rank_comb) if pd.notna(act_rank_comb) else np.nan,
                 "actual_rank_lockin": float(act_rank_li) if pd.notna(act_rank_li) else np.nan,
                 "actual_rank_healthy": float(act_rank_hlth) if pd.notna(act_rank_hlth) else np.nan,
                 "actual_rank_pg": float(act_rank_pg) if pd.notna(act_rank_pg) else np.nan,
@@ -306,9 +323,20 @@ def analyze_draft(
     picks_df["fpts_vs_proj"] = np.round(picks_df["avg_fpts"] - picks_df["preseason_proj_fpts"], 2)
 
     fallback_rank = float(len(picks_df) + 25)
-    eff_rank = picks_df["actual_rank_lockin"].fillna(fallback_rank)
-    picks_df["rank_vs_pick"] = np.round(picks_df["pick_no"] - eff_rank, 1)
-    picks_df["rank_vs_adp"] = np.round(picks_df["adp_std"] - eff_rank, 1)
+    eff_rank_comb = picks_df["actual_rank_combined"].fillna(fallback_rank)
+    eff_rank_hlth = picks_df["actual_rank_healthy"].fillna(fallback_rank)
+    eff_rank_raw = picks_df["actual_rank_lockin"].fillna(fallback_rank)
+
+    picks_df["rank_vs_pick_combined"] = np.round(picks_df["pick_no"] - eff_rank_comb, 1)
+    picks_df["rank_vs_pick_healthy"] = np.round(picks_df["pick_no"] - eff_rank_hlth, 1)
+    picks_df["rank_vs_pick_raw"] = np.round(picks_df["pick_no"] - eff_rank_raw, 1)
+
+    picks_df["rank_vs_adp_combined"] = np.round(picks_df["adp_std"] - eff_rank_comb, 1)
+    picks_df["rank_vs_adp_healthy"] = np.round(picks_df["adp_std"] - eff_rank_hlth, 1)
+    picks_df["rank_vs_adp_raw"] = np.round(picks_df["adp_std"] - eff_rank_raw, 1)
+
+    picks_df["rank_vs_pick"] = picks_df["rank_vs_pick_combined"]
+    picks_df["rank_vs_adp"] = picks_df["rank_vs_adp_combined"]
 
     picks_df["verdict"] = [
         _cause_verdict(float(c), float(h) if pd.notna(h) else None, float(a), int(w))

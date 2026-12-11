@@ -307,8 +307,18 @@ def test_3_lens_draft_analyzer_separates_injury_from_talent():
     hist_df = pd.DataFrame(rows)
     res = analyze_draft(snap, hist_df, picks, adp_map, replacement_weekly_ev=18.0)
     pdf = res["picks_df"]
+    p0 = pdf[pdf["player_id"] == "p0"].iloc[0]
     p1 = pdf[pdf["player_id"] == "p1"].iloc[0]
     p2 = pdf[pdf["player_id"] == "p2"].iloc[0]
+    p3 = pdf[pdf["player_id"] == "p3"].iloc[0]
+
+    # Round.Pick notation (num_teams=2 -> #1=1.1, #2=1.2, #4=2.2)
+    assert p0["round_pick"] == "1.1"
+    assert p1["round_pick"] == "1.2"
+    assert p3["round_pick"] == "2.2"
+    assert pd.notna(p0["actual_rank_combined"])
+    assert pd.notna(p1["rank_vs_adp_combined"])
+    assert pd.notna(p1["rank_vs_adp_healthy"])
 
     # InjuredStar has 25% availability, elite healthy weekly avg (49.0 w/ 40p+50p bonuses), negative injury drag
     assert p1["availability_pct"] == 25.0
