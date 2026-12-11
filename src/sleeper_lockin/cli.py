@@ -17,6 +17,7 @@ from sleeper_lockin.engine.backtest import run_walk_forward_backtest
 from sleeper_lockin.engine.draft_analyzer import analyze_draft
 from sleeper_lockin.engine.lockin_dp import analyze_matchup
 from sleeper_lockin.engine.power_rankings import simulate_league_season
+from sleeper_lockin.engine.team_guide import build_weekly_team_guide, render_weekly_gameplan_md
 from sleeper_lockin.engine.trades import compute_ros_valuations
 from sleeper_lockin.engine.waivers import rank_waiver_targets
 from sleeper_lockin.model import LockInHybridModel
@@ -204,6 +205,17 @@ def run_daily_pipeline(
         draft_analysis=draft_analysis,
     )
 
+    guide = build_weekly_team_guide(
+        snapshot=snapshot,
+        matchup=matchup,
+        ros_df=ros_df,
+        rankings_df=rankings_df,
+        week_schedule_df=week_sched,
+    )
+    guide_path = cfg.reports_dir / "weekly_gameplan.md"
+    guide_path.write_text(render_weekly_gameplan_md(guide), encoding="utf-8")
+    outputs["weekly_gameplan"] = guide_path
+
     return {
         "snapshot": snapshot,
         "matchup": matchup,
@@ -211,6 +223,7 @@ def run_daily_pipeline(
         "ros_df": ros_df,
         "rankings_df": rankings_df,
         "draft_analysis": draft_analysis,
+        "guide": guide,
         "outputs": outputs,
     }
 
@@ -270,6 +283,11 @@ def main(argv: list[str] | None = None) -> int:
     p_draft.add_argument("--league", default=None, help="Sleeper league ID")
     p_draft.add_argument("--user", default=None, help="Sleeper display name")
 
+    p_guide = sub.add_parser("weekly-guide", help="Generate weekly team analysis & per-game expectation guide")
+    p_guide.add_argument("--league", default=None, help="Sleeper league ID")
+    p_guide.add_argument("--user", default=None, help="Sleeper display name")
+    p_guide.add_argument("--week", type=int, default=None, help="Fantasy week override")
+
     p_all = sub.add_parser("all", help="Fetch data, train, backtest, and run daily pipeline")
     p_all.add_argument("--league", default=None, help="Sleeper league ID")
     p_all.add_argument("--user", default=None, help="Sleeper display name")
@@ -302,6 +320,9 @@ def main(argv: list[str] | None = None) -> int:
         da = run_draft_report(cfg)
         print(f"Draft analyzed ({da['summary'].get('total_picks', 0)} picks) -> {cfg.reports_dir / 'draft_report.json'}")
         print(da["team_grades_df"][["draft_rank", "manager", "grade", "healthy_grade", "combined_surplus_fpts", "avg_availability_pct", "total_injury_drag_fpts", "best_steal", "biggest_bust"]].to_string(index=False))
+    elif args.command == "weekly-guide":
+        res = run_daily_pipeline(cfg, week=args.week, sync_recent_boxscores=False)
+        print(f"Weekly Guide -> {res['outputs']['weekly_gameplan']}")
     elif args.command == "all":
         counts = run_fetch_data(cfg, include_prev_season=True)
         print(f"Synced: {counts}")

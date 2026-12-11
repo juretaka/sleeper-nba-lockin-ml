@@ -20,6 +20,7 @@ from sleeper_lockin.engine.backtest import run_walk_forward_backtest
 from sleeper_lockin.engine.draft_analyzer import analyze_draft
 from sleeper_lockin.engine.lockin_dp import analyze_matchup
 from sleeper_lockin.engine.power_rankings import simulate_league_season
+from sleeper_lockin.engine.team_guide import build_weekly_team_guide, render_weekly_gameplan_md
 from sleeper_lockin.engine.trades import compute_ros_valuations, default_ros_health_prob, evaluate_trade
 from sleeper_lockin.engine.waivers import rank_waiver_targets
 from sleeper_lockin.model import LockInHybridModel
@@ -121,6 +122,33 @@ def _load_draft_and_adp(league_id: str, season: str, scoring_items: tuple[tuple[
     picks = client.get_draft_picks(str(drafts[0]["draft_id"]))
     adp_map = client.get_season_adp_projections(season, scoring=dict(scoring_items))
     return picks, adp_map
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def _cached_ros_and_rankings(league_id: str, week_override: int | None, model_path_str: str):
+    cfg = load_config(league_id=league_id)
+    snap, _, _, fut_sched, po_start, po_end = _load_snapshot_and_schedules(league_id, week_override)
+    mdl = _load_model(model_path_str)
+    logs = load_combined_game_logs(cfg)
+    ros_df = compute_ros_valuations(
+        history_df=logs,
+        future_schedule_df=fut_sched,
+        playoff_start_date=po_start,
+        playoff_end_date=po_end,
+        snapshot=snap,
+        model=mdl,
+        seed=cfg.seed,
+    )
+    client = SleeperClient(cache_dir=cfg.cache_dir)
+    pr_df = simulate_league_season(
+        snap,
+        ros_df,
+        client=client,
+        n_sims=cfg.season_sims,
+        seed=cfg.seed,
+        use_healthy_only=False,
+    )
+    return ros_df, pr_df
 
 
 def _win_gauge(win_prob: float) -> go.Figure:
@@ -271,10 +299,12 @@ def main() -> None:
             n_sims=cfg.n_sims,
             seed=cfg.seed,
         )
+    ros_df, pr_df_default = _cached_ros_and_rankings(league_id, week_override, str(cfg.model_path))
 
-    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
+    tab1, tab_guide, tab2, tab3, tab4, tab5, tab6 = st.tabs(
         [
             "🎯 Game-Day Center",
+            "📖 Weekly Guide & Slate",
             "🌊 Waivers & Streaming",
             "🔁 Trade Machine & ROS",
             "🏆 Power Rankings",
@@ -454,6 +484,226 @@ def main() -> None:
                 )
             st.dataframe(pd.DataFrame(roster_rows), width="stretch", hide_index=True)
 
+    # ------------------------------------------------------------------ TAB: WEEKLY GUIDE
+    with tab_guide:
+        guide = build_weekly_team_guide(
+            snapshot=snapshot,
+            matchup=matchup,
+            ros_df=ros_df,
+            rankings_df=pr_df_default,
+            week_schedule_df=wk_sched,
+        )
+        tp = guide["team_profile"]
+        pos = guide["posture"]
+        guide_md = render_weekly_gameplan_md(guide)
+
+        g_hdr_l, g_hdr_r = st.columns([3.5, 1.0])
+        with g_hdr_l:
+            tone_cls = "call-lock" if pos["tone"] == "favorable" else ("call-pass" if pos["tone"] == "underdog" else "call-stream")
+            pill_cls = "pill-lock" if pos["tone"] == "favorable" else ("pill-pass" if pos["tone"] == "underdog" else "pill-stream")
+            st.markdown(
+                f"""<div class="call-card {tone_cls}">
+                  <div class="call-head">
+                    <b>Weekly Posture: {html.escape(pos['label'])}</b>
+                    <span class="pill {pill_cls}">Week {guide['week']} Gameplan</span>
+                  </div>
+                  <div class="call-why">{html.escape(pos['advice'])}</div>
+                </div>""",
+                unsafe_allow_html=True,
+            )
+        with g_hdr_r:
+            st.download_button(
+                "⬇️ Download Guide (.md)",
+                data=guide_md,
+                file_name=f"weekly_guide_wk{guide['week']}_{my_team.display_name}.md",
+                mime="text/markdown",
+                width="stretch",
+            )
+
+        # Team Profile vs League Average
+        st.markdown('<div class="section-h">Team Profile vs. League Average</div>', unsafe_allow_html=True)
+        pk1, pk2, pk3, pk4 = st.columns(4)
+        pk1.metric("Remaining Open Games", f"{tp['my_open_games']} yours", f"Opp: {tp['opp_open_games']} games")
+        pk2.metric("Power Rank & Playoff%", f"#{tp['power_rank'] or '-'}", f"PO {tp['playoff_pct'] or 0:.0f}% | Title {tp['champ_pct'] or 0:.1f}%")
+        pk3.metric("Top-3 Star Share", f"{tp['star_share_pct']:.1f}%", f"Lg Avg: {tp['league_star_share_pct']:.1f}%")
+        pk4.metric("Injury Watch", f"{len(tp['injured_players'])} flagged", ", ".join(tp["injured_players"][:2]) if tp["injured_players"] else "Clean")
+
+        pc_col, sum_col = st.columns([1.4, 1.0])
+        with pc_col:
+            pos_df = pd.DataFrame(tp["pos_comparison"])
+            fig_pos = go.Figure()
+            fig_pos.add_trace(go.Bar(y=pos_df["group"], x=pos_df["team_ev"], name=my_team.display_name, orientation="h", marker_color="#38BDF8"))
+            fig_pos.add_trace(go.Bar(y=pos_df["group"], x=pos_df["league_avg_ev"], name="League Avg", orientation="h", marker_color="#475569"))
+            fig_pos.update_layout(
+                barmode="group",
+                title="Positional & Bench Strength vs. League Average (Weekly EV)",
+                height=265,
+                margin=dict(t=38, b=20, l=10, r=10),
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(17,24,39,0.5)",
+                legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+            )
+            st.plotly_chart(fig_pos, width="stretch")
+        with sum_col:
+            st.markdown(
+                f"""<div class="kpi-card">
+                  <div class="kpi-label">Roster Identity</div>
+                  <div class="kpi-sub" style="margin-top:8px;">
+                    <b>Strengths:</b> {html.escape(', '.join(tp['strengths']) if tp['strengths'] else 'Balanced across positions')}<br><br>
+                    <b>Focus / Upgrade Areas:</b> {html.escape(', '.join(tp['focus_areas']) if tp['focus_areas'] else 'No major positional holes')}<br><br>
+                    <b>Bench Avg EV:</b> {tp['bench_avg_ev']:.1f} FPTS/wk<br><br>
+                    <b>Projected Total:</b> {guide['my_proj']:.1f} (10th–90th: {guide['my_range']})
+                  </div>
+                </div>""",
+                unsafe_allow_html=True,
+            )
+
+        # Day-by-Day Slate Walkthrough
+        st.markdown('<div class="section-h">Day-by-Day Slate & Expectations</div>', unsafe_allow_html=True)
+        if guide["daily_slate"]:
+            day_labels = [f"{d['day_label']} ({d['my_starter_count']}g)" for d in guide["daily_slate"]]
+            day_tabs = st.tabs(day_labels)
+            for d_tab, d_obj in zip(day_tabs, guide["daily_slate"]):
+                with d_tab:
+                    st.caption(
+                        f"**Leverage:** {d_obj['leverage']} • **Your Starters Playing:** {d_obj['my_starter_count']} • "
+                        f"**Opponent Starters Playing:** {d_obj['opp_starter_count']}"
+                    )
+                    if d_obj["my_games"]:
+                        my_day_df = pd.DataFrame(
+                            [
+                                {
+                                    "Slot": g["slot"],
+                                    "Player": f"{g['player_name']} ({g['team']})",
+                                    "Matchup": g["matchup"],
+                                    "Pred": g["pred"],
+                                    "Floor–Ceil": g["floor_ceil"],
+                                    "Min": g["pred_min"],
+                                    "O/U": g["vegas_total"],
+                                    "DvP": g["dvpm"],
+                                    "Target": g["cutoff"],
+                                    "Context": g["tags"],
+                                }
+                                for g in d_obj["my_games"]
+                            ]
+                        )
+                        st.dataframe(
+                            my_day_df,
+                            column_config={
+                                "Slot": st.column_config.TextColumn("Slot", width="small"),
+                                "Player": st.column_config.TextColumn("Player", pinned=True),
+                                "Pred": st.column_config.NumberColumn("Pred", format="%.1f", width="small"),
+                                "Floor–Ceil": st.column_config.TextColumn("16%–84%", width="small"),
+                                "Min": st.column_config.NumberColumn("Min", format="%.0f", width="small"),
+                                "O/U": st.column_config.NumberColumn("O/U", format="%.1f", width="small"),
+                                "DvP": st.column_config.NumberColumn("DvP", format="%.2f", width="small"),
+                                "Target": st.column_config.TextColumn("DP Target", width="small"),
+                            },
+                            width="stretch",
+                            hide_index=True,
+                        )
+                    if d_obj["opp_games"]:
+                        with st.expander(f"👀 Opponent Starters on {d_obj['day_label']} ({len(d_obj['opp_games'])})", expanded=False):
+                            opp_day_df = pd.DataFrame(
+                                [
+                                    {
+                                        "Slot": g["slot"],
+                                        "Opponent Player": f"{g['player_name']} ({g['team']})",
+                                        "Matchup": g["matchup"],
+                                        "Cur": g["current_score"],
+                                        "Pred": g["pred"],
+                                        "Floor–Ceil": g["floor_ceil"],
+                                    }
+                                    for g in d_obj["opp_games"]
+                                ]
+                            )
+                            st.dataframe(opp_day_df, width="stretch", hide_index=True)
+        else:
+            st.info("No remaining games left on this week's slate.")
+
+        # Player-by-Player Per-Game Deep Dive
+        st.markdown('<div class="section-h">Player-by-Player Per-Game Deep Dive</div>', unsafe_allow_html=True)
+        p_scope = st.radio(
+            "Show Players",
+            ["Action Needed (Open / Upcoming Starters)", "All Starters", "Full Roster (Incl. Bench/IR)"],
+            horizontal=True,
+            key="guide_scope",
+        )
+        cards_filtered = guide["player_cards"]
+        if p_scope.startswith("Action"):
+            cards_filtered = [c for c in cards_filtered if c["is_starter"] and c["status"] in {"PLAYED_OPEN", "UPCOMING"}]
+        elif p_scope == "All Starters":
+            cards_filtered = [c for c in cards_filtered if c["is_starter"]]
+
+        for c in cards_filtered:
+            inj_tag = f" • {c['injury_status']}" if c["injury_status"] != "Healthy" else ""
+            rec_str = c["recommendation"]
+            p_cls = "pill-lock" if "LOCK" in rec_str else ("pill-pass" if "PASS" in rec_str else ("pill-inj" if c["status"] == "OUT" else "pill-stream"))
+            c_cls = "call-lock" if "LOCK" in rec_str else ("call-pass" if "PASS" in rec_str else ("call-inj" if c["status"] == "OUT" else "call-stream"))
+            st.markdown(
+                f"""<div class="call-card {c_cls}">
+                  <div class="call-head">
+                    <span><b>[{html.escape(c['slot'])}] {html.escape(c['player_name'])}</b> <span style="color:#94A3B8;">({html.escape(c['team'])}{html.escape(inj_tag)}) • Cur: <b>{c['current_score']:.1f}</b> • Slot EV: <b>{c['ev_total']:.1f}</b></span></span>
+                    <span class="pill {p_cls}">{html.escape(rec_str)}</span>
+                  </div>
+                  <div class="call-why">{html.escape(c['gameplan'])}</div>
+                </div>""",
+                unsafe_allow_html=True,
+            )
+            if c["games"]:
+                g_df = pd.DataFrame(
+                    [
+                        {
+                            "Game": g["label"],
+                            "Pred": g["pred"],
+                            "Floor (16%)": g["q16"],
+                            "Ceil (84%)": g["q84"],
+                            "Min": g["pred_min"],
+                            "Vegas O/U": g["vegas_total"],
+                            "Imp Team": g["implied_total"],
+                            "DvP": g["dvpm"],
+                            "Lock Cutoff": g["cutoff"],
+                            "Context": g["tags"],
+                        }
+                        for g in c["games"]
+                    ]
+                )
+                st.dataframe(
+                    g_df,
+                    column_config={
+                        "Pred": st.column_config.NumberColumn("Pred", format="%.1f", width="small"),
+                        "Floor (16%)": st.column_config.NumberColumn("Floor", format="%.1f", width="small"),
+                        "Ceil (84%)": st.column_config.NumberColumn("Ceil", format="%.1f", width="small"),
+                        "Min": st.column_config.NumberColumn("Min", format="%.0f", width="small"),
+                        "Vegas O/U": st.column_config.NumberColumn("O/U", format="%.1f", width="small"),
+                        "Imp Team": st.column_config.NumberColumn("Imp Tm", format="%.1f", width="small"),
+                        "DvP": st.column_config.NumberColumn("DvP", format="%.2f", width="small"),
+                        "Lock Cutoff": st.column_config.TextColumn("DP Cut", width="small"),
+                    },
+                    width="stretch",
+                    hide_index=True,
+                )
+
+        if guide["opp_threats"]:
+            with st.expander("🚨 Opponent Remaining Ceiling Threats", expanded=False):
+                th_df = pd.DataFrame(
+                    [
+                        {
+                            "Slot": t["slot"],
+                            "Opponent": f"{t['player_name']} ({t['team']})",
+                            "Status": t["status"],
+                            "Cur": t["current_score"],
+                            "Next Game": t["next_game"],
+                            "Next Pred": t["next_pred"],
+                            "Max Ceil": t["max_ceiling"],
+                            "Slot EV": t["ev_total"],
+                            "Rem G": t["rem_games"],
+                        }
+                        for t in guide["opp_threats"]
+                    ]
+                )
+                st.dataframe(th_df, width="stretch", hide_index=True)
+
     # ------------------------------------------------------------------ TAB 2
     with tab2:
         st.markdown('<div class="section-h">Best Legal Waiver & Streaming Adds This Week</div>', unsafe_allow_html=True)
@@ -544,17 +794,6 @@ def main() -> None:
             key="trade_lens",
         )
         use_healthy_trade = lens_trade.startswith("Healthy")
-
-        with st.spinner("Computing Healthy & Injury-Adjusted ROS + Playoff Weeks 22–24 EVs..."):
-            ros_df = compute_ros_valuations(
-                history_df=raw_df,
-                future_schedule_df=fut_sched,
-                playoff_start_date=po_start,
-                playoff_end_date=po_end,
-                snapshot=snapshot,
-                model=model,
-                seed=cfg.seed,
-            )
 
         col_a, col_b = st.columns(2)
         other_names = [n for n in team_names if n != my_team.display_name]
@@ -672,16 +911,19 @@ def main() -> None:
             horizontal=True,
             key="po_lens",
         )
-        client = SleeperClient(cache_dir=cfg.cache_dir)
-        with st.spinner("Simulating remaining regular season & 6-team playoffs..."):
-            pr_df = simulate_league_season(
-                snapshot,
-                ros_df,
-                client=client,
-                n_sims=cfg.season_sims,
-                seed=cfg.seed,
-                use_healthy_only=po_lens.startswith("Healthy"),
-            )
+        if po_lens.startswith("Healthy"):
+            client = SleeperClient(cache_dir=cfg.cache_dir)
+            with st.spinner("Simulating remaining regular season & 6-team playoffs..."):
+                pr_df = simulate_league_season(
+                    snapshot,
+                    ros_df,
+                    client=client,
+                    n_sims=cfg.season_sims,
+                    seed=cfg.seed,
+                    use_healthy_only=True,
+                )
+        else:
+            pr_df = pr_df_default
 
         p_cols = st.columns(3)
         for idx_p, r in enumerate(pr_df.head(3).itertuples(index=False)):

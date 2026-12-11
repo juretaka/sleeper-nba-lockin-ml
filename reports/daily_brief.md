@@ -1,23 +1,22 @@
 # Sleeper Lock-In Daily Brief — Week 8
-*Updated 2026-12-11 20:07 UTC | League: FBB League 🏀 (`1411447269626003456`)*
+*Updated 2026-12-11 20:24 UTC | League: FBB League 🏀 (`1411447269626003456`)*
 
 ## Matchup Outlook
-- **jiraka** (4-3): **245.1** +/- 9.7 (10th-90th: 232.7-256.6)
+- **jiraka** (4-3): **237.6** +/- 9.7 (10th-90th: 225.2-249.1)
 - **gpillai24** (3-4): **211.2** +/- 16.4 (10th-90th: 190.3-232.0)
-- **Win Probability:** **96.2%** (Projected Margin: **+33.9**)
+- **Win Probability:** **91.8%** (Projected Margin: **+26.4**)
 
 ## Lock-In Decisions (EV vs Win%-Optimal)
 | Slot | Player | Status | Current | Next Game | Next Pred | EV Cut | Win% Cut | Rec (Win% Delta) |
 |---|---|---|---|---|---:|---:|---:|---|
-| PG | Immanuel Quickley (TOR) | PLAYED_OPEN | 28.5 | 12/13 @ OKC | 21.4 | 20.5 | 18.3 | **LOCK** (+6.6%) |
-| SG | Stephon Castle (SAS) | PLAYED_OPEN | 23.0 | 12/11 @ BOS [Cup] | 21.6 | 24.7 | 21.7 | **LOCK** (+0.5%) |
-| G | Isaiah Joe (DET) | PLAYED_OPEN | 23.0 | 12/13 @ IND | 18.0 | 17.3 | 14.9 | **LOCK** (+4.8%) |
-| SF | Danny Wolf (BKN) | PLAYED_OPEN | 34.5 | 12/13 vs BOS | 15.1 | 14.5 | 13.7 | **LOCK** (+20.5%) |
-| PF | Karl-Anthony Towns (NYK) | PLAYED_OPEN | 41.0 | 12/12 @ MIA | 29.9 | 28.7 | 25.9 | **LOCK** (+12.0%) |
-| F | Jayson Tatum (BOS) | PLAYED_OPEN | 34.0 | 12/11 vs SAS [Cup] | 27.4 | 30.2 | 27.8 | **LOCK** (+3.4%) |
-| C | Wendell Carter Jr. (ORL) | PLAYED_OPEN | 21.0 | 12/12 @ PHI | 18.6 | 17.8 | 16.7 | **LOCK** (+2.3%) |
-| UTIL | Miles Bridges (PHX) | PLAYED_OPEN | 11.0 | 12/12 vs MIN | 18.0 | 17.3 | 14.8 | **PASS** (-2.6%) |
-| UTIL | Aday Mara (OKC) | PLAYED_OPEN | 19.0 | 12/13 vs TOR | 16.4 | 15.7 | 14.0 | **LOCK** (+2.7%) |
+| PG | Immanuel Quickley (TOR) | PLAYED_OPEN | 28.5 | 12/13 @ OKC | 21.4 | 20.5 | 19.0 | **LOCK** (+10.2%) |
+| SG | Stephon Castle (SAS) | PLAYED_OPEN | 23.0 | 12/11 @ BOS [Cup] | 21.6 | 24.7 | 22.6 | **LOCK** (+0.4%) |
+| G | Isaiah Joe (DET) | PLAYED_OPEN | 23.0 | 12/13 @ IND | 18.0 | 17.3 | 15.5 | **LOCK** (+7.5%) |
+| SF | Jayson Tatum (BOS) | PLAYED_OPEN | 34.0 | 12/11 vs SAS [Cup] | 27.4 | 30.2 | 28.5 | **LOCK** (+5.1%) |
+| PF | Karl-Anthony Towns (NYK) | PLAYED_OPEN | 41.0 | 12/12 @ MIA | 29.9 | 28.8 | 27.4 | **LOCK** (+16.7%) |
+| C | Wendell Carter Jr. (ORL) | PLAYED_OPEN | 21.0 | 12/12 @ PHI | 18.6 | 17.8 | 16.8 | **LOCK** (+3.7%) |
+| UTIL | Miles Bridges (PHX) | PLAYED_OPEN | 11.0 | 12/12 vs MIN | 18.0 | 17.3 | 15.1 | **PASS** (-4.7%) |
+| UTIL | Aday Mara (OKC) | PLAYED_OPEN | 19.0 | 12/13 vs TOR | 16.4 | 15.7 | 14.2 | **LOCK** (+4.4%) |
 
 ## Top Waiver & Streaming Targets
 | Player | Pos | Rem G | Rem EV | Next Wk EV | Win% Gain | Context |

@@ -9,11 +9,13 @@ from sleeper_lockin.data.espn import _parse_espn_odds, _pos_bucket
 from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
 from sleeper_lockin.engine.draft_analyzer import analyze_draft
 from sleeper_lockin.engine.lockin_dp import (
+    PlayerWeekPlan,
     optimize_lineup,
     simulate_skewed_draws,
     solve_ev_dp,
     solve_matchup_aware_cutoff,
 )
+from sleeper_lockin.engine.team_guide import build_weekly_team_guide, render_weekly_gameplan_md
 from sleeper_lockin.engine.trades import evaluate_trade
 from sleeper_lockin.features import V6_FEATURES, build_live_player_features, engineer_causal_features
 from sleeper_lockin.utils import calc_fpts_vec, normalize_name, normalize_team
@@ -329,3 +331,133 @@ def test_3_lens_draft_analyzer_separates_injury_from_talent():
     assert p2["availability_pct"] == 100.0
     assert p2["healthy_surplus_wk"] < 0.0
     assert "healthy_grade" in res["team_grades_df"].columns
+
+
+def test_weekly_team_guide_generation():
+    players_db = {
+        "p1": PlayerInfo("p1", "Guard Star", "guardstar", "NYK", ("PG",), None, "ACT"),
+        "p2": PlayerInfo("p2", "Opp Center", "oppcenter", "BOS", ("C",), None, "ACT"),
+    }
+    team_a = TeamState(1, "u1", "Alpha", 5, 2, 0, 1000, 900, ["p1"], ["p1"], [], {"p1": 23.0}, 1, 23.0)
+    team_b = TeamState(2, "u2", "Beta", 4, 3, 0, 950, 920, ["p2"], ["p2"], [], {"p2": 18.0}, 1, 18.0)
+    snap = LeagueSnapshot(
+        "L1", "Test", "2026", 8, "2026-10-20", 22, 6, 2,
+        ["PG", "C"], {}, {1: team_a, 2: team_b}, players_db, {"p1", "p2"}, [], {}
+    )
+    rng = np.random.default_rng(1)
+    p1_plan = PlayerWeekPlan(
+        player_id="p1",
+        player_name="Guard Star",
+        player_key="guardstar",
+        team="NYK",
+        positions=("PG",),
+        injury_status=None,
+        slot="PG",
+        status="PLAYED_OPEN",
+        sleeper_score=23.0,
+        remaining_games=[
+            {
+                "game_id": "g1",
+                "date": "2026-12-11",
+                "label": "12/11 vs BOS [Cup]",
+                "mu": 24.0,
+                "q16": 17.0,
+                "q84": 32.0,
+                "sd": 7.5,
+                "down_sd": 7.0,
+                "up_sd": 8.0,
+                "pred_minutes": 34.0,
+                "vegas_total": 232.0,
+                "implied_team_total": 118.0,
+                "abs_spread": 4.0,
+                "vac": 0.4,
+                "defm": 1.02,
+                "dvpm": 1.07,
+            },
+            {
+                "game_id": "g2",
+                "date": "2026-12-13",
+                "label": "12/13 @ MIA",
+                "mu": 22.0,
+                "q16": 15.0,
+                "q84": 29.0,
+                "sd": 7.0,
+                "down_sd": 7.0,
+                "up_sd": 7.0,
+                "pred_minutes": 33.0,
+                "vegas_total": 220.0,
+                "implied_team_total": 110.0,
+                "abs_spread": 2.0,
+                "vac": 0.0,
+                "defm": 0.99,
+                "dvpm": 0.98,
+            },
+        ],
+        ev_total=28.0,
+        ev_cutoff_next=28.0,
+        win_opt_cutoff=22.0,
+        p_win_lock=0.80,
+        p_win_pass=0.75,
+        win_prob_delta=0.05,
+        recommendation="LOCK",
+        draws=rng.normal(28.0, 5.0, size=1000),
+    )
+    p2_plan = PlayerWeekPlan(
+        player_id="p2",
+        player_name="Opp Center",
+        player_key="oppcenter",
+        team="BOS",
+        positions=("C",),
+        injury_status=None,
+        slot="C",
+        status="PLAYED_OPEN",
+        sleeper_score=18.0,
+        remaining_games=[
+            {
+                "game_id": "g1",
+                "date": "2026-12-11",
+                "label": "12/11 @ NYK [Cup]",
+                "mu": 22.0,
+                "q16": 15.0,
+                "q84": 30.0,
+                "sd": 7.5,
+                "down_sd": 7.0,
+                "up_sd": 8.0,
+                "pred_minutes": 31.0,
+                "vegas_total": 232.0,
+                "implied_team_total": 114.0,
+                "abs_spread": 4.0,
+                "vac": 0.0,
+                "defm": 1.0,
+                "dvpm": 1.0,
+            }
+        ],
+        ev_total=22.0,
+        ev_cutoff_next=22.0,
+        win_opt_cutoff=None,
+        p_win_lock=None,
+        p_win_pass=None,
+        win_prob_delta=None,
+        recommendation="PASS (EV)",
+        draws=rng.normal(22.0, 5.0, size=1000),
+    )
+    matchup = {
+        "my": {"team": team_a, "plans": {"p1": p1_plan}, "starter_ids": ["p1"], "bench_ids": [], "mean": 28.0, "sd": 5.0, "p10": 21.0, "p90": 35.0},
+        "opp": {"team": team_b, "plans": {"p2": p2_plan}, "starter_ids": ["p2"], "bench_ids": [], "mean": 22.0, "sd": 5.0, "p10": 15.0, "p90": 29.0},
+        "win_prob": 0.78,
+        "margin_mean": 6.0,
+        "decisions": [{"player_id": "p1", "ev_cutoff": 28.0, "win_opt_cutoff": 22.0, "win_prob_delta": 0.05, "recommendation": "LOCK"}],
+    }
+    ros_df = pd.DataFrame([
+        {"player_id": "p1", "weekly_lockin_ev": 28.0},
+        {"player_id": "p2", "weekly_lockin_ev": 22.0},
+    ])
+    guide = build_weekly_team_guide(snap, matchup, ros_df=ros_df)
+    assert "Protect the Floor" in guide["posture"]["label"]
+    assert len(guide["daily_slate"]) == 2
+    assert len(guide["player_cards"]) == 1
+    assert "NBA Cup" in guide["player_cards"][0]["games"][0]["tags"]
+    assert "Smash DvP" in guide["player_cards"][0]["games"][0]["tags"]
+    md = render_weekly_gameplan_md(guide)
+    assert "Week 8 Team Analysis & Per-Game Guide" in md
+    assert "Guard Star" in md
