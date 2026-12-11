@@ -32,6 +32,7 @@ def generate_daily_outputs(
     rankings_df: pd.DataFrame,
     reports_dir: Path,
     docs_dir: Path,
+    draft_analysis: dict[str, Any] | None = None,
 ) -> dict[str, Path]:
     """Write reports/daily_brief.md, reports/daily_brief.json, and docs/index.html."""
     reports_dir.mkdir(parents=True, exist_ok=True)
@@ -78,6 +79,12 @@ def generate_daily_outputs(
         "decisions": decisions,
         "top_waivers": waiver_df.head(10).to_dict(orient="records") if len(waiver_df) else [],
         "power_rankings": rankings_df.to_dict(orient="records") if len(rankings_df) else [],
+        "draft_summary": draft_analysis.get("summary") if draft_analysis else None,
+        "draft_grades": (
+            draft_analysis["team_grades_df"].to_dict(orient="records")
+            if draft_analysis and len(draft_analysis.get("team_grades_df", []))
+            else []
+        ),
     }
     json_path = reports_dir / "daily_brief.json"
     json_path.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
@@ -139,6 +146,32 @@ def generate_daily_outputs(
                 f"| {r.power_rank} | {r.team} | {r.record} | {r.true_weekly_ev:.1f} | {r.proj_wins:.1f} | {r.playoff_pct:.1f}% | {r.bye_pct:.1f}% | {r.champ_pct:.1f}% |"
             )
 
+    if draft_analysis and len(draft_analysis.get("team_grades_df", [])) > 0:
+        tg = draft_analysis["team_grades_df"]
+        my_grade_row = tg[tg["manager"] == my_team.display_name]
+        lines.extend(["", "## Draft & ADP Value Snapshot"])
+        if len(my_grade_row) > 0:
+            mg = my_grade_row.iloc[0]
+            lines.append(
+                f"- **{my_team.display_name} Draft Grade:** **{mg['grade']}** "
+                f"(#{int(mg['draft_rank'])} | Surplus: **{mg['total_surplus_fpts']:+.1f}** Lock-In FPTS | Hit Rate: {mg['hit_rate_pct']:.1f}%)"
+            )
+            lines.append(f"- **Best Pick:** {mg['best_steal']} | **Biggest Miss:** {mg['biggest_bust']}")
+        top_steals = draft_analysis["summary"].get("top_steals", [])[:3]
+        if top_steals:
+            steal_str = ", ".join(
+                f"{s['player_name']} (#{int(s['pick_no'])}, {s['surplus_total_fpts']:+.1f})"
+                for s in top_steals
+            )
+            lines.append(f"- **League Steals:** {steal_str}")
+        top_busts = draft_analysis["summary"].get("biggest_busts", [])[:3]
+        if top_busts:
+            bust_str = ", ".join(
+                f"{b['player_name']} (#{int(b['pick_no'])}, {b['surplus_total_fpts']:+.1f})"
+                for b in top_busts
+            )
+            lines.append(f"- **League Busts:** {bust_str}")
+
     lines.extend(
         [
             "",
@@ -199,6 +232,25 @@ def generate_daily_outputs(
         if opp_team and opp_res
         else ""
     )
+
+    draft_card_html = ""
+    if draft_analysis and len(draft_analysis.get("team_grades_df", [])) > 0:
+        tg = draft_analysis["team_grades_df"]
+        d_rows = []
+        for r in tg.itertuples(index=False):
+            hi = " class='me-row'" if r.manager == my_team.display_name else ""
+            d_rows.append(
+                f"<tr{hi}><td>{r.draft_rank}</td><td><b>{html.escape(str(r.manager))}</b></td>"
+                f"<td><b>{html.escape(str(r.grade))}</b></td><td>{r.total_surplus_fpts:+.1f}</td><td>{r.hit_rate_pct:.0f}%</td></tr>"
+            )
+        draft_card_html = f"""
+  <h2>Draft &amp; ADP Grades</h2>
+  <div class="card">
+    <table>
+      <thead><tr><th>#</th><th>Manager</th><th>Grade</th><th>Surplus</th><th>Hit%</th></tr></thead>
+      <tbody>{"".join(d_rows)}</tbody>
+    </table>
+  </div>"""
 
     html_doc = f"""<!DOCTYPE html>
 <html lang="en">
@@ -267,7 +319,7 @@ def generate_daily_outputs(
       <thead><tr><th>#</th><th>Team</th><th>Wk EV</th><th>PO%</th><th>Champ%</th></tr></thead>
       <tbody>{"".join(rank_rows_html) if rank_rows_html else "<tr><td colspan='5' class='muted'>No rankings available.</td></tr>"}</tbody>
     </table>
-  </div>
+  </div>{draft_card_html}
 </div>
 </body>
 </html>"""

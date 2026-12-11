@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from sleeper_lockin.utils import DEFAULT_SCORING, normalize_name, normalize_team
 
@@ -91,8 +91,8 @@ class SleeperClient:
         self.cache_dir = cache_dir
         self.timeout = timeout
 
-    def _get_json(self, path: str, retries: int = 3) -> Any:
-        url = f"{BASE_URL}/{path.lstrip('/')}"
+    def _get_json(self, path: str, retries: int = 3, base_url: str = BASE_URL) -> Any:
+        url = f"{base_url.rstrip('/')}/{path.lstrip('/')}"
         last_err: Exception | None = None
         for attempt in range(retries):
             try:
@@ -119,6 +119,79 @@ class SleeperClient:
 
     def get_matchups(self, league_id: str, week: int) -> list[dict[str, Any]]:
         return self._get_json(f"league/{league_id}/matchups/{week}")
+
+    def get_league_drafts(self, league_id: str) -> list[dict[str, Any]]:
+        return self._get_json(f"league/{league_id}/drafts")
+
+    def get_draft_picks(self, draft_id: str) -> list[dict[str, Any]]:
+        return self._get_json(f"draft/{draft_id}/picks")
+
+    def get_season_adp_projections(
+        self,
+        season: str,
+        scoring: Mapping[str, float] | None = None,
+        cache_ttl_hours: float = 24.0,
+    ) -> dict[str, dict[str, float | None]]:
+        """Fetch Sleeper preseason redraft ADP (`adp_std`) and preseason projected FPTS."""
+        cache_path = (
+            self.cache_dir / f"sleeper_adp_{season}.json" if self.cache_dir else None
+        )
+        raw: list[dict[str, Any]]
+        if cache_path and cache_path.exists():
+            age_hours = (time.time() - cache_path.stat().st_mtime) / 3600.0
+            if age_hours < cache_ttl_hours:
+                raw = json.loads(cache_path.read_text(encoding="utf-8"))
+            else:
+                raw = self._get_json(
+                    f"projections/nba/{season}?season_type=regular",
+                    base_url="https://api.sleeper.app",
+                )
+                cache_path.write_text(json.dumps(raw), encoding="utf-8")
+        else:
+            raw = self._get_json(
+                f"projections/nba/{season}?season_type=regular",
+                base_url="https://api.sleeper.app",
+            )
+            if cache_path:
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                cache_path.write_text(json.dumps(raw), encoding="utf-8")
+
+        sc = dict(DEFAULT_SCORING)
+        if scoring:
+            sc.update({k: float(v) for k, v in scoring.items() if v is not None})
+
+        out: dict[str, dict[str, float | None]] = {}
+        for row in raw:
+            pid = str(row.get("player_id") or "")
+            stats = row.get("stats") or {}
+            if not pid or not isinstance(stats, dict):
+                continue
+            adp_std_raw = stats.get("adp_std")
+            adp_dyn_raw = stats.get("adp_dynasty")
+            adp_std = float(adp_std_raw) if adp_std_raw is not None and float(adp_std_raw) < 900.0 else None
+            adp_dyn = float(adp_dyn_raw) if adp_dyn_raw is not None and float(adp_dyn_raw) < 900.0 else None
+
+            if "pts" in stats:
+                proj_fpts = (
+                    sc.get("pts", 0.5) * float(stats.get("pts", 0.0) or 0.0)
+                    + sc.get("reb", 1.0) * float(stats.get("reb", 0.0) or 0.0)
+                    + sc.get("ast", 1.0) * float(stats.get("ast", 0.0) or 0.0)
+                    + sc.get("stl", 2.0) * float(stats.get("stl", 0.0) or 0.0)
+                    + sc.get("blk", 2.0) * float(stats.get("blk", 0.0) or 0.0)
+                    + sc.get("to", -1.0) * float(stats.get("to", 0.0) or 0.0)
+                    + sc.get("tpm", 0.5) * float(stats.get("tpm", 0.0) or 0.0)
+                    + sc.get("dd", 1.0) * float(stats.get("dd", 0.0) or 0.0)
+                    + sc.get("td", 2.0) * float(stats.get("td", 0.0) or 0.0)
+                )
+            else:
+                proj_fpts = None
+
+            out[pid] = {
+                "adp_std": adp_std,
+                "adp_dynasty": adp_dyn,
+                "preseason_proj_fpts": round(proj_fpts, 2) if proj_fpts is not None else None,
+            }
+        return out
 
     def get_players_raw(self, cache_ttl_hours: float = 24.0) -> dict[str, dict[str, Any]]:
         cache_path = (self.cache_dir / "sleeper_players.json") if self.cache_dir else None

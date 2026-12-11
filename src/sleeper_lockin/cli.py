@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from datetime import date, datetime, timedelta
 from typing import Mapping
 
@@ -13,6 +14,7 @@ from sleeper_lockin.config import SuiteConfig, load_config
 from sleeper_lockin.data.espn import fetch_schedule_range, sync_season_game_logs
 from sleeper_lockin.data.sleeper import LeagueSnapshot, SleeperClient
 from sleeper_lockin.engine.backtest import run_walk_forward_backtest
+from sleeper_lockin.engine.draft_analyzer import analyze_draft
 from sleeper_lockin.engine.lockin_dp import analyze_matchup
 from sleeper_lockin.engine.power_rankings import simulate_league_season
 from sleeper_lockin.engine.trades import compute_ros_valuations
@@ -169,6 +171,24 @@ def run_daily_pipeline(
         seed=cfg.seed,
     )
 
+    draft_analysis = None
+    try:
+        drafts = client.get_league_drafts(cfg.league_id)
+        if drafts:
+            picks = client.get_draft_picks(str(drafts[0]["draft_id"]))
+            adp_map = client.get_season_adp_projections(
+                snapshot.season, scoring=snapshot.scoring_settings
+            )
+            draft_analysis = analyze_draft(
+                snapshot=snapshot,
+                history_df=raw_df,
+                draft_picks=picks,
+                adp_map=adp_map,
+                scoring=snapshot.scoring_settings,
+            )
+    except Exception:
+        draft_analysis = None
+
     outputs = generate_daily_outputs(
         snapshot=snapshot,
         matchup=matchup,
@@ -176,6 +196,7 @@ def run_daily_pipeline(
         rankings_df=rankings_df,
         reports_dir=cfg.reports_dir,
         docs_dir=cfg.docs_dir,
+        draft_analysis=draft_analysis,
     )
 
     return {
@@ -184,8 +205,43 @@ def run_daily_pipeline(
         "waiver_df": waiver_df,
         "ros_df": ros_df,
         "rankings_df": rankings_df,
+        "draft_analysis": draft_analysis,
         "outputs": outputs,
     }
+
+
+def run_draft_report(cfg: SuiteConfig) -> dict:
+    """Analyze league draft & ADP performance and save reports/draft_report.json."""
+    client = SleeperClient(cache_dir=cfg.cache_dir)
+    snapshot = client.get_league_snapshot(cfg.league_id)
+    drafts = client.get_league_drafts(cfg.league_id)
+    if not drafts:
+        raise RuntimeError(f"No drafts found for Sleeper league {cfg.league_id}")
+    picks = client.get_draft_picks(str(drafts[0]["draft_id"]))
+    adp_map = client.get_season_adp_projections(
+        snapshot.season, scoring=snapshot.scoring_settings
+    )
+    raw_df = load_combined_game_logs(cfg)
+    analysis = analyze_draft(
+        snapshot=snapshot,
+        history_df=raw_df,
+        draft_picks=picks,
+        adp_map=adp_map,
+        scoring=snapshot.scoring_settings,
+    )
+    cfg.reports_dir.mkdir(parents=True, exist_ok=True)
+    out_path = cfg.reports_dir / "draft_report.json"
+    out_payload = {
+        "league_id": snapshot.league_id,
+        "league_name": snapshot.league_name,
+        "season": snapshot.season,
+        "summary": analysis["summary"],
+        "team_grades": analysis["team_grades_df"].to_dict(orient="records"),
+        "round_summary": analysis["round_summary_df"].to_dict(orient="records"),
+        "undrafted_top": analysis["undrafted_df"].head(20).to_dict(orient="records"),
+    }
+    out_path.write_text(json.dumps(out_payload, indent=2, default=str), encoding="utf-8")
+    return analysis
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -203,6 +259,10 @@ def main(argv: list[str] | None = None) -> int:
     p_daily.add_argument("--user", default=None, help="Sleeper display name")
     p_daily.add_argument("--week", type=int, default=None, help="Fantasy week override")
     p_daily.add_argument("--no-sync", action="store_true", help="Skip ESPN boxscore refresh")
+
+    p_draft = sub.add_parser("draft-report", help="Analyze league draft picks vs ADP & actuals")
+    p_draft.add_argument("--league", default=None, help="Sleeper league ID")
+    p_draft.add_argument("--user", default=None, help="Sleeper display name")
 
     p_all = sub.add_parser("all", help="Fetch data, train, backtest, and run daily pipeline")
     p_all.add_argument("--league", default=None, help="Sleeper league ID")
@@ -228,6 +288,10 @@ def main(argv: list[str] | None = None) -> int:
         res = run_daily_pipeline(cfg, week=args.week, sync_recent_boxscores=not args.no_sync)
         wp = res["matchup"]["win_prob"]
         print(f"Week {res['snapshot'].week} | Win%={wp*100:.1f}% | Brief -> {res['outputs']['md']}")
+    elif args.command == "draft-report":
+        da = run_draft_report(cfg)
+        print(f"Draft analyzed ({da['summary'].get('total_picks', 0)} picks) -> {cfg.reports_dir / 'draft_report.json'}")
+        print(da["team_grades_df"][["draft_rank", "manager", "grade", "total_surplus_fpts", "hit_rate_pct", "best_steal", "biggest_bust"]].to_string(index=False))
     elif args.command == "all":
         counts = run_fetch_data(cfg, include_prev_season=True)
         print(f"Synced: {counts}")

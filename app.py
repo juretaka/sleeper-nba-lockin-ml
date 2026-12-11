@@ -14,6 +14,7 @@ from sleeper_lockin.config import load_config
 from sleeper_lockin.data.espn import fetch_schedule_range
 from sleeper_lockin.data.sleeper import SleeperClient
 from sleeper_lockin.engine.backtest import run_walk_forward_backtest
+from sleeper_lockin.engine.draft_analyzer import analyze_draft
 from sleeper_lockin.engine.lockin_dp import analyze_matchup
 from sleeper_lockin.engine.power_rankings import simulate_league_season
 from sleeper_lockin.engine.trades import compute_ros_valuations, evaluate_trade
@@ -48,6 +49,18 @@ def _load_snapshot_and_schedules(league_id: str, week_override: int | None):
     nxt_sched = fetch_schedule_range(nxt_start, nxt_end, cache_path=cfg.cache_dir / f"sched_wk_{snap.week+1}.parquet", cache_ttl_hours=6.0)
     fut_sched = fetch_schedule_range(wk_start, po_end, cache_path=cfg.cache_dir / f"sched_ros_{snap.season}.parquet", cache_ttl_hours=12.0)
     return snap, wk_sched, nxt_sched, fut_sched, po_start, po_end
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _load_draft_and_adp(league_id: str, season: str, scoring_items: tuple[tuple[str, float], ...]):
+    cfg = load_config(league_id=league_id)
+    client = SleeperClient(cache_dir=cfg.cache_dir)
+    drafts = client.get_league_drafts(league_id)
+    if not drafts:
+        return [], {}
+    picks = client.get_draft_picks(str(drafts[0]["draft_id"]))
+    adp_map = client.get_season_adp_projections(season, scoring=dict(scoring_items))
+    return picks, adp_map
 
 
 def main() -> None:
@@ -124,12 +137,13 @@ def main() -> None:
             seed=cfg.seed,
         )
 
-    tab1, tab2, tab3, tab4, tab5 = st.tabs(
+    tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
         [
             "🎯 Matchup & Lock-In",
             "🌊 Waivers & Streaming",
             "🔁 Trade & ROS",
             "🏆 Power Rankings",
+            "📋 Draft & ADP Analyzer",
             "🧪 Model & Backtest",
         ]
     )
@@ -271,6 +285,103 @@ def main() -> None:
         st.plotly_chart(fig_pr, width="stretch")
 
     with tab5:
+        st.subheader("Draft & ADP Value Analyzer")
+        with st.spinner("Loading Sleeper draft picks, ADP & season actuals..."):
+            scoring_items = tuple(sorted((k, float(v)) for k, v in snapshot.scoring_settings.items()))
+            draft_picks, adp_map = _load_draft_and_adp(league_id, snapshot.season, scoring_items)
+        if not draft_picks:
+            st.info("No completed draft found for this league.")
+        else:
+            da = analyze_draft(
+                snapshot=snapshot,
+                history_df=raw_df,
+                draft_picks=draft_picks,
+                adp_map=adp_map,
+                scoring=snapshot.scoring_settings,
+            )
+            picks_df = da["picks_df"]
+            grades_df = da["team_grades_df"]
+            undrafted_df = da["undrafted_df"]
+            round_df = da["round_summary_df"]
+
+            my_grade = grades_df[grades_df["manager"] == my_team.display_name]
+            if len(my_grade) > 0:
+                mg = my_grade.iloc[0]
+                dc1, dc2, dc3, dc4, dc5 = st.columns(5)
+                dc1.metric("Your Draft Grade", str(mg["grade"]), f"Rank #{int(mg['draft_rank'])}")
+                dc2.metric("Total Lock-In Surplus", f"{mg['total_surplus_fpts']:+.1f}", f"Avg {mg['avg_weekly_surplus']:+.2f}/wk")
+                dc3.metric("Pick Hit Rate", f"{mg['hit_rate_pct']:.1f}%", f"{mg['still_rostered_pct']:.0f}% still rostered")
+                dc4.metric("Best Steal", mg["best_steal"].split(" (")[0], mg["best_steal"].split(" (", 1)[1].rstrip(")"))
+                dc5.metric("Biggest Miss", mg["biggest_bust"].split(" (")[0], mg["biggest_bust"].split(" (", 1)[1].rstrip(")"))
+
+            ctrl_col1, ctrl_col2 = st.columns(2)
+            x_axis_mode = ctrl_col1.radio("X-Axis Comparison", ["Draft Pick #", "Sleeper ADP"], horizontal=True)
+            y_axis_mode = ctrl_col2.radio("Y-Axis Metric", ["Total Lock-In FPTS", "Weekly Lock-In Avg", "Per-Game Avg FPTS"], horizontal=True)
+
+            x_col = "pick_no" if x_axis_mode == "Draft Pick #" else "adp_std"
+            y_col = (
+                "total_lockin_fpts"
+                if y_axis_mode == "Total Lock-In FPTS"
+                else ("weekly_lockin_avg" if y_axis_mode == "Weekly Lock-In Avg" else "avg_fpts")
+            )
+            plot_df = picks_df.dropna(subset=[x_col]).copy()
+            fig_d = px.scatter(
+                plot_df,
+                x=x_col,
+                y=y_col,
+                color="surplus_total_fpts",
+                color_continuous_scale="RdYlGn",
+                color_continuous_midpoint=0.0,
+                hover_data=["player_name", "team", "drafted_by", "pick_no", "adp_std", "actual_rank_lockin", "surplus_total_fpts", "verdict"],
+                title=f"Draft Value Curve: {y_axis_mode} vs {x_axis_mode}",
+                height=420,
+            )
+            if x_col == "pick_no" and y_col in {"total_lockin_fpts", "weekly_lockin_avg"}:
+                exp_col = "expected_total_lockin" if y_col == "total_lockin_fpts" else "expected_weekly_lockin"
+                curve_df = picks_df.sort_values("pick_no")
+                fig_d.add_trace(
+                    go.Scatter(
+                        x=curve_df["pick_no"],
+                        y=curve_df[exp_col],
+                        mode="lines",
+                        name="Expected Value Curve",
+                        line=dict(color="#38bdf8", width=2.5, dash="dash"),
+                    )
+                )
+            st.plotly_chart(fig_d, width="stretch")
+
+            st.subheader("Manager Draft Report Cards")
+            st.dataframe(grades_df, width="stretch", hide_index=True)
+
+            st.subheader("Pick-by-Pick Draft & ADP Explorer")
+            f1, f2, f3 = st.columns(3)
+            mgr_filter = f1.multiselect("Filter Manager", options=sorted(picks_df["drafted_by"].unique()))
+            verd_filter = f2.multiselect("Filter Verdict", options=["League-Winner", "Steal", "Fair Value", "Underperforming", "Bust / Injured"])
+            max_r = int(picks_df["round"].max()) if len(picks_df) else 14
+            rnd_range = f3.slider("Rounds", min_value=1, max_value=max(1, max_r), value=(1, max(1, max_r)))
+
+            filt = picks_df[(picks_df["round"] >= rnd_range[0]) & (picks_df["round"] <= rnd_range[1])]
+            if mgr_filter:
+                filt = filt[filt["drafted_by"].isin(mgr_filter)]
+            if verd_filter:
+                filt = filt[filt["verdict"].isin(verd_filter)]
+            show_d_cols = [
+                "pick_no", "round", "drafted_by", "current_owner", "player_name", "team",
+                "adp_std", "draft_vs_adp", "games_played", "avg_fpts", "preseason_proj_fpts",
+                "weekly_lockin_avg", "total_lockin_fpts", "expected_total_lockin",
+                "surplus_total_fpts", "actual_rank_lockin", "rank_vs_pick", "verdict",
+            ]
+            st.dataframe(filt[show_d_cols], width="stretch", hide_index=True)
+
+            col_u, col_r = st.columns([1.4, 1.0])
+            with col_u:
+                st.subheader("Top Undrafted Gems / Waiver Breakouts")
+                st.dataframe(undrafted_df.head(20), width="stretch", hide_index=True)
+            with col_r:
+                st.subheader("Round-by-Round Value")
+                st.dataframe(round_df, width="stretch", hide_index=True)
+
+    with tab6:
         st.subheader("v5 Model Audit & Walk-Forward Backtest")
         if st.button("Run / Refresh Walk-Forward Backtest"):
             with st.spinner("Running walk-forward backtest..."):

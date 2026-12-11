@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 
 from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
+from sleeper_lockin.engine.draft_analyzer import analyze_draft
 from sleeper_lockin.engine.lockin_dp import (
     optimize_lineup,
     solve_ev_dp,
@@ -237,3 +238,77 @@ def test_bipartite_lineup_and_trade_replacement():
     tr = evaluate_trade(team_a, team_b, ["a1", "a2"], ["b1"], ros_df, snap)
     # Team A before: 25+22=47. After: 38 + replacement(18) = 56 -> +9
     assert np.isclose(tr["a_delta_weekly_ev"], 9.0)
+
+
+def test_draft_analyzer_curve_surplus_and_undrafted():
+    players_db = {
+        "p1": PlayerInfo("p1", "TopBust", "topbust", "NYK", ("C",), None, "ACT"),
+        "p2": PlayerInfo("p2", "MidFair", "midfair", "BOS", ("PG",), None, "ACT"),
+        "p3": PlayerInfo("p3", "LateSteal", "latesteal", "SAS", ("SF",), None, "ACT"),
+        "p4": PlayerInfo("p4", "WaiverGem", "waivergem", "MIA", ("SG",), None, "ACT"),
+    }
+    team_a = TeamState(1, "u1", "Alpha", 5, 2, 0, 1000, 900, ["p1", "p3"], [], [], {}, 1, 0)
+    team_b = TeamState(2, "u2", "Beta", 4, 3, 0, 950, 920, ["p2"], [], [], {}, 1, 0)
+    snap = LeagueSnapshot(
+        "L1", "Test", "2026", 4, "2026-10-20", 22, 6, 2,
+        ["PG", "SF", "C"], {}, {1: team_a, 2: team_b}, players_db, {"p1", "p2", "p3"}, ["p4"], {}
+    )
+    picks = [
+        {"pick_no": 1, "round": 1, "roster_id": 1, "player_id": "p1"},
+        {"pick_no": 2, "round": 1, "roster_id": 2, "player_id": "p2"},
+        {"pick_no": 3, "round": 2, "roster_id": 1, "player_id": "p3"},
+    ]
+    adp_map = {
+        "p1": {"adp_std": 2.0, "preseason_proj_fpts": 35.0},
+        "p2": {"adp_std": 1.0, "preseason_proj_fpts": 25.0},
+        "p3": {"adp_std": 10.0, "preseason_proj_fpts": 15.0},
+        "p4": {"adp_std": 80.0, "preseason_proj_fpts": 10.0},
+    }
+    # 3 weeks of games: p1 busts (10 pts/wk), p2 steady (25 pts/wk), p3 explodes (40 pts/wk), p4 undrafted gem (32 pts/wk)
+    dates = pd.to_datetime(["2026-10-21", "2026-10-28", "2026-11-04"])
+    rows = []
+    for d in dates:
+        for pid, pk, pname, tm, pts in [
+            ("p1", "topbust", "TopBust", "NYK", 20.0),
+            ("p2", "midfair", "MidFair", "BOS", 50.0),
+            ("p3", "latesteal", "LateSteal", "SAS", 80.0),
+            ("p4", "waivergem", "WaiverGem", "MIA", 64.0),
+        ]:
+            rows.append(
+                {
+                    "game_id": f"g_{d.strftime('%Y%m%d')}_{tm}",
+                    "game_date": d,
+                    "season": 2026,
+                    "player_id": pid,
+                    "player_name": pname,
+                    "player_key": pk,
+                    "team": tm,
+                    "opponent": "ORL",
+                    "home": 1.0,
+                    "minutes": 30.0,
+                    "pts": pts,
+                    "reb": 0.0,
+                    "ast": 0.0,
+                    "stl": 0.0,
+                    "blk": 0.0,
+                    "fg3m": 0.0,
+                    "tov": 0.0,
+                }
+            )
+    hist_df = pd.DataFrame(rows)
+    res = analyze_draft(snap, hist_df, picks, adp_map)
+    pdf = res["picks_df"]
+    assert len(pdf) == 3
+    # Isotonic expected curve must be monotonically non-increasing in pick_no
+    exp_vals = pdf.sort_values("pick_no")["expected_total_lockin"].to_numpy()
+    assert np.all(np.diff(exp_vals) <= 1e-9)
+    # LateSteal (#3, adp 10) should have positive surplus and positive draft_vs_adp
+    p3_row = pdf[pdf["player_id"] == "p3"].iloc[0]
+    assert p3_row["surplus_total_fpts"] > 0.0
+    assert p3_row["draft_vs_adp"] == 7.0
+    # TopBust (#1) should have negative surplus
+    p1_row = pdf[pdf["player_id"] == "p1"].iloc[0]
+    assert p1_row["surplus_total_fpts"] < 0.0
+    # Undrafted WaiverGem must show up in undrafted_df
+    assert "WaiverGem" in set(res["undrafted_df"]["player_name"])
+    assert len(res["team_grades_df"]) == 2

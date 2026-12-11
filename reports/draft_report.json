@@ -1,0 +1,610 @@
+{
+  "league_id": "1411447269626003456",
+  "league_name": "FBB League \ud83c\udfc0",
+  "season": "2026",
+  "summary": {
+    "total_picks": 140,
+    "top_steals": [
+      {
+        "pick_no": 36,
+        "player_name": "Jamal Murray",
+        "team": "DEN",
+        "drafted_by": "birdkicker",
+        "adp_std": 30.7,
+        "total_lockin_fpts": 271.5,
+        "surplus_total_fpts": 97.6,
+        "actual_rank_lockin": 11.0
+      },
+      {
+        "pick_no": 139,
+        "player_name": "Jakob Poeltl",
+        "team": "TOR",
+        "drafted_by": "aishika",
+        "adp_std": 118.2,
+        "total_lockin_fpts": 192.0,
+        "surplus_total_fpts": 95.6,
+        "actual_rank_lockin": 64.0
+      },
+      {
+        "pick_no": 27,
+        "player_name": "Bam Adebayo",
+        "team": "MIA",
+        "drafted_by": "lcworldpeace",
+        "adp_std": 35.7,
+        "total_lockin_fpts": 271.0,
+        "surplus_total_fpts": 91.8,
+        "actual_rank_lockin": 12.0
+      },
+      {
+        "pick_no": 42,
+        "player_name": "Franz Wagner",
+        "team": "ORL",
+        "drafted_by": "aishika",
+        "adp_std": 34.0,
+        "total_lockin_fpts": 259.0,
+        "surplus_total_fpts": 85.1,
+        "actual_rank_lockin": 14.0
+      },
+      {
+        "pick_no": 19,
+        "player_name": "Anthony Davis",
+        "team": "WAS",
+        "drafted_by": "aishika",
+        "adp_std": 15.3,
+        "total_lockin_fpts": 290.5,
+        "surplus_total_fpts": 76.3,
+        "actual_rank_lockin": 7.0
+      }
+    ],
+    "biggest_busts": [
+      {
+        "pick_no": 46,
+        "player_name": "Jimmy Butler III",
+        "team": "GSW",
+        "drafted_by": "neenahee",
+        "adp_std": 67.7,
+        "total_lockin_fpts": 0.0,
+        "surplus_total_fpts": -173.9,
+        "actual_rank_lockin": NaN
+      },
+      {
+        "pick_no": 82,
+        "player_name": "Kon Knueppel",
+        "team": "CHA",
+        "drafted_by": "aishika",
+        "adp_std": 70.6,
+        "total_lockin_fpts": -0.5,
+        "surplus_total_fpts": -162.8,
+        "actual_rank_lockin": NaN
+      },
+      {
+        "pick_no": 6,
+        "player_name": "Anthony Edwards",
+        "team": "MIN",
+        "drafted_by": "neenahee",
+        "adp_std": 6.0,
+        "total_lockin_fpts": 85.0,
+        "surplus_total_fpts": -159.6,
+        "actual_rank_lockin": 269.0
+      },
+      {
+        "pick_no": 22,
+        "player_name": "Jalen Williams",
+        "team": "OKC",
+        "drafted_by": "aishika",
+        "adp_std": 23.8,
+        "total_lockin_fpts": 20.5,
+        "surplus_total_fpts": -158.7,
+        "actual_rank_lockin": 409.0
+      },
+      {
+        "pick_no": 48,
+        "player_name": "Jalen Duren",
+        "team": "DET",
+        "drafted_by": "jiraka",
+        "adp_std": 48.2,
+        "total_lockin_fpts": 24.0,
+        "surplus_total_fpts": -149.9,
+        "actual_rank_lockin": NaN
+      }
+    ]
+  },
+  "team_grades": [
+    {
+      "draft_rank": 1,
+      "manager": "birdkicker",
+      "picks": 14,
+      "total_lockin_fpts": 2656.5,
+      "expected_total_fpts": 2404.2,
+      "total_surplus_fpts": 252.3,
+      "avg_weekly_surplus": 2.31,
+      "avg_rank_vs_pick": -26.4,
+      "hit_rate_pct": 78.6,
+      "still_rostered_pct": 100.0,
+      "kept_by_drafter_pct": 92.9,
+      "best_steal": "Jamal Murray (#36, +97.6)",
+      "biggest_bust": "Kevin Porter Jr. (#96, -118.1)",
+      "grade": "A+"
+    },
+    {
+      "draft_rank": 2,
+      "manager": "aishika",
+      "picks": 14,
+      "total_lockin_fpts": 2581.0,
+      "expected_total_fpts": 2495.0,
+      "total_surplus_fpts": 86.0,
+      "avg_weekly_surplus": 0.4,
+      "avg_rank_vs_pick": -33.9,
+      "hit_rate_pct": 64.3,
+      "still_rostered_pct": 78.6,
+      "kept_by_drafter_pct": 78.6,
+      "best_steal": "Jakob Poeltl (#139, +95.6)",
+      "biggest_bust": "Kon Knueppel (#82, -162.8)",
+      "grade": "A-"
+    },
+    {
+      "draft_rank": 3,
+      "manager": "lcworldpeace",
+      "picks": 14,
+      "total_lockin_fpts": 2473.0,
+      "expected_total_fpts": 2403.7,
+      "total_surplus_fpts": 69.3,
+      "avg_weekly_surplus": 1.47,
+      "avg_rank_vs_pick": -15.2,
+      "hit_rate_pct": 64.3,
+      "still_rostered_pct": 92.9,
+      "kept_by_drafter_pct": 92.9,
+      "best_steal": "Bam Adebayo (#27, +91.8)",
+      "biggest_bust": "Kristaps Porzi\u0146\u0123is (#134, -96.4)",
+      "grade": "A-"
+    },
+    {
+      "draft_rank": 4,
+      "manager": "wembyatt",
+      "picks": 14,
+      "total_lockin_fpts": 2516.0,
+      "expected_total_fpts": 2448.9,
+      "total_surplus_fpts": 67.1,
+      "avg_weekly_surplus": -0.36,
+      "avg_rank_vs_pick": -34.2,
+      "hit_rate_pct": 50.0,
+      "still_rostered_pct": 85.7,
+      "kept_by_drafter_pct": 85.7,
+      "best_steal": "Cooper Flagg (#12, +66.9)",
+      "biggest_bust": "Brandon Ingram (#109, -82.1)",
+      "grade": "A-"
+    },
+    {
+      "draft_rank": 5,
+      "manager": "SkilluminAdi",
+      "picks": 14,
+      "total_lockin_fpts": 2447.0,
+      "expected_total_fpts": 2404.2,
+      "total_surplus_fpts": 42.8,
+      "avg_weekly_surplus": -1.46,
+      "avg_rank_vs_pick": -38.1,
+      "hit_rate_pct": 57.1,
+      "still_rostered_pct": 100.0,
+      "kept_by_drafter_pct": 100.0,
+      "best_steal": "Ausar Thompson (#77, +74.1)",
+      "biggest_bust": "Ja Morant (#57, -79.9)",
+      "grade": "B+"
+    },
+    {
+      "draft_rank": 6,
+      "manager": "jiraka",
+      "picks": 14,
+      "total_lockin_fpts": 2375.5,
+      "expected_total_fpts": 2403.7,
+      "total_surplus_fpts": -28.2,
+      "avg_weekly_surplus": 0.12,
+      "avg_rank_vs_pick": -34.9,
+      "hit_rate_pct": 57.1,
+      "still_rostered_pct": 71.4,
+      "kept_by_drafter_pct": 71.4,
+      "best_steal": "Stephon Castle (#53, +54.1)",
+      "biggest_bust": "Jalen Duren (#48, -149.9)",
+      "grade": "B-"
+    },
+    {
+      "draft_rank": 7,
+      "manager": "gpillai24",
+      "picks": 14,
+      "total_lockin_fpts": 2399.0,
+      "expected_total_fpts": 2443.6,
+      "total_surplus_fpts": -44.6,
+      "avg_weekly_surplus": 1.61,
+      "avg_rank_vs_pick": -34.6,
+      "hit_rate_pct": 57.1,
+      "still_rostered_pct": 92.9,
+      "kept_by_drafter_pct": 78.6,
+      "best_steal": "Cedric Coward (#111, +59.9)",
+      "biggest_bust": "Paolo Banchero (#30, -140.9)",
+      "grade": "B-"
+    },
+    {
+      "draft_rank": 8,
+      "manager": "maksach",
+      "picks": 14,
+      "total_lockin_fpts": 2338.5,
+      "expected_total_fpts": 2449.5,
+      "total_surplus_fpts": -111.0,
+      "avg_weekly_surplus": 0.55,
+      "avg_rank_vs_pick": -23.8,
+      "hit_rate_pct": 71.4,
+      "still_rostered_pct": 71.4,
+      "kept_by_drafter_pct": 71.4,
+      "best_steal": "Pascal Siakam (#43, +42.6)",
+      "biggest_bust": "Kawhi Leonard (#38, -143.4)",
+      "grade": "C"
+    },
+    {
+      "draft_rank": 9,
+      "manager": "antonzheng",
+      "picks": 14,
+      "total_lockin_fpts": 2327.0,
+      "expected_total_fpts": 2471.6,
+      "total_surplus_fpts": -144.6,
+      "avg_weekly_surplus": -1.68,
+      "avg_rank_vs_pick": -54.6,
+      "hit_rate_pct": 42.9,
+      "still_rostered_pct": 100.0,
+      "kept_by_drafter_pct": 100.0,
+      "best_steal": "Naz Reid (#81, +57.1)",
+      "biggest_bust": "Jaren Jackson Jr. (#41, -135.9)",
+      "grade": "C"
+    },
+    {
+      "draft_rank": 10,
+      "manager": "neenahee",
+      "picks": 14,
+      "total_lockin_fpts": 2187.5,
+      "expected_total_fpts": 2373.3,
+      "total_surplus_fpts": -185.8,
+      "avg_weekly_surplus": 0.78,
+      "avg_rank_vs_pick": -42.3,
+      "hit_rate_pct": 57.1,
+      "still_rostered_pct": 92.9,
+      "kept_by_drafter_pct": 92.9,
+      "best_steal": "Donovan Clingan (#66, +60.1)",
+      "biggest_bust": "Jimmy Butler III (#46, -173.9)",
+      "grade": "C-"
+    }
+  ],
+  "round_summary": [
+    {
+      "round": 1,
+      "picks": 10,
+      "avg_weekly_lockin": 39.24,
+      "avg_total_lockin": 272.8,
+      "expected_total": 286.1,
+      "hit_rate_pct": 50.0
+    },
+    {
+      "round": 2,
+      "picks": 10,
+      "avg_weekly_lockin": 30.86,
+      "avg_total_lockin": 229.6,
+      "expected_total": 222.9,
+      "hit_rate_pct": 70.0
+    },
+    {
+      "round": 3,
+      "picks": 10,
+      "avg_weekly_lockin": 27.88,
+      "avg_total_lockin": 171.2,
+      "expected_total": 178.7,
+      "hit_rate_pct": 60.0
+    },
+    {
+      "round": 4,
+      "picks": 10,
+      "avg_weekly_lockin": 28.4,
+      "avg_total_lockin": 161.0,
+      "expected_total": 173.9,
+      "hit_rate_pct": 40.0
+    },
+    {
+      "round": 5,
+      "picks": 10,
+      "avg_weekly_lockin": 22.74,
+      "avg_total_lockin": 144.5,
+      "expected_total": 173.9,
+      "hit_rate_pct": 50.0
+    },
+    {
+      "round": 6,
+      "picks": 10,
+      "avg_weekly_lockin": 24.98,
+      "avg_total_lockin": 191.8,
+      "expected_total": 173.9,
+      "hit_rate_pct": 80.0
+    },
+    {
+      "round": 7,
+      "picks": 10,
+      "avg_weekly_lockin": 24.83,
+      "avg_total_lockin": 190.3,
+      "expected_total": 173.9,
+      "hit_rate_pct": 80.0
+    },
+    {
+      "round": 8,
+      "picks": 10,
+      "avg_weekly_lockin": 23.82,
+      "avg_total_lockin": 190.6,
+      "expected_total": 173.9,
+      "hit_rate_pct": 60.0
+    },
+    {
+      "round": 9,
+      "picks": 10,
+      "avg_weekly_lockin": 22.53,
+      "avg_total_lockin": 164.6,
+      "expected_total": 163.5,
+      "hit_rate_pct": 60.0
+    },
+    {
+      "round": 10,
+      "picks": 10,
+      "avg_weekly_lockin": 20.94,
+      "avg_total_lockin": 142.0,
+      "expected_total": 157.0,
+      "hit_rate_pct": 40.0
+    },
+    {
+      "round": 11,
+      "picks": 10,
+      "avg_weekly_lockin": 20.21,
+      "avg_total_lockin": 146.4,
+      "expected_total": 151.6,
+      "hit_rate_pct": 50.0
+    },
+    {
+      "round": 12,
+      "picks": 10,
+      "avg_weekly_lockin": 22.97,
+      "avg_total_lockin": 176.0,
+      "expected_total": 151.6,
+      "hit_rate_pct": 90.0
+    },
+    {
+      "round": 13,
+      "picks": 10,
+      "avg_weekly_lockin": 19.23,
+      "avg_total_lockin": 137.6,
+      "expected_total": 143.6,
+      "hit_rate_pct": 50.0
+    },
+    {
+      "round": 14,
+      "picks": 10,
+      "avg_weekly_lockin": 15.8,
+      "avg_total_lockin": 112.0,
+      "expected_total": 105.4,
+      "hit_rate_pct": 60.0
+    }
+  ],
+  "undrafted_top": [
+    {
+      "player_name": "Darius Acuff Jr.",
+      "team": "SAC",
+      "current_owner": "wembyatt",
+      "games_played": 23,
+      "avg_fpts": 23.39,
+      "weekly_lockin_avg": 28.56,
+      "total_lockin_fpts": 228.5,
+      "actual_rank_lockin": 25,
+      "adp_std": 170.1
+    },
+    {
+      "player_name": "Jeremiah Fears",
+      "team": "NOP",
+      "current_owner": "birdkicker",
+      "games_played": 25,
+      "avg_fpts": 19.48,
+      "weekly_lockin_avg": 27.25,
+      "total_lockin_fpts": 218.0,
+      "actual_rank_lockin": 36,
+      "adp_std": 162.4
+    },
+    {
+      "player_name": "Davion Mitchell",
+      "team": "MIA",
+      "current_owner": "aishika",
+      "games_played": 23,
+      "avg_fpts": 21.33,
+      "weekly_lockin_avg": 26.06,
+      "total_lockin_fpts": 208.5,
+      "actual_rank_lockin": 48,
+      "adp_std": 231.6
+    },
+    {
+      "player_name": "Moussa Diabate",
+      "team": "CHA",
+      "current_owner": "wembyatt",
+      "games_played": 19,
+      "avg_fpts": 20.79,
+      "weekly_lockin_avg": 25.81,
+      "total_lockin_fpts": 206.5,
+      "actual_rank_lockin": 51,
+      "adp_std": 186.2
+    },
+    {
+      "player_name": "Jalen Smith",
+      "team": "CHI",
+      "current_owner": "wembyatt",
+      "games_played": 20,
+      "avg_fpts": 19.62,
+      "weekly_lockin_avg": 25.75,
+      "total_lockin_fpts": 206.0,
+      "actual_rank_lockin": 52,
+      "adp_std": 211.8
+    },
+    {
+      "player_name": "Daniel Gafford",
+      "team": "DAL",
+      "current_owner": "maksach",
+      "games_played": 23,
+      "avg_fpts": 17.02,
+      "weekly_lockin_avg": 24.81,
+      "total_lockin_fpts": 198.5,
+      "actual_rank_lockin": 58,
+      "adp_std": 158.2
+    },
+    {
+      "player_name": "Daniss Jenkins",
+      "team": "DET",
+      "current_owner": "gpillai24",
+      "games_played": 23,
+      "avg_fpts": 16.72,
+      "weekly_lockin_avg": 24.12,
+      "total_lockin_fpts": 193.0,
+      "actual_rank_lockin": 61,
+      "adp_std": 261.1
+    },
+    {
+      "player_name": "Wendell Carter Jr.",
+      "team": "ORL",
+      "current_owner": "jiraka",
+      "games_played": 22,
+      "avg_fpts": 19.39,
+      "weekly_lockin_avg": 23.19,
+      "total_lockin_fpts": 185.5,
+      "actual_rank_lockin": 73,
+      "adp_std": 182.5
+    },
+    {
+      "player_name": "Ace Bailey",
+      "team": "UTA",
+      "current_owner": "maksach",
+      "games_played": 25,
+      "avg_fpts": 18.22,
+      "weekly_lockin_avg": 22.38,
+      "total_lockin_fpts": 179.0,
+      "actual_rank_lockin": 78,
+      "adp_std": 130.6
+    },
+    {
+      "player_name": "Brook Lopez",
+      "team": "LAC",
+      "current_owner": "aishika",
+      "games_played": 23,
+      "avg_fpts": 16.48,
+      "weekly_lockin_avg": 22.12,
+      "total_lockin_fpts": 177.0,
+      "actual_rank_lockin": 83,
+      "adp_std": 313.2
+    },
+    {
+      "player_name": "Ajay Mitchell",
+      "team": "OKC",
+      "current_owner": "gpillai24",
+      "games_played": 22,
+      "avg_fpts": 17.86,
+      "weekly_lockin_avg": 22.0,
+      "total_lockin_fpts": 176.0,
+      "actual_rank_lockin": 84,
+      "adp_std": 154.0
+    },
+    {
+      "player_name": "Cam Spencer",
+      "team": "MEM",
+      "current_owner": "Waivers",
+      "games_played": 25,
+      "avg_fpts": 16.74,
+      "weekly_lockin_avg": 21.88,
+      "total_lockin_fpts": 175.0,
+      "actual_rank_lockin": 87,
+      "adp_std": 273.4
+    },
+    {
+      "player_name": "De'Andre Hunter",
+      "team": "SAC",
+      "current_owner": "gpillai24",
+      "games_played": 21,
+      "avg_fpts": 15.45,
+      "weekly_lockin_avg": 21.19,
+      "total_lockin_fpts": 169.5,
+      "actual_rank_lockin": 92,
+      "adp_std": 174.4
+    },
+    {
+      "player_name": "Jonathan Kuminga",
+      "team": "MIN",
+      "current_owner": "Waivers",
+      "games_played": 24,
+      "avg_fpts": 17.6,
+      "weekly_lockin_avg": 21.12,
+      "total_lockin_fpts": 169.0,
+      "actual_rank_lockin": 96,
+      "adp_std": 198.5
+    },
+    {
+      "player_name": "Quentin Grimes",
+      "team": "LAL",
+      "current_owner": "Waivers",
+      "games_played": 22,
+      "avg_fpts": 13.23,
+      "weekly_lockin_avg": 20.69,
+      "total_lockin_fpts": 165.5,
+      "actual_rank_lockin": 99,
+      "adp_std": 155.2
+    },
+    {
+      "player_name": "Neemias Queta",
+      "team": "BOS",
+      "current_owner": "Waivers",
+      "games_played": 23,
+      "avg_fpts": 15.54,
+      "weekly_lockin_avg": 20.69,
+      "total_lockin_fpts": 165.5,
+      "actual_rank_lockin": 99,
+      "adp_std": 143.4
+    },
+    {
+      "player_name": "Brayden Burries",
+      "team": "MIL",
+      "current_owner": "jiraka",
+      "games_played": 25,
+      "avg_fpts": 15.32,
+      "weekly_lockin_avg": 20.69,
+      "total_lockin_fpts": 165.5,
+      "actual_rank_lockin": 99,
+      "adp_std": 187.8
+    },
+    {
+      "player_name": "Paul Reed",
+      "team": "DET",
+      "current_owner": "Waivers",
+      "games_played": 21,
+      "avg_fpts": 17.79,
+      "weekly_lockin_avg": 23.43,
+      "total_lockin_fpts": 164.0,
+      "actual_rank_lockin": 103,
+      "adp_std": 203.1
+    },
+    {
+      "player_name": "Dillon Brooks",
+      "team": "PHX",
+      "current_owner": "Waivers",
+      "games_played": 23,
+      "avg_fpts": 14.89,
+      "weekly_lockin_avg": 20.06,
+      "total_lockin_fpts": 160.5,
+      "actual_rank_lockin": 106,
+      "adp_std": 144.7
+    },
+    {
+      "player_name": "Derrick Jones Jr.",
+      "team": "LAC",
+      "current_owner": "Waivers",
+      "games_played": 22,
+      "avg_fpts": 14.59,
+      "weekly_lockin_avg": 19.88,
+      "total_lockin_fpts": 159.0,
+      "actual_rank_lockin": 109,
+      "adp_std": 213.2
+    }
+  ]
+}
