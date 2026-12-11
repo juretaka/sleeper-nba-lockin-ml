@@ -4,6 +4,21 @@ A complete fantasy basketball prediction, Lock-In optimal stopping, waiver/strea
 
 ---
 
+## Quick Start (Everyday Use)
+
+- **Windows 1-Click Launch:** Double-click [`start_dashboard.bat`](start_dashboard.bat) in the project folder to launch `http://127.0.0.1:8050` in your default browser (press `Ctrl+C` in the terminal window to stop the server).
+- **PowerShell Launch (already installed):**
+  ```powershell
+  .venv\Scripts\sleeper-lockin.exe serve
+  ```
+- **Different Port (if `8050` is busy):**
+  ```powershell
+  .venv\Scripts\sleeper-lockin.exe serve --port 8051
+  ```
+- **Switch Team / Week / League Live:** Use the **Team**, **Week** (`0` = current live Sleeper week), or **⚙️ League** button right in the top bar, or click **🔄 Refresh Data** to sync the latest ESPN boxscores & Vegas lines.
+
+---
+
 ## Architecture & File Map
 
 - **`src/sleeper_lockin/data/`**:
@@ -89,27 +104,56 @@ sleeper-lockin serve --port 8050
 
 ---
 
+## Configuration (`config.json` & Environment Variables)
+
+Defaults target league `1411447269626003456` and manager `jiraka`. You can override them in any of three ways (highest priority first):
+1. **Dashboard Header UI** (**Team**, **Week**, **⚙️ League** controls).
+2. **Environment Variables** (also used by GitHub Actions):
+   - `SLEEPER_LEAGUE_ID` — Sleeper league ID
+   - `SLEEPER_USERNAME` — Default manager display name
+   - `SLEEPER_SEASON` — Season string (e.g. `"2026"`)
+3. **Optional `config.json`** in the repository root:
+   ```json
+   {
+     "league_id": "1411447269626003456",
+     "username": "jiraka",
+     "season": "2026",
+     "n_sims": 40000,
+     "season_sims": 10000,
+     "seed": 2026
+   }
+   ```
+
+---
+
 ## Gemini Online & Mobile Workflow (Zero Desktop Required)
 
 Because `v6` training weights (`artifacts/model_v6.joblib`, ~174 KB) and synced Parquet logs (`data/`, ~530 KB) live in the repository, **Gemini Mobile / Gemini Tasks** and **GitHub Actions** run completely online with zero GPU needed:
 
 1. **Automated Daily Refresh (`.github/workflows/daily_update.yml`)**:
-   - Runs daily at **16:00 UTC** and **23:00 UTC** (or on demand in one tap from the GitHub Mobile app).
+   - Runs daily at **16:00 UTC** and **23:00 UTC** (or on demand in one tap from the GitHub Mobile app: **Actions → Daily Lock-In Update → Run workflow**).
    - Refreshes `reports/daily_brief.md`, `reports/daily_brief.json`, `reports/weekly_gameplan.md`, `reports/draft_report.json`, `reports/manager_history.json`, and `docs/index.html`, then commits them back to `main`.
 2. **Weekly `v6` Retrain (`.github/workflows/weekly_retrain.yml`)**:
    - Runs every Monday at **12:00 UTC** to sync fresh boxscores/Vegas lines, retrain `v6`, and update `artifacts/backtest_report.json`.
-3. **Raw URLs for Gemini Mobile / Gemini Tasks**:
+3. **Enable GitHub Pages (Static Mobile Web View)**:
+   - On GitHub, go to **Settings → Pages → Build and deployment → Deploy from a branch**, select branch **`main`** and folder **`/docs`**. Bookmark the published URL on your phone.
+4. **Raw URLs for Gemini Mobile / Gemini Tasks**:
    - Daily Lock-In Digest (Markdown): `https://raw.githubusercontent.com/juretaka/sleeper-nba-lockin-ml/main/reports/daily_brief.md`
    - Weekly Gameplan & Slate Guide: `https://raw.githubusercontent.com/juretaka/sleeper-nba-lockin-ml/main/reports/weekly_gameplan.md`
    - Structured JSON Snapshot (Matchup + Waivers + Power + Draft): `https://raw.githubusercontent.com/juretaka/sleeper-nba-lockin-ml/main/reports/daily_brief.json`
    - Manager History & Optimal-Locking JSON: `https://raw.githubusercontent.com/juretaka/sleeper-nba-lockin-ml/main/reports/manager_history.json`
    - Draft & 3-Lens ADP Report JSON: `https://raw.githubusercontent.com/juretaka/sleeper-nba-lockin-ml/main/reports/draft_report.json`
-   - GitHub Pages Mobile Dashboard (`/docs` on `main`): static dark-mode mobile snapshot at `docs/index.html`.
-   - See `GEMINI.md` for copy-paste Gemini prompt templates and exact metric definitions.
+   - Steering Context for Gemini: `https://raw.githubusercontent.com/juretaka/sleeper-nba-lockin-ml/main/GEMINI.md`
+5. **Ready-to-Paste Gemini Mobile / Gemini Tasks Prompt**:
+   > Read `https://raw.githubusercontent.com/juretaka/sleeper-nba-lockin-ml/main/GEMINI.md` and `https://raw.githubusercontent.com/juretaka/sleeper-nba-lockin-ml/main/reports/daily_brief.md` (plus `weekly_gameplan.md` if needed). Check `generated_at_utc` first, then tell me my exact LOCK/PASS calls based on `Win% Cut`, my Win% range, and top legal waiver swaps.
 
 ---
 
-## Testing
+## Troubleshooting & Testing
+
+- **"Cannot reach local server" or Simulate Lock won't update:** Your local server terminal was closed. Launch `start_dashboard.bat` (or `.venv\Scripts\sleeper-lockin.exe serve`), wait ~2 seconds, then click **Retry**.
+- **UI looks stale after pulling an update:** Hard-refresh the browser tab with `Ctrl+Shift+R`.
+- **Windows `python` opens Microsoft Store or script activation fails:** Always invoke `.venv\Scripts\python.exe`, `.venv\Scripts\pytest.exe`, or `.venv\Scripts\sleeper-lockin.exe` directly instead of bare `python`.
 
 ```powershell
 # Run full unit & FastAPI integration suite

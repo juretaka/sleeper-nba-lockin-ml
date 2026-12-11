@@ -2,6 +2,9 @@
 
 Instructions for **Gemini Mobile / Gemini Tasks** (and any cloud AI assistant) reading or running `juretaka/sleeper-nba-lockin-ml` to advise the user (`jiraka`) on Sleeper NBA Lock-In league decisions (`league_id: 1411447269626003456`).
 
+### Copy-Paste Prompt for Gemini Tasks / Gems
+> Use `https://raw.githubusercontent.com/juretaka/sleeper-nba-lockin-ml/main/GEMINI.md` as your rulebook and read `https://raw.githubusercontent.com/juretaka/sleeper-nba-lockin-ml/main/reports/daily_brief.md` (and `weekly_gameplan.md` / `manager_history.json` / `draft_report.json` as needed). Verify `generated_at_utc`, then give clear `LOCK`/`PASS` recommendations using `Win% Cut`, explain my Win% range, and highlight any legal waiver upgrades (`replaces` + `Win% Gain`).
+
 ---
 
 ## 1. Fastest Path Online (Read Pre-Computed Reports First)
