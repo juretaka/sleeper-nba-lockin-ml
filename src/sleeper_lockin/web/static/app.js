@@ -136,6 +136,7 @@
       ["Two-Sided Persistent Lock Memory", "Because Sleeper's API has no explicit is_locked flag on current-game scores, locks toggled for Your Team or Opponent persist on disk (data/lock_states.json) by league/season/week/roster and feed into Game-Day, Weekly Guide & Waivers. Expired 0-pt prior games are automatically marked UPCOMING."],
       ["Two-Stage v6 Projection Model", "Stage 1 predicts minutes from rolling role, starter status, B2B/rest & Vegas blowout spread; Stage 2 multiplies predicted minutes by smoothed efficiency + opponent Defense-vs-Position (DvP) + Vegas implied points."],
       ["Skew Dynamic Programming & Lineups", "EV Cutoff uses backward induction V[i] = E[max(Game_i, V[i+1])] using conformal 16th/84th percentile tails; Win% Cutoff optimizes H2H win probability. Starters use Hungarian bipartite assignment."],
+      ["Slot-Constrained Recourse Simulation", "Every open decision tests all legal starting slots (PG..UTIL) across 1,200 correlated scenarios re-optimizing open starters and bench flexibility vs your opponent's live distribution, adapting rankings by matchup posture (Protect Floor >=62%, Balanced EV, or Hunt Ceiling <=40%)."],
     ],
     guide: [
       ["Gameplan Posture Heuristic", "Classifies your matchup as Protect the Floor (>=62% win odds -> lock safe solid scores) vs Hunt Ceiling (<42% -> pass mid-tier scores for upside) vs Balanced DP (42%–62%)."],
@@ -514,6 +515,26 @@
     const cardsHtml = openPlayed.length
       ? openPlayed.slice(0, 6).map((d) => {
           const pillCls = d.tone === "lock" ? "badge-emerald" : "badge-amber";
+          const slotOpts = Array.isArray(d.slot_options) ? d.slot_options : [];
+          const slotStrip = slotOpts.length
+            ? `<div class="slot-compare-strip">
+                ${slotOpts.map((o) => {
+                  if (!o.available) {
+                    return `<span class="slot-chip unavail" title="${escapeHtml(o.reason || "Occupied")}">${escapeHtml(o.slot)}</span>`;
+                  }
+                  const winTxt = o.flex_win_prob != null ? ` · ${(o.flex_win_prob * 100).toFixed(1)}%` : "";
+                  const lbl = o.is_best
+                    ? `★ ${o.slot} · Flex ${o.flex_ev.toFixed(1)}${winTxt}`
+                    : `${o.slot} · ${o.flex_ev_vs_best >= 0 ? "+" : ""}${o.flex_ev_vs_best.toFixed(1)} EV`;
+                  const tip = `Posture: ${d.slot_posture_label || "Balanced EV"} | Static EV ${o.static_ev.toFixed(1)}, Flex EV ${o.flex_ev.toFixed(1)}, P10 ${o.flex_p10.toFixed(1)}, P90 ${o.flex_p90.toFixed(1)}${o.bench_rescue_pct > 0 ? ` | Bench rescue ${o.bench_rescue_pct.toFixed(0)}%` : ""}`;
+                  return `<button class="slot-chip slot-chip-btn${o.is_best ? " best" : ""}" data-pid="${escapeHtml(d.player_id)}" data-slot="${escapeHtml(o.slot)}" title="${escapeHtml(tip)}">${escapeHtml(lbl)}</button>`;
+                }).join("")}
+              </div>`
+            : "";
+          const bestSlot = d.best_lock_slot || "";
+          const btnText = bestSlot
+            ? `💾 Lock at ${bestSlot} in Sleeper`
+            : "💾 Mark Locked in Sleeper";
           return `
             <div class="call-card ${d.tone}">
               <div class="call-head">
@@ -525,9 +546,10 @@
                 <span class="badge ${pillCls}">${escapeHtml(d.pill)}</span>
               </div>
               <div class="call-why">${d.why_html}</div>
+              ${slotStrip}
               <div class="call-actions">
-                <button class="btn btn-sm sim-lock-btn" data-pid="${escapeHtml(d.player_id)}">
-                  💾 Mark Locked in Sleeper
+                <button class="btn btn-sm sim-lock-btn" data-pid="${escapeHtml(d.player_id)}" data-slot="${escapeHtml(bestSlot)}">
+                  ${escapeHtml(btnText)}
                 </button>
               </div>
             </div>`;
@@ -596,9 +618,9 @@
     Charts.renderWinGauge("#gd-gauge", data.win_prob, data.win_prob_low, data.win_prob_high, data.margin_sd);
     if (data.opp) Charts.plotMatchupDist("gd-dist-chart", data);
 
-    view.querySelectorAll(".sim-lock-btn").forEach((btn) => {
+    view.querySelectorAll(".sim-lock-btn, .slot-chip-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        persistAndReloadLock(state.myRosterId, btn.dataset.pid, true, null);
+        persistAndReloadLock(state.myRosterId, btn.dataset.pid, true, null, btn.dataset.slot || null, null);
       });
     });
     const clearMyBtn = document.getElementById("clear-my-locks-btn");
@@ -624,7 +646,7 @@
         { key: "next_pred", label: "Pred", type: "num", decimals: 1, grad: "seq", help: "v6 model projected FPTS for next game" },
         { key: "ev_cutoff", label: "EV Cut", type: "num", decimals: 1, help: "Minimum score to lock now for maximum expected weekly points" },
         { key: "win_opt_cutoff", label: "Win% Cut", type: "num", decimals: 1, help: "Matchup-aware cutoff maximizing H2H win probability" },
-        { key: "recommendation", label: "Call", type: "badge", help: "Recommended action: LOCK, PASS, LOCKED, UPCOMING, or OUT" },
+        { key: "call_display", label: "Call", type: "badge", tooltipKey: "call_tooltip", help: "Recommended action & best simulated lock slot (LOCK → SLOT, PASS, LOCKED, UPCOMING, or OUT). Hover badge to compare all eligible slots." },
         { key: "win_prob_delta_pct", label: "Win% Δ", type: "pct", signed: true, decimals: 1, grad: "div", help: "Win probability change from locking current score vs waiting" },
         { key: "next_min", label: "Min", type: "num", decimals: 1, optional: true, grad: "seq", help: "v6 Stage-1 predicted minutes" },
         { key: "vegas_total", label: "O/U", type: "num", decimals: 1, optional: true, grad: "seq", help: "Vegas Over/Under game total" },

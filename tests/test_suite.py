@@ -1067,3 +1067,63 @@ def test_same_day_lag_not_auto_locked_and_explicit_unlock_override(tmp_path):
         team, snap, hist_past, wk_sched_past, model, locked_overrides=locks_loaded, n_sims=2000, seed=42
     )
     assert res_unlocked["plans"]["castle"].status == "PLAYED_OPEN"
+
+
+def test_slot_recommendation_respects_flexibility_posture_and_occupied_slots():
+    from sleeper_lockin.data.sleeper import PlayerInfo, TeamState
+    from sleeper_lockin.engine.lockin_dp import PlayerWeekPlan, evaluate_lock_slot_options
+
+    rng = np.random.default_rng(123)
+    n_sims = 1200
+
+    # Case A: PF occupied by locked teammate; target is C/PF (cur=25);
+    # bench PG has huge ceiling draw so keeping UTIL open rescues bench PG!
+    plans_a = {
+        "locked_pf": PlayerWeekPlan("locked_pf", "Locked PF", "locked pf", "BOS", ("PF",), None, "PF", "LOCKED_USER", 34.0, [], 34.0, None, None, None, None, None, "LOCKED", np.full(n_sims, 34.0)),
+        "target_cp": PlayerWeekPlan("target_cp", "Target C/PF", "target cp", "ORL", ("C", "PF"), None, "C", "PLAYED_OPEN", 25.0, [{"mu": 18.0}], 25.0, 20.0, None, None, None, None, "LOCK", rng.normal(18.0, 5.0, n_sims)),
+        "guard_star": PlayerWeekPlan("guard_star", "Bench Guard", "bench guard", "SAS", ("PG",), None, "BN", "UPCOMING", 0.0, [{"mu": 24.0}], 24.0, None, None, None, None, None, "UPCOMING", rng.normal(24.0, 9.0, n_sims)),
+        "weak_sf": PlayerWeekPlan("weak_sf", "Weak SF", "weak sf", "MIA", ("SF",), None, "BN", "UPCOMING", 0.0, [{"mu": 19.0}], 19.0, None, None, None, None, None, "UPCOMING", rng.normal(19.0, 6.0, n_sims)),
+    }
+    team_a = TeamState(1, "u1", "MyTeam", 5, 2, 0, 1000, 900, list(plans_a.keys()), ["locked_pf", "target_cp", "weak_sf"], [], {}, 1, 59.0)
+    tot_a = plans_a["locked_pf"].draws + np.full(n_sims, 25.0) + plans_a["guard_star"].draws
+    my_res_a = {
+        "team": team_a,
+        "plans": plans_a,
+        "effective_pinned_slots": {"locked_pf": "PF"},
+        "must_start_pids": ["locked_pf"],
+        "total_draws": tot_a,
+    }
+    opp_tot = rng.normal(76.0, 6.0, n_sims)
+
+    eval_safe = evaluate_lock_slot_options("target_cp", my_res_a, ["PF", "C", "UTIL", "BN"], opp_tot=opp_tot, baseline_win_prob=0.80, n_eval_sims=n_sims)
+    assert eval_safe["posture"] == "safe"
+    assert eval_safe["posture_label"] == "Protect Floor"
+    by_slot = {o["slot"]: o for o in eval_safe["options"]}
+    assert by_slot["PF"]["available"] is False
+    # C leaves UTIL open for guard_star & weak_sf to compete -> strictly higher Flex EV than locking UTIL!
+    assert eval_safe["best_slot"] == "C"
+    assert by_slot["C"]["flex_ev"] > by_slot["UTIL"]["flex_ev"]
+
+    eval_risky = evaluate_lock_slot_options("target_cp", my_res_a, ["PF", "C", "UTIL", "BN"], opp_tot=opp_tot, baseline_win_prob=0.25, n_eval_sims=n_sims)
+    assert eval_risky["posture"] == "risky"
+    assert eval_risky["posture_label"] == "Hunt Ceiling"
+
+    # Case B: Locking PF/C at C would bench a C-only starter (EV 35), whereas locking at PF lets both start
+    plans_b = {
+        "target_pfc": PlayerWeekPlan("target_pfc", "Flex Big", "flex big", "NYK", ("PF", "C"), None, "PF", "PLAYED_OPEN", 40.0, [{"mu": 30.0}], 40.0, 32.0, None, None, None, None, "LOCK", np.full(n_sims, 40.0)),
+        "c_only": PlayerWeekPlan("c_only", "Pure Center", "pure center", "DET", ("C",), None, "C", "UPCOMING", 0.0, [{"mu": 35.0}], 35.0, None, None, None, None, None, "UPCOMING", rng.normal(35.0, 5.0, n_sims)),
+        "pf_bench": PlayerWeekPlan("pf_bench", "Bench Forward", "bench forward", "BKN", ("PF",), None, "BN", "UPCOMING", 0.0, [{"mu": 15.0}], 15.0, None, None, None, None, None, "UPCOMING", rng.normal(15.0, 4.0, n_sims)),
+    }
+    team_b = TeamState(1, "u1", "MyTeam", 5, 2, 0, 1000, 900, list(plans_b.keys()), ["target_pfc", "c_only"], [], {}, 1, 40.0)
+    my_res_b = {
+        "team": team_b,
+        "plans": plans_b,
+        "effective_pinned_slots": {},
+        "must_start_pids": [],
+        "total_draws": np.full(n_sims, 75.0),
+    }
+    eval_block = evaluate_lock_slot_options("target_pfc", my_res_b, ["PF", "C", "BN"], opp_tot=rng.normal(68.0, 8.0, n_sims), baseline_win_prob=0.52, n_eval_sims=n_sims)
+    assert eval_block["posture"] == "balanced"
+    assert eval_block["best_slot"] == "PF"
+    b_map = {o["slot"]: o for o in eval_block["options"]}
+    assert b_map["PF"]["static_ev"] > b_map["C"]["static_ev"] + 15.0

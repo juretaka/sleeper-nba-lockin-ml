@@ -110,6 +110,9 @@ def _explain_decision(d: dict[str, Any], win_prob: float | None) -> dict[str, st
     delta = d.get("win_prob_delta")
     delta_txt = f"{delta * 100:+.1f}% Win%" if delta is not None else ""
     wp_pct = (win_prob * 100.0) if win_prob is not None else 50.0
+    best_slot = d.get("best_lock_slot")
+    slot_reason = d.get("slot_reason")
+    posture_lbl = d.get("slot_posture_label")
 
     if rec == "LOCK":
         if cur is not None and float(cur) < ev_cut:
@@ -123,7 +126,10 @@ def _explain_decision(d: dict[str, Any], win_prob: float | None) -> dict[str, st
                 f"and Win%-optimal cutoff (<b>{win_cut:.1f}</b>) ahead of {html.escape(str(d.get('next_game', '')))} "
                 f"(proj <b>{float(d.get('next_pred', 0.0)):.1f}</b>)."
             )
-        return {"tone": "lock", "pill": f"LOCK {delta_txt}".strip(), "why_html": why}
+        if slot_reason:
+            why += f"<br><span class=\"call-slot-note\">{html.escape(str(slot_reason))}</span>"
+        slot_tag = f" → {best_slot}" if best_slot else ""
+        return {"tone": "lock", "pill": f"LOCK{slot_tag} {delta_txt}".strip(), "why_html": why}
 
     if rec == "PASS":
         if cur is not None and float(cur) >= ev_cut:
@@ -139,9 +145,36 @@ def _explain_decision(d: dict[str, Any], win_prob: float | None) -> dict[str, st
                 f"(68% range {float(d.get('next_q16', 0.0)):.1f}–{float(d.get('next_q84', 0.0)):.1f}); "
                 f"target <b>{win_cut:.1f}+</b> to lock."
             )
+        if best_slot:
+            why += (
+                f"<br><span class=\"call-slot-note\">If locking early, best slot: <b>{html.escape(str(best_slot))}</b>"
+                + (f" ({html.escape(str(posture_lbl))})" if posture_lbl else "")
+                + ".</span>"
+            )
         return {"tone": "pass", "pill": f"PASS {delta_txt}".strip(), "why_html": why}
 
     return {"tone": "info", "pill": rec, "why_html": ""}
+
+
+def _format_slot_tooltip(d: dict[str, Any] | None) -> str | None:
+    if not d:
+        return None
+    opts = d.get("slot_options") or []
+    if not opts:
+        return None
+    avail = [o for o in opts if o.get("available")]
+    unavail = [str(o["slot"]) for o in opts if not o.get("available")]
+    parts = [f"Posture: {d.get('slot_posture_label') or 'Balanced EV'}"]
+    for o in avail[:4]:
+        tag = " (Best)" if o.get("is_best") else ""
+        ev_diff = "" if o.get("is_best") else f" [{float(o.get('flex_ev_vs_best', 0.0)):+.1f} EV]"
+        parts.append(
+            f"{o['slot']}{tag}: Flex EV {float(o['flex_ev']):.1f} "
+            f"(P10 {float(o['flex_p10']):.0f} / P90 {float(o['flex_p90']):.0f}){ev_diff}"
+        )
+    if unavail:
+        parts.append(f"Occupied: {', '.join(unavail)}")
+    return " · ".join(parts)
 
 
 def _get_cfg(league_id: str | None = None, user: str | None = None) -> SuiteConfig:
@@ -578,6 +611,13 @@ def create_app() -> FastAPI:
                     if d
                     else ("LOCKED" if is_locked else p.recommendation)
                 )
+                best_lock_slot = d.get("best_lock_slot") if d else None
+                call_display = (
+                    f"LOCK → {best_lock_slot}"
+                    if (rec_val == "LOCK" and best_lock_slot)
+                    else rec_val
+                )
+                call_tooltip = _format_slot_tooltip(d) if d else None
                 elig_slots = eligible_slots_for_player(p.positions, snap.roster_positions)
                 rows_out.append(
                     {
@@ -603,6 +643,12 @@ def create_app() -> FastAPI:
                         "ev_cutoff": round(float(d["ev_cutoff"]), 1) if d else (round(float(p.ev_cutoff_next), 1) if p.ev_cutoff_next is not None else None),
                         "win_opt_cutoff": round(float(d["win_opt_cutoff"]), 1) if (d and d.get("win_opt_cutoff") is not None) else None,
                         "recommendation": rec_val,
+                        "call_display": call_display,
+                        "call_tooltip": call_tooltip,
+                        "best_lock_slot": best_lock_slot,
+                        "slot_posture_label": d.get("slot_posture_label") if d else None,
+                        "slot_reason": d.get("slot_reason") if d else None,
+                        "slot_options": d.get("slot_options") if d else [],
                         "win_prob_delta_pct": d["win_prob_delta_pct"] if d else None,
                         "ev_total": round(float(p.ev_total), 1),
                         "next_min": round(float(d["next_min"]), 1) if d else (round(float(next_g0["pred_minutes"]), 1) if next_g0 else None),

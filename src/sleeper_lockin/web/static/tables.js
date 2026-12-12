@@ -618,8 +618,13 @@
             } else if (col.type === "badge") {
               const txt = raw === null || raw === undefined || raw === "" ? "—" : String(raw);
               const sp = document.createElement("span");
-              sp.className = `badge ${badgeClassFor(txt)}`;
+              const tipTxt = col.tooltipKey && row[col.tooltipKey] ? String(row[col.tooltipKey]) : "";
+              sp.className = `badge ${badgeClassFor(txt)}${tipTxt ? " has-tip" : ""}`;
               sp.textContent = txt;
+              if (tipTxt) {
+                sp.addEventListener("mouseenter", () => showTooltip(sp, tipTxt));
+                sp.addEventListener("mouseleave", hideTooltip);
+              }
               td.appendChild(sp);
             } else if (col.type === "bar") {
               const n = Number(raw);

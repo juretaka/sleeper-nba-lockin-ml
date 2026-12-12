@@ -594,11 +594,267 @@ def analyze_team_week(
         "assignments": assignments,
         "starter_ids": starter_ids,
         "bench_ids": bench_ids,
+        "effective_pinned_slots": effective_pinned_slots,
+        "must_start_pids": sorted(must_start_pids),
         "total_draws": total_draws,
         "mean": float(np.mean(total_draws)),
         "sd": float(np.std(total_draws)),
         "p10": float(np.percentile(total_draws, 10)),
         "p90": float(np.percentile(total_draws, 90)),
+    }
+
+
+def _build_slot_reason(
+    best_opt: dict,
+    runner_up: dict | None,
+    posture_label: str,
+    n_avail: int,
+) -> str:
+    b_slot = str(best_opt["slot"])
+    if runner_up is None or n_avail <= 1:
+        return f"Only open legal slot ({b_slot}) under {posture_label}."
+
+    r_slot = str(runner_up["slot"])
+    st_win_diff = (
+        (best_opt["static_win_prob"] - runner_up["static_win_prob"]) * 100.0
+        if (best_opt.get("static_win_prob") is not None and runner_up.get("static_win_prob") is not None)
+        else 0.0
+    )
+    st_ev_diff = float(best_opt["static_ev"]) - float(runner_up["static_ev"])
+    fl_win_diff = (
+        (best_opt["flex_win_prob"] - runner_up["flex_win_prob"]) * 100.0
+        if (best_opt.get("flex_win_prob") is not None and runner_up.get("flex_win_prob") is not None)
+        else 0.0
+    )
+    fl_ev_diff = float(best_opt["flex_ev"]) - float(runner_up["flex_ev"])
+    p10_diff = float(best_opt["flex_p10"]) - float(runner_up["flex_p10"])
+    p90_diff = float(best_opt["flex_p90"]) - float(runner_up["flex_p90"])
+
+    if abs(st_win_diff) >= 0.25 or abs(st_ev_diff) >= 0.5:
+        parts = []
+        if abs(st_win_diff) >= 0.25:
+            parts.append(f"{st_win_diff:+.1f}% Win%")
+        if abs(st_ev_diff) >= 0.5:
+            parts.append(f"{st_ev_diff:+.1f} EV")
+        return f"Best slot: {b_slot} — avoids blocking optimal starters ({', '.join(parts)} vs {r_slot})."
+
+    if abs(fl_ev_diff) >= 0.15 or abs(fl_win_diff) >= 0.15:
+        detail = [f"{fl_ev_diff:+.1f} Flex EV"]
+        if abs(fl_win_diff) >= 0.15:
+            detail.append(f"{fl_win_diff:+.1f}% Recourse Win%")
+        if abs(p10_diff) >= 0.4 and "Floor" in posture_label:
+            detail.append(f"P10 {p10_diff:+.1f}")
+        elif abs(p90_diff) >= 0.4:
+            detail.append(f"P90 {p90_diff:+.1f}")
+        return (
+            f"Best slot: {b_slot} — keeps {r_slot} flex open for bench/upside "
+            f"({', '.join(detail)} vs {r_slot}; {posture_label})."
+        )
+
+    return f"Best slot: {b_slot} — consumes tighter position first to keep {r_slot} open ({posture_label})."
+
+
+def evaluate_lock_slot_options(
+    target_pid: str,
+    my_res: dict,
+    roster_positions: Iterable[str],
+    opp_tot: np.ndarray | None = None,
+    baseline_win_prob: float | None = None,
+    n_eval_sims: int = 1200,
+) -> dict:
+    """Simulate every legal lock slot for `target_pid` across open-roster & bench recourse scenarios."""
+    plans: dict[str, PlayerWeekPlan] = my_res["plans"]
+    target_plan = plans[target_pid]
+    team: TeamState = my_res["team"]
+    reserve_set = set(team.reserve)
+
+    if baseline_win_prob is not None and baseline_win_prob >= 0.62:
+        posture, posture_label = "safe", "Protect Floor"
+    elif baseline_win_prob is not None and baseline_win_prob <= 0.40:
+        posture, posture_label = "risky", "Hunt Ceiling"
+    else:
+        posture, posture_label = "balanced", "Balanced EV"
+
+    total_draws = my_res["total_draws"]
+    n_tot = len(total_draws)
+    m_sims = min(max(1, int(n_eval_sims)), max(1, n_tot))
+    idx_sub = (
+        np.linspace(0, n_tot - 1, num=m_sims, dtype=int)
+        if n_tot > m_sims
+        else np.arange(n_tot, dtype=int)
+    )
+    opp_sub = (
+        np.asarray(opp_tot, dtype=float)[idx_sub]
+        if opp_tot is not None and len(opp_tot) >= n_tot
+        else None
+    )
+
+    active_slots = [s for s in roster_positions if s not in {"BN", "IR", "TAXI"}]
+    non_ir_pids = [pid for pid in team.players if pid in plans and pid not in reserve_set]
+
+    base_pinned = {
+        pid: slot
+        for pid, slot in (my_res.get("effective_pinned_slots") or {}).items()
+        if pid != target_pid and pid in plans and pid not in reserve_set
+    }
+    other_must_start_all = {
+        pid
+        for pid in (my_res.get("must_start_pids") or [])
+        if pid != target_pid and pid not in base_pinned and pid in plans and pid not in reserve_set
+    }
+
+    elig_slots = eligible_slots_for_player(target_plan.positions, roster_positions)
+    options: list[dict] = []
+
+    for slot_cand in elig_slots:
+        avail = list(active_slots)
+        pinned_sum = np.zeros(len(idx_sub), dtype=float)
+        pinned_pids: set[str] = set()
+        pin_valid = True
+        test_pins = {**base_pinned, target_pid: slot_cand}
+        for ppid, pslot in test_pins.items():
+            if pslot not in avail:
+                pin_valid = False
+                break
+            avail.remove(pslot)
+            pinned_pids.add(ppid)
+            p_val = target_plan.sleeper_score if ppid == target_pid else plans[ppid].sleeper_score
+            pinned_sum += float(p_val)
+
+        if not pin_valid:
+            options.append(
+                {
+                    "slot": slot_cand,
+                    "available": False,
+                    "reason": "Occupied by another locked player",
+                }
+            )
+            continue
+
+        rem_pids = [q for q in non_ir_pids if q not in pinned_pids]
+        rem_evs = {q: plans[q].ev_total for q in rem_pids}
+        rem_pos = {q: plans[q].positions for q in rem_pids}
+        must_rem = other_must_start_all & set(rem_pids)
+
+        # 1. Static optimal lineup (apples-to-apples with baseline win odds)
+        static_assign, _ = optimize_lineup(rem_evs, avail, rem_pos, must_start_pids=must_rem)
+        static_starter_set = {q for _, q in static_assign}
+        static_draws = pinned_sum.copy()
+        for _, q in static_assign:
+            static_draws += plans[q].draws[idx_sub]
+
+        static_ev = float(np.mean(static_draws))
+        static_p10 = float(np.percentile(static_draws, 10))
+        static_p90 = float(np.percentile(static_draws, 90))
+        static_sd = float(np.std(static_draws))
+        static_wp = float(np.mean(static_draws > opp_sub)) if opp_sub is not None else None
+
+        # 2. Full stochastic slot-constrained recourse (re-optimizes open slots & bench per scenario)
+        n_s = len(avail)
+        n_p = len(rem_pids)
+        if n_s > 0 and n_p > 0:
+            inelig = np.ones((n_s, n_p), dtype=bool)
+            for i, sl in enumerate(avail):
+                alw = SLOT_ELIGIBILITY.get(sl, SLOT_ELIGIBILITY["UTIL"])
+                for j, q in enumerate(rem_pids):
+                    fpos = {str(x).upper() for x in rem_pos[q]}
+                    if sl == "UTIL" or (fpos & alw):
+                        inelig[i, j] = False
+
+            mat_draws = np.vstack([plans[q].draws[idx_sub] for q in rem_pids])
+            must_vec = np.array([1e4 if q in must_rem else 0.0 for q in rem_pids], dtype=float)
+            non_static_mask = np.array([q not in static_starter_set for q in rem_pids], dtype=bool)
+            dyn_tot = pinned_sum.copy()
+            cost = np.full((n_s, n_p), 1e6, dtype=float)
+            bench_rescue_hits = 0
+
+            for s_idx in range(len(idx_sub)):
+                cost[:] = 1e6
+                vals = -(mat_draws[:, s_idx] + must_vec)
+                for i in range(n_s):
+                    row_ok = ~inelig[i]
+                    cost[i, row_ok] = vals[row_ok]
+                ri, ci = linear_sum_assignment(cost)
+                valid_mask = cost[ri, ci] < 5e5
+                if np.any(valid_mask):
+                    chosen_cols = ci[valid_mask]
+                    dyn_tot[s_idx] += float(np.sum(mat_draws[chosen_cols, s_idx]))
+                    if np.any(non_static_mask[chosen_cols]):
+                        bench_rescue_hits += 1
+            bench_rescue_pct = 100.0 * bench_rescue_hits / max(1, len(idx_sub))
+        else:
+            dyn_tot = pinned_sum.copy()
+            bench_rescue_pct = 0.0
+
+        flex_ev = float(np.mean(dyn_tot))
+        flex_p10 = float(np.percentile(dyn_tot, 10))
+        flex_p90 = float(np.percentile(dyn_tot, 90))
+        flex_sd = float(np.std(dyn_tot))
+        flex_wp = float(np.mean(dyn_tot > opp_sub)) if opp_sub is not None else None
+
+        scarcity = len(SLOT_ELIGIBILITY.get(slot_cand, SLOT_ELIGIBILITY["UTIL"]))
+        if opp_sub is not None and static_wp is not None and flex_wp is not None:
+            if posture == "safe":
+                rank_score = 100.0 * static_wp + 100.0 * flex_wp + 0.15 * flex_p10 + 0.10 * flex_ev - 0.02 * scarcity
+            elif posture == "risky":
+                rank_score = 100.0 * static_wp + 100.0 * flex_wp + 0.15 * flex_p90 + 0.10 * flex_ev - 0.02 * scarcity
+            else:
+                rank_score = 100.0 * static_wp + 100.0 * flex_wp + 0.25 * flex_ev - 0.02 * scarcity
+        else:
+            rank_score = 1.0 * static_ev + 1.0 * flex_ev - 0.02 * scarcity
+
+        options.append(
+            {
+                "slot": slot_cand,
+                "available": True,
+                "scarcity": scarcity,
+                "static_ev": round(static_ev, 2),
+                "static_win_prob": round(static_wp, 4) if static_wp is not None else None,
+                "static_p10": round(static_p10, 1),
+                "static_p90": round(static_p90, 1),
+                "static_sd": round(static_sd, 1),
+                "flex_ev": round(flex_ev, 2),
+                "flex_win_prob": round(flex_wp, 4) if flex_wp is not None else None,
+                "flex_p10": round(flex_p10, 1),
+                "flex_p90": round(flex_p90, 1),
+                "flex_sd": round(flex_sd, 1),
+                "bench_rescue_pct": round(bench_rescue_pct, 1),
+                "rank_score": rank_score,
+            }
+        )
+
+    avail_opts = [o for o in options if o["available"]]
+    avail_opts.sort(key=lambda o: o["rank_score"], reverse=True)
+    unavail_opts = [o for o in options if not o["available"]]
+
+    best_opt = avail_opts[0] if avail_opts else None
+    runner_up = avail_opts[1] if len(avail_opts) > 1 else None
+    for idx_o, o in enumerate(avail_opts):
+        o["is_best"] = idx_o == 0
+        o["ev_vs_best"] = round(float(o["static_ev"]) - float(best_opt["static_ev"]), 2) if best_opt else 0.0
+        o["flex_ev_vs_best"] = round(float(o["flex_ev"]) - float(best_opt["flex_ev"]), 2) if best_opt else 0.0
+        o["win_vs_best_pct"] = (
+            round((float(o["flex_win_prob"]) - float(best_opt["flex_win_prob"])) * 100.0, 2)
+            if (best_opt and o.get("flex_win_prob") is not None and best_opt.get("flex_win_prob") is not None)
+            else None
+        )
+        o["p10_vs_best"] = round(float(o["flex_p10"]) - float(best_opt["flex_p10"]), 1) if best_opt else 0.0
+        o["p90_vs_best"] = round(float(o["flex_p90"]) - float(best_opt["flex_p90"]), 1) if best_opt else 0.0
+        o.pop("rank_score", None)
+
+    best_slot = str(best_opt["slot"]) if best_opt else None
+    slot_reason = (
+        _build_slot_reason(best_opt, runner_up, posture_label, len(avail_opts))
+        if best_opt
+        else "All eligible slots occupied by other locked players."
+    )
+
+    return {
+        "best_slot": best_slot,
+        "posture": posture,
+        "posture_label": posture_label,
+        "reason": slot_reason,
+        "options": avail_opts + unavail_opts,
     }
 
 
@@ -687,6 +943,15 @@ def analyze_matchup(
         plan.win_prob_delta = ma["win_prob_delta"]
         if plan.status == "PLAYED_OPEN":
             plan.recommendation = str(ma["recommendation"])
+            slot_eval = evaluate_lock_slot_options(
+                pid,
+                my_res,
+                snapshot.roster_positions,
+                opp_tot=opp_tot,
+                baseline_win_prob=win_prob,
+            )
+        else:
+            slot_eval = None
 
         g0 = plan.remaining_games[0]
         decisions.append(
@@ -715,6 +980,11 @@ def analyze_matchup(
                 "p_win_pass": ma["p_win_pass"],
                 "win_prob_delta": ma["win_prob_delta"],
                 "recommendation": plan.recommendation,
+                "best_lock_slot": slot_eval["best_slot"] if slot_eval else None,
+                "slot_posture": slot_eval["posture"] if slot_eval else None,
+                "slot_posture_label": slot_eval["posture_label"] if slot_eval else None,
+                "slot_reason": slot_eval["reason"] if slot_eval else None,
+                "slot_options": slot_eval["options"] if slot_eval else [],
             }
         )
 
