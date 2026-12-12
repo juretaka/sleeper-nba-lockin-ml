@@ -4,5 +4,6 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 data/cache/
+data/lock_states.json
 *.tmp
 .DS_Store

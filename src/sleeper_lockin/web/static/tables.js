@@ -94,6 +94,7 @@
     if (!t || t === "—" || t === "-") return "badge-slate";
     if (
       t.includes("LOCK") && !t.includes("PASS") ||
+      t === "SAVED" ||
       t === "MUST START" ||
       t === "ELITE" ||
       t.includes("STEAL") ||
@@ -102,11 +103,11 @@
     ) return "badge-emerald";
     if (
       t === "A-" || t === "B+" || t === "B" ||
-      t === "UPCOMING" || t === "WATCH" || t.includes("FAIR")
+      t === "AUTO" || t === "UPCOMING" || t === "WATCH" || t.includes("FAIR")
     ) return "badge-cyan";
     if (
       t.includes("PASS") && t.includes("LOCK") ||
-      t === "HOLD" || t === "WAIT" || t === "DTD" || t === "GTD" ||
+      t === "OPEN" || t === "HOLD" || t === "WAIT" || t === "DTD" || t === "GTD" ||
       t === "QUESTIONABLE" || t.startsWith("INJ") || t === "B-" || t === "C+" || t === "C" || t === "PLAYED_OPEN"
     ) return "badge-amber";
     if (
@@ -563,9 +564,14 @@
               cb.type = "checkbox";
               cb.className = "st-checkbox";
               cb.checked = Boolean(raw);
+              const isLockedOut = Boolean(col.disabledKey && row[col.disabledKey]);
+              if (isLockedOut) {
+                cb.disabled = true;
+                cb.title = "Auto-locked by Sleeper (week finished or earlier game locked)";
+              }
               cb.addEventListener("change", () => {
                 if (typeof opts.onCheckboxChange === "function") {
-                  opts.onCheckboxChange(row, cb.checked);
+                  opts.onCheckboxChange(row, cb.checked, cb);
                 }
               });
               td.appendChild(cb);

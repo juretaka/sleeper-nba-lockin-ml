@@ -585,14 +585,30 @@ def test_web_api_endpoints_and_static_assets():
     user = boot["selected_user"]
     partner = next(t["display_name"] for t in boot["teams"] if t["display_name"] != user)
 
-    # Core analytical endpoints
-    r_matchup = client.post("/api/matchup", json={"user": user, "locked_overrides": {}})
+    # Core analytical endpoints + persistent two-sided locks
+    r_locks_init = client.get("/api/locks")
+    assert r_locks_init.status_code == 200
+    assert "locks_by_roster" in r_locks_init.json()
+
+    r_matchup = client.post("/api/matchup", json={"user": user, "locked_overrides": {}, "opp_locked_overrides": {}})
     assert r_matchup.status_code == 200
     m_json = r_matchup.json()
     assert "decisions" in m_json and "lineup" in m_json
+    assert "my_lock_rows" in m_json and "opp_lock_rows" in m_json
     if m_json.get("win_prob") is not None:
         assert "win_prob_low" in m_json and "win_prob_high" in m_json and "margin_sd" in m_json
         assert 0.0 <= m_json["win_prob_low"] <= m_json["win_prob"] <= m_json["win_prob_high"] <= 1.0
+
+    # Test PUT -> GET -> DELETE on /api/locks for my_roster_id
+    my_rid = m_json["my_roster_id"]
+    if m_json["my_lock_rows"]:
+        test_pid = m_json["my_lock_rows"][0]["player_id"]
+        was_saved = bool(m_json["my_saved_locks"].get(test_pid, False))
+        r_put = client.put("/api/locks", json={"roster_id": my_rid, "player_id": test_pid, "locked": True})
+        assert r_put.status_code == 200
+        assert r_put.json()["locks_by_roster"][str(my_rid)][str(test_pid)] is True
+        # Clean up / restore
+        client.put("/api/locks", json={"roster_id": my_rid, "player_id": test_pid, "locked": True if was_saved else None})
 
     r_guide = client.post("/api/guide", json={"user": user, "locked_overrides": {}})
     assert r_guide.status_code == 200
@@ -749,3 +765,75 @@ def test_core_imports_without_web_frameworks():
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert proc.returncode == 0, f"STDERR: {proc.stderr}"
     assert "HEADLESS_OK" in proc.stdout
+
+
+def test_lock_state_store_persistence_and_opp_overrides(tmp_path):
+    from sleeper_lockin.config import load_config
+    from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
+    from sleeper_lockin.engine.lockin_dp import analyze_matchup
+    from sleeper_lockin.lock_store import LockStateStore
+    from sleeper_lockin.model import LockInHybridModel
+
+    # 1. Disk persistence across separate LockStateStore instances
+    store_path = tmp_path / "lock_states.json"
+    store_a = LockStateStore(store_path)
+    store_a.set_player_lock("L1", "2026", 8, 1, "p1", True)
+    store_a.set_player_lock("L1", "2026", 8, 2, "p2", True)
+
+    store_b = LockStateStore(store_path)
+    assert store_b.get_roster_locks("L1", "2026", 8, 1) == {"p1": True}
+    assert store_b.get_roster_locks("L1", "2026", 8, 2) == {"p2": True}
+    store_b.set_player_lock("L1", "2026", 8, 1, "p1", None)
+    assert store_b.get_roster_locks("L1", "2026", 8, 1) == {}
+    store_b.clear_roster_locks("L1", "2026", 8, roster_id=2)
+    assert store_b.get_week_locks("L1", "2026", 8) == {}
+
+    # 2. Expired/passed prior game (sleeper_pts=0.0) classifies UPCOMING + opp locks collapse opp variance
+    cfg = load_config()
+    if not cfg.model_path.exists():
+        pytest.skip("model_v6 artifact not present")
+    model = LockInHybridModel.load(cfg.model_path)
+
+    players_db = {
+        "p_my": PlayerInfo("p_my", "My Guard", "my guard", "NYK", ("PG",), None, "ACT"),
+        "p_opp": PlayerInfo("p_opp", "Opp Big", "opp big", "BOS", ("C",), None, "ACT"),
+    }
+    team_my = TeamState(
+        roster_id=1, owner_id="u1", display_name="MyTeam", wins=4, losses=3, ties=0, fpts=1000.0, fpts_against=950.0,
+        players=["p_my"], starters=["p_my"], reserve=[], players_points={"p_my": 0.0},
+        matchup_id=1, points=0.0,
+    )
+    team_opp = TeamState(
+        roster_id=2, owner_id="u2", display_name="OppTeam", wins=4, losses=3, ties=0, fpts=1000.0, fpts_against=950.0,
+        players=["p_opp"], starters=["p_opp"], reserve=[], players_points={"p_opp": 45.0},
+        matchup_id=1, points=45.0,
+    )
+    snap = LeagueSnapshot(
+        league_id="L1", league_name="Test", season="2026", week=8, num_teams=2,
+        playoff_week_start=20, playoff_teams=2, season_start_date="2026-10-20",
+        roster_positions=["PG", "C"], scoring_settings={"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5},
+        teams={1: team_my, 2: team_opp}, players_db=players_db, rostered_ids={"p_my", "p_opp"},
+        free_agent_ids=[], injured_out_keys_by_team={},
+    )
+    hist_df = pd.DataFrame([
+        # Earlier week-8 game for p_my that Sleeper already passed/cleared (players_points=0.0!)
+        {"game_id": "g_past1", "game_date": "2026-12-08", "season": 2026, "player_id": "p_my", "player_name": "My Guard", "player_key": "my guard", "team": "NYK", "opponent": "DET", "home": 1.0, "minutes": 32, "pts": 22, "reb": 4, "ast": 6, "stl": 1, "blk": 0, "fg3m": 2, "tov": 2, "fgm": 8, "fga": 16, "ftm": 4, "fta": 5, "pos_bucket": "G", "starter": 1, "vegas_total": 222.0, "team_spread": -3.0},
+        {"game_id": "g_past2", "game_date": "2026-12-09", "season": 2026, "player_id": "p_opp", "player_name": "Opp Big", "player_key": "opp big", "team": "BOS", "opponent": "MIA", "home": 1.0, "minutes": 34, "pts": 44, "reb": 12, "ast": 4, "stl": 1, "blk": 2, "fg3m": 2, "tov": 2, "fgm": 16, "fga": 26, "ftm": 10, "fta": 12, "pos_bucket": "C", "starter": 1, "vegas_total": 220.0, "team_spread": -4.0},
+    ])
+    wk_sched = pd.DataFrame([
+        {"game_id": "g_past1", "game_date": pd.Timestamp("2026-12-08"), "team": "NYK", "opponent": "DET", "home": 1.0, "completed": True, "is_nba_cup": False, "vegas_total": 222.0, "team_spread": -3.0},
+        {"game_id": "g_past2", "game_date": pd.Timestamp("2026-12-09"), "team": "BOS", "opponent": "MIA", "home": 1.0, "completed": True, "is_nba_cup": False, "vegas_total": 220.0, "team_spread": -4.0},
+        {"game_id": "g_fut1", "game_date": pd.Timestamp("2026-12-12"), "team": "NYK", "opponent": "ORL", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 218.0, "team_spread": -2.0},
+        {"game_id": "g_fut2", "game_date": pd.Timestamp("2026-12-12"), "team": "BOS", "opponent": "CHA", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 224.0, "team_spread": -6.0},
+    ])
+
+    res_open = analyze_matchup(team_my, team_opp, snap, hist_df, wk_sched, model, n_sims=2000, seed=42)
+    assert res_open["my"]["plans"]["p_my"].status == "UPCOMING"
+    assert res_open["opp"]["plans"]["p_opp"].status == "PLAYED_OPEN"
+
+    res_opp_locked = analyze_matchup(
+        team_my, team_opp, snap, hist_df, wk_sched, model, opp_locked_overrides={"p_opp": True}, n_sims=2000, seed=42
+    )
+    assert res_opp_locked["opp"]["plans"]["p_opp"].status == "LOCKED_USER"
+    assert res_opp_locked["opp"]["mean"] == 45.0
+    assert res_opp_locked["opp"]["sd"] == 0.0

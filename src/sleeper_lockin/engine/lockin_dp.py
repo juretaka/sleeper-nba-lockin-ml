@@ -362,7 +362,7 @@ def analyze_team_week(
             matches_last = abs(sleeper_pts - played_scores[-1]) <= 0.25
             matches_earlier = any(abs(sleeper_pts - s) <= 0.25 for s in played_scores[:-1])
             status = "LOCKED_EARLIER" if (matches_earlier and not matches_last) else "PLAYED_OPEN"
-        elif sleeper_pts > 0 or len(played_scores) >= 1:
+        elif sleeper_pts > 0:
             status = "PLAYED_OPEN"
         elif p_play_val == 0.0 and sleeper_pts == 0.0:
             status = "OUT"
@@ -468,6 +468,7 @@ def analyze_matchup(
     week_schedule_df: pd.DataFrame,
     model: LockInHybridModel,
     locked_overrides: Mapping[str, bool] | None = None,
+    opp_locked_overrides: Mapping[str, bool] | None = None,
     n_sims: int = 40_000,
     seed: int = 2026,
 ) -> dict:
@@ -506,6 +507,7 @@ def analyze_matchup(
         history_df,
         week_schedule_df,
         model,
+        locked_overrides=opp_locked_overrides,
         n_sims=n_sims,
         seed=seed + 100,
         game_shock_map=game_shock_map,

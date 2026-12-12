@@ -11,7 +11,10 @@
     week: 0,
     bootstrap: null,
     activeTab: "gameday",
-    lockedOverrides: {},
+    myLocks: {},
+    oppLocks: {},
+    myRosterId: null,
+    oppRosterId: null,
     simBusy: false,
     cache: {},
     // Tab-specific UI states
@@ -130,9 +133,9 @@
   const METHODOLOGIES = {
     gameday: [
       ["NYT-Style Win Odds & Range", "40,000 correlated Monte Carlo matchup draws simulate your roster vs opponent using shared NBA game shock (rho=0.20) plus asymmetric Skew-Normal outcomes. Likely Range = Win% under a +/-0.35 * margin SD regime shift."],
+      ["Two-Sided Persistent Lock Memory", "Because Sleeper's API has no explicit is_locked flag on current-game scores, locks toggled for Your Team or Opponent persist on disk (data/lock_states.json) by league/season/week/roster and feed into Game-Day, Weekly Guide & Waivers. Expired 0-pt prior games are automatically marked UPCOMING."],
       ["Two-Stage v6 Projection Model", "Stage 1 predicts minutes from rolling role, starter status, B2B/rest & Vegas blowout spread; Stage 2 multiplies predicted minutes by smoothed efficiency + opponent Defense-vs-Position (DvP) + Vegas implied points."],
-      ["Skew Dynamic Programming Cutoffs", "EV Cutoff uses backward induction V[i] = E[max(Game_i, V[i+1])] using conformal 16th/84th percentile tails. Win% Cutoff finds the exact threshold q(-diff, P_win_pass) optimizing H2H win probability."],
-      ["Optimal Lineup Assignment", "Players are assigned to legal Sleeper starter slots (PG, SG, G, SF, PF, F, C, UTIL, UTIL) via the Hungarian bipartite solver maximizing weekly Lock-In EV."],
+      ["Skew Dynamic Programming & Lineups", "EV Cutoff uses backward induction V[i] = E[max(Game_i, V[i+1])] using conformal 16th/84th percentile tails; Win% Cutoff optimizes H2H win probability. Starters use Hungarian bipartite assignment."],
     ],
     guide: [
       ["Gameplan Posture Heuristic", "Classifies your matchup as Protect the Floor (>=62% win odds -> lock safe solid scores) vs Hunt Ceiling (<42% -> pass mid-tier scores for upside) vs Balanced DP (42%–62%)."],
@@ -280,9 +283,32 @@
     }
   }
 
+  function invalidateLockDependentCaches() {
+    Object.keys(state.cache).forEach((k) => {
+      if (k.startsWith("gameday:") || k.startsWith("guide:") || k.startsWith("waivers:")) {
+        delete state.cache[k];
+      }
+    });
+  }
+
+  function mirrorLocksToStorage(data) {
+    try {
+      if (!data || !data.league_id) return;
+      const base = `sleeper_lockin:${data.league_id}:${data.season}:${data.week}`;
+      if (data.my_roster_id != null) {
+        localStorage.setItem(`${base}:${data.my_roster_id}`, JSON.stringify(data.my_saved_locks || {}));
+      }
+      if (data.opp_roster_id != null) {
+        localStorage.setItem(`${base}:${data.opp_roster_id}`, JSON.stringify(data.opp_saved_locks || {}));
+      }
+    } catch (_) {
+      // ignore storage quota / privacy mode errors
+    }
+  }
+
   // ------------------------------------------------------------------ TAB 1: GAME-DAY CENTER
-  async function loadGameDay(force = false, prevOverrides = null) {
-    const key = `gameday:${state.leagueId}:${state.week}:${state.user}:${JSON.stringify(state.lockedOverrides)}`;
+  async function loadGameDay(force = false) {
+    const key = `gameday:${state.leagueId}:${state.week}:${state.user}`;
     if (!force && state.cache[key]) {
       renderGameDay(state.cache[key]);
       return;
@@ -300,7 +326,7 @@
       setSkeleton("gameday");
     } else {
       if (pill) pill.textContent = "⏳ Updating...";
-      view.querySelectorAll(".sim-lock-btn, .st-checkbox").forEach((el) => { el.disabled = true; });
+      view.querySelectorAll(".sim-lock-btn, .st-checkbox, .lock-clear-btn").forEach((el) => { el.disabled = true; });
     }
     const openStates = hasExisting
       ? [...view.querySelectorAll("details")].map((d) => d.open)
@@ -311,7 +337,6 @@
         league_id: state.leagueId,
         week: state.week || null,
         user: state.user,
-        locked_overrides: state.lockedOverrides,
       });
       state.cache[key] = data;
       renderGameDay(data);
@@ -321,39 +346,163 @@
         });
       }
     } catch (err) {
-      if (prevOverrides !== null) state.lockedOverrides = prevOverrides;
       if (pill) {
         pill.textContent = prevPillText || "WIN —";
         pill.className = prevPillClass;
       }
-      if (hasExisting) {
-        const lastGood = state.cache[`gameday:${state.leagueId}:${state.week}:${state.user}:${JSON.stringify(state.lockedOverrides)}`];
-        if (lastGood) {
-          renderGameDay(lastGood);
-          if (openStates.length) {
-            [...view.querySelectorAll("details")].forEach((d, i) => {
-              if (openStates[i]) d.open = true;
-            });
-          }
+      if (hasExisting && state.cache[key]) {
+        renderGameDay(state.cache[key]);
+        if (openStates.length) {
+          [...view.querySelectorAll("details")].forEach((d, i) => {
+            if (openStates[i]) d.open = true;
+          });
         }
       } else if (view) {
         view.innerHTML = `<div class="glass-card"><div class="kpi-lbl kpi-neg">Load Error</div><div class="call-why">${escapeHtml(err.message)}</div></div>`;
       }
-      showErrorBanner(err.message, () => loadGameDay(true, prevOverrides));
+      showErrorBanner(err.message, () => loadGameDay(true));
       showToast(err.message, true);
     } finally {
       state.simBusy = false;
       if (view) {
-        view.querySelectorAll(".sim-lock-btn, .st-checkbox").forEach((el) => { el.disabled = false; });
+        view.querySelectorAll(".sim-lock-btn, .st-checkbox, .lock-clear-btn").forEach((el) => {
+          if (!el.title || !el.title.includes("Auto-locked")) el.disabled = false;
+        });
       }
     }
   }
 
+  async function persistAndReloadLock(rosterId, playerId, checked, cbEl = null) {
+    if (rosterId == null || state.simBusy) return;
+    state.simBusy = true;
+    const view = document.getElementById("view-gameday");
+    const pill = document.getElementById("top-win-pill");
+    const prevPillText = pill ? pill.textContent : "";
+    const prevPillClass = pill ? pill.className : "win-pill hidden";
+    if (pill) pill.textContent = "💾 Saving...";
+    if (view) view.querySelectorAll(".sim-lock-btn, .st-checkbox, .lock-clear-btn").forEach((el) => { el.disabled = true; });
+    const openStates = view ? [...view.querySelectorAll("details")].map((d) => d.open) : [];
+
+    try {
+      await apiPostOrPutLocks("PUT", {
+        league_id: state.leagueId,
+        week: state.week || null,
+        roster_id: rosterId,
+        player_id: String(playerId),
+        locked: checked ? true : null,
+      });
+      invalidateLockDependentCaches();
+      const key = `gameday:${state.leagueId}:${state.week}:${state.user}`;
+      const data = await apiPost("/api/matchup", {
+        league_id: state.leagueId,
+        week: state.week || null,
+        user: state.user,
+      });
+      state.cache[key] = data;
+      renderGameDay(data);
+      if (openStates.length && view) {
+        [...view.querySelectorAll("details")].forEach((d, i) => {
+          if (openStates[i]) d.open = true;
+        });
+      }
+    } catch (err) {
+      if (cbEl) cbEl.checked = !checked;
+      if (pill) {
+        pill.textContent = prevPillText || "WIN —";
+        pill.className = prevPillClass;
+      }
+      const key = `gameday:${state.leagueId}:${state.week}:${state.user}`;
+      if (view && state.cache[key]) renderGameDay(state.cache[key]);
+      showErrorBanner(err.message, () => persistAndReloadLock(rosterId, playerId, checked, cbEl));
+      showToast(err.message, true);
+    } finally {
+      state.simBusy = false;
+      if (view) {
+        view.querySelectorAll(".sim-lock-btn, .st-checkbox, .lock-clear-btn").forEach((el) => {
+          if (!el.title || !el.title.includes("Auto-locked")) el.disabled = false;
+        });
+      }
+    }
+  }
+
+  async function apiPostOrPutLocks(method, body) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 25000);
+    try {
+      const res = await fetch("/api/locks", {
+        method,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: ctrl.signal,
+      });
+      if (!res.ok) throw new Error(await _parseFetchError(res));
+      clearErrorBanner();
+      return await res.json();
+    } catch (err) {
+      throw new Error(friendlyErrorMessage(err));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function clearSavedLocks(rosterId, label) {
+    if (state.simBusy) return;
+    state.simBusy = true;
+    const view = document.getElementById("view-gameday");
+    const pill = document.getElementById("top-win-pill");
+    const prevPillText = pill ? pill.textContent : "";
+    const prevPillClass = pill ? pill.className : "win-pill hidden";
+    if (pill) pill.textContent = "⏳ Clearing...";
+    const openStates = view ? [...view.querySelectorAll("details")].map((d) => d.open) : [];
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 25000);
+    try {
+      const q = qs({ league_id: state.leagueId, week: state.week || null, roster_id: rosterId });
+      const res = await fetch(`/api/locks?${q}`, { method: "DELETE", signal: ctrl.signal });
+      if (!res.ok) throw new Error(await _parseFetchError(res));
+      clearErrorBanner();
+      invalidateLockDependentCaches();
+      const key = `gameday:${state.leagueId}:${state.week}:${state.user}`;
+      const data = await apiPost("/api/matchup", {
+        league_id: state.leagueId,
+        week: state.week || null,
+        user: state.user,
+      });
+      state.cache[key] = data;
+      renderGameDay(data);
+      if (openStates.length && view) {
+        [...view.querySelectorAll("details")].forEach((d, i) => {
+          if (openStates[i]) d.open = true;
+        });
+      }
+      showToast(`Cleared saved locks (${label}).`);
+    } catch (err) {
+      if (pill) {
+        pill.textContent = prevPillText || "WIN —";
+        pill.className = prevPillClass;
+      }
+      showErrorBanner(err.message, () => clearSavedLocks(rosterId, label));
+      showToast(err.message, true);
+    } finally {
+      clearTimeout(timer);
+      state.simBusy = false;
+    }
+  }
+
   function renderGameDay(data) {
+    state.myRosterId = data.my_roster_id;
+    state.oppRosterId = data.opp_roster_id;
+    state.myLocks = data.my_saved_locks || {};
+    state.oppLocks = data.opp_saved_locks || {};
+    mirrorLocksToStorage(data);
+
     updateTopbarFromMatchup(data);
     const view = document.getElementById("view-gameday");
     const margin = data.margin_mean;
     const mCls = margin !== null && margin >= 0 ? "kpi-pos" : "kpi-neg";
+
+    const mySavedCount = Object.values(state.myLocks).filter(Boolean).length;
+    const oppSavedCount = Object.values(state.oppLocks).filter(Boolean).length;
 
     const openPlayed = (data.decisions || [])
       .filter((d) => d.status === "PLAYED_OPEN")
@@ -374,13 +523,13 @@
               </div>
               <div class="call-why">${d.why_html}</div>
               <div class="call-actions">
-                <button class="btn btn-sm sim-lock-btn" data-pid="${escapeHtml(d.player_id)}" data-locked="${d.locked ? "1" : "0"}">
-                  ${d.locked ? "🔓 Un-simulate Lock" : "🔒 Simulate Lock"}
+                <button class="btn btn-sm sim-lock-btn" data-pid="${escapeHtml(d.player_id)}">
+                  💾 Mark Locked in Sleeper
                 </button>
               </div>
             </div>`;
         }).join("")
-      : `<div class="glass-card muted">No open post-game Lock/Pass decisions right now — upcoming schedule &amp; optimal cutoffs are shown below.</div>`;
+      : `<div class="glass-card muted">No open post-game Lock/Pass decisions right now — upcoming schedule &amp; saved locks are shown below.</div>`;
 
     view.innerHTML = `
       <div class="hero-grid">
@@ -405,21 +554,34 @@
       <div class="section-header">
         <div>
           <div class="section-title">Your Top Lock-In Calls Right Now</div>
-          <div class="section-sub">Highest-leverage open decisions sorted by closeness to cutoff</div>
+          <div class="section-sub">Open played decisions • Sleeper doesn't expose active-week lock flags, so saved locks persist across sessions</div>
         </div>
-        ${Object.keys(state.lockedOverrides).length ? `<button class="btn btn-sm" id="clear-sim-locks-btn">Reset Simulated Locks (${Object.keys(state.lockedOverrides).length})</button>` : ""}
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="badge badge-cyan">💾 Saved Wk ${data.week}: ${mySavedCount} yours · ${oppSavedCount} opp</span>
+          ${mySavedCount ? `<button class="btn btn-sm lock-clear-btn" id="clear-my-locks-btn">Clear My Locks (${mySavedCount})</button>` : ""}
+        </div>
       </div>
       <div class="calls-grid">${cardsHtml}</div>
 
       <div class="section-header">
         <div>
-          <div class="section-title">Interactive Lock-In Decision Matrix</div>
-          <div class="section-sub">Toggle "Lock?" checkboxes to immediately re-simulate your matchup win odds &amp; cutoffs</div>
+          <div class="section-title">Your Roster Lock-In Tracker &amp; Decision Matrix</div>
+          <div class="section-sub">Check "Lock?" for players you already locked in Sleeper — stays checked &amp; saved on disk so you can toggle anytime</div>
         </div>
       </div>
       <div id="gd-matrix-table"></div>
 
-      ${data.opp ? `<div class="chart-card"><div id="gd-dist-chart" class="chart-box"></div></div>` : ""}
+      ${data.opp ? `
+        <div class="section-header" style="margin-top:18px;">
+          <div>
+            <div class="section-title">Opponent Lock-In Tracker (${escapeHtml(data.opp.display_name)})</div>
+            <div class="section-sub">Check any player your opponent has locked in Sleeper to tighten Win Odds, Uncertainty Range &amp; your Win% Cutoffs</div>
+          </div>
+          ${oppSavedCount ? `<button class="btn btn-sm lock-clear-btn" id="clear-opp-locks-btn">Clear Opp Locks (${oppSavedCount})</button>` : ""}
+        </div>
+        <div id="gd-opp-table"></div>
+        <div class="chart-card"><div id="gd-dist-chart" class="chart-box"></div></div>
+      ` : ""}
 
       <details class="pro-details">
         <summary>📋 Full Optimal 9-Man Lineup &amp; Bench Breakdown (${data.lineup.length} Players)</summary>
@@ -433,56 +595,74 @@
 
     view.querySelectorAll(".sim-lock-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const pid = btn.dataset.pid;
-        const prev = { ...state.lockedOverrides };
-        if (state.lockedOverrides[pid]) delete state.lockedOverrides[pid];
-        else state.lockedOverrides[pid] = true;
-        loadGameDay(true, prev);
+        persistAndReloadLock(state.myRosterId, btn.dataset.pid, true, null);
       });
     });
-    const resetBtn = document.getElementById("clear-sim-locks-btn");
-    if (resetBtn) {
-      resetBtn.addEventListener("click", () => {
-        const prev = { ...state.lockedOverrides };
-        state.lockedOverrides = {};
-        loadGameDay(true, prev);
-      });
+    const clearMyBtn = document.getElementById("clear-my-locks-btn");
+    if (clearMyBtn) {
+      clearMyBtn.addEventListener("click", () => clearSavedLocks(state.myRosterId, data.my.display_name));
+    }
+    const clearOppBtn = document.getElementById("clear-opp-locks-btn");
+    if (clearOppBtn) {
+      clearOppBtn.addEventListener("click", () => clearSavedLocks(state.oppRosterId, data.opp.display_name));
     }
 
     renderTable({
       container: "#gd-matrix-table",
-      rows: data.decisions || [],
+      rows: data.my_lock_rows || data.decisions || [],
       searchPlaceholder: "Filter player, slot, call...",
       columns: [
-        { key: "locked", label: "Lock?", type: "checkbox", help: "Check to simulate already locking this player in Sleeper" },
+        { key: "locked", label: "Lock?", type: "checkbox", disabledKey: "auto_locked", help: "Check if locked in Sleeper (persists across reloads; AUTO rows locked by Sleeper rules)" },
+        { key: "lock_source", label: "State", type: "badge", help: "AUTO = week done / locked earlier game • SAVED = locked by you here • OPEN = playable now" },
         { key: "slot", label: "Slot", type: "badge", help: "Optimal Sleeper lineup slot (PG..UTIL, BN, IR)" },
         { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Player full name & NBA team" },
-        { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Latest played open FPTS (or currently locked score)" },
+        { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Current Sleeper score (or locked FPTS)" },
         { key: "next_game", label: "Next Game", type: "text", help: "Next scheduled NBA game & opponent" },
         { key: "next_pred", label: "Pred", type: "num", decimals: 1, grad: "seq", help: "v6 model projected FPTS for next game" },
         { key: "ev_cutoff", label: "EV Cut", type: "num", decimals: 1, help: "Minimum score to lock now for maximum expected weekly points" },
         { key: "win_opt_cutoff", label: "Win% Cut", type: "num", decimals: 1, help: "Matchup-aware cutoff maximizing H2H win probability" },
-        { key: "recommendation", label: "Call", type: "badge", help: "Recommended action: LOCK, PASS, UPCOMING, LOCKED, or OUT" },
+        { key: "recommendation", label: "Call", type: "badge", help: "Recommended action: LOCK, PASS, LOCKED, UPCOMING, or OUT" },
         { key: "win_prob_delta_pct", label: "Win% Δ", type: "pct", signed: true, decimals: 1, grad: "div", help: "Win probability change from locking current score vs waiting" },
         { key: "next_min", label: "Min", type: "num", decimals: 1, optional: true, grad: "seq", help: "v6 Stage-1 predicted minutes" },
         { key: "vegas_total", label: "O/U", type: "num", decimals: 1, optional: true, grad: "seq", help: "Vegas Over/Under game total" },
       ],
-      onCheckboxChange: (row, checked) => {
-        const pid = String(row.player_id);
-        const prev = { ...state.lockedOverrides };
-        if (checked) state.lockedOverrides[pid] = true;
-        else delete state.lockedOverrides[pid];
-        loadGameDay(true, prev);
+      onCheckboxChange: (row, checked, cbEl) => {
+        persistAndReloadLock(state.myRosterId, row.player_id, checked, cbEl);
       },
       legend: [
-        ["Lock?", "Toggle checkbox to simulate locking this score in Sleeper right now"],
-        ["Cur", "Current week score eligible to lock (or already locked score)"],
-        ["EV Cut", "Expected-value threshold computed via Skew Dynamic Programming"],
-        ["Win% Cut", "Matchup-score-aware threshold optimizing H2H win odds"],
-        ["Win% Δ", "H2H win probability gain/loss from locking immediately"],
+        ["Lock? / State", "SAVED = persisted on server for this league/week • AUTO = final week or locked earlier game • OPEN = live decision"],
+        ["Cur", "Current week score eligible to lock (or locked FPTS)"],
+        ["EV Cut vs Win% Cut", "Expected-value threshold vs H2H Win%-optimal threshold"],
+        ["Win% Δ", "Matchup Win% swing from locking immediately"],
       ],
-      colorKey: "Blue → Emerald gradient marks higher Cur/Pred scores; Emerald/Rose highlights positive/negative Win% Δ; Call uses semantic badges.",
+      colorKey: "Blue → Emerald marks higher Cur/Pred; Emerald/Rose highlights Win% Δ; State badges separate SAVED vs AUTO vs OPEN.",
     });
+
+    if (data.opp) {
+      renderTable({
+        container: "#gd-opp-table",
+        rows: data.opp_lock_rows || [],
+        searchPlaceholder: "Filter opponent player...",
+        columns: [
+          { key: "locked", label: "Lock?", type: "checkbox", disabledKey: "auto_locked", help: "Mark if opponent locked this player in Sleeper (updates Win Odds & Uncertainty Range)" },
+          { key: "lock_source", label: "State", type: "badge", help: "AUTO = auto-detected lock • SAVED = marked by you • OPEN/UPCOMING = unlocked" },
+          { key: "slot", label: "Slot", type: "badge", help: "Opponent lineup slot" },
+          { key: "player_name", label: "Opponent Player", type: "player", teamKey: "team", pinned: true, help: "Opponent player & NBA team" },
+          { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Opponent player's current Sleeper score" },
+          { key: "next_game", label: "Next Game", type: "text", help: "Opponent player's next scheduled game" },
+          { key: "next_pred", label: "Next Pred", type: "num", decimals: 1, grad: "seq", help: "v6 projected FPTS in next game" },
+          { key: "ev_total", label: "Slot EV", type: "num", decimals: 1, grad: "seq", help: "Expected weekly FPTS (equals Cur once locked)" },
+          { key: "rem_games", label: "Rem G", type: "rank", grad: "seq", help: "Remaining NBA games left this scoring week" },
+        ],
+        onCheckboxChange: (row, checked, cbEl) => {
+          persistAndReloadLock(state.oppRosterId, row.player_id, checked, cbEl);
+        },
+        legend: [
+          ["Lock? (Opponent)", "Check when your opponent locks a player so their remaining variance collapses to Cur and your Win% Cut adjusts"],
+        ],
+        colorKey: "Blue → Emerald highlights higher Opponent Cur, Next Pred & Slot EV.",
+      });
+    }
 
     renderTable({
       container: "#gd-lineup-table",
@@ -507,7 +687,7 @@
 
   // ------------------------------------------------------------------ TAB 2: WEEKLY GUIDE & SLATE
   async function loadGuide(force = false) {
-    const key = `guide:${state.leagueId}:${state.week}:${state.user}:${JSON.stringify(state.lockedOverrides)}`;
+    const key = `guide:${state.leagueId}:${state.week}:${state.user}`;
     if (!force && state.cache[key]) {
       renderGuide(state.cache[key]);
       return;
@@ -517,7 +697,6 @@
       league_id: state.leagueId,
       week: state.week || null,
       user: state.user,
-      locked_overrides: state.lockedOverrides,
     });
     state.cache[key] = data;
     renderGuide(data);
@@ -1859,9 +2038,9 @@
 
     document.getElementById("user-select").addEventListener("change", (e) => {
       state.user = e.target.value;
-      state.lockedOverrides = {};
       state.tradeGiveA.clear();
       state.tradeGiveB.clear();
+      invalidateLockDependentCaches();
       initBootstrap()
         .then(() => loadTab(state.activeTab, true))
         .catch((err) => {
@@ -1873,7 +2052,6 @@
     document.getElementById("week-input").addEventListener("change", (e) => {
       state.week = Math.max(0, Number(e.target.value) || 0);
       state.cache = {};
-      state.lockedOverrides = {};
       initBootstrap()
         .then(() => loadTab(state.activeTab, true))
         .catch((err) => {
@@ -1898,7 +2076,6 @@
       state.leagueId = lid;
       state.user = null;
       state.cache = {};
-      state.lockedOverrides = {};
       settingsPop.classList.add("hidden");
       initBootstrap()
         .then(() => loadTab(state.activeTab, true))

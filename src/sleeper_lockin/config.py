@@ -71,6 +71,10 @@ class SuiteConfig:
     def backtest_report_path(self) -> Path:
         return self.artifacts_dir / "backtest_report.json"
 
+    @property
+    def lock_states_path(self) -> Path:
+        return self.data_dir / "lock_states.json"
+
     def ensure_dirs(self) -> None:
         for d in (
             self.data_dir,
