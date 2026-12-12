@@ -326,14 +326,24 @@ def analyze_team_week(
     hist_wk = history_df[pd.to_datetime(history_df["game_date"]) >= week_start].copy()
     played_by_key: dict[str, list[float]] = {}
     played_dates_by_key: dict[str, list[pd.Timestamp]] = {}
+    played_game_ids: set[str] = set()
     if len(hist_wk) > 0:
         hist_wk["fpts"] = calc_fpts_vec(hist_wk, scoring=snapshot.scoring_settings)
         hist_wk["_game_dt"] = pd.to_datetime(hist_wk["game_date"]).dt.normalize()
+        if "game_id" in hist_wk.columns:
+            played_game_ids = set(hist_wk["game_id"].astype(str))
         for pk, grp in hist_wk.sort_values("game_date").groupby("player_key"):
             played_by_key[pk] = [float(x) for x in grp["fpts"].tolist()]
             played_dates_by_key[pk] = [pd.Timestamp(x) for x in grp["_game_dt"].tolist()]
 
-    rem_sched = week_schedule_df[~week_schedule_df["completed"]].copy()
+    if "game_id" in week_schedule_df.columns and played_game_ids:
+        rem_sched = week_schedule_df[
+            (~week_schedule_df["completed"])
+            & (~week_schedule_df["game_id"].astype(str).isin(played_game_ids))
+        ].copy()
+    else:
+        rem_sched = week_schedule_df[~week_schedule_df["completed"]].copy()
+    today_et = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=5)).tz_localize(None).normalize()
 
     player_team_map: dict[str, str] = {}
     player_pos_map: dict[str, str] = {}
@@ -462,7 +472,12 @@ def analyze_team_week(
         elif len(played_scores) >= 2 and sleeper_pts > 0:
             matches_last = abs(sleeper_pts - played_scores[-1]) <= 0.25
             matches_earlier = any(abs(sleeper_pts - s) <= 0.25 for s in played_scores[:-1])
-            status = "LOCKED_EARLIER" if (matches_earlier and not matches_last) else "PLAYED_OPEN"
+            last_game_is_prior_day = bool(played_dates and played_dates[-1] < today_et)
+            status = (
+                "LOCKED_EARLIER"
+                if (matches_earlier and not matches_last and last_game_is_prior_day)
+                else "PLAYED_OPEN"
+            )
         elif sleeper_pts > 0:
             status = "PLAYED_OPEN"
         elif p_play_val == 0.0 and sleeper_pts == 0.0:

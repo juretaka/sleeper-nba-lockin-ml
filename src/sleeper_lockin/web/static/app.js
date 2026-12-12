@@ -372,7 +372,7 @@
     }
   }
 
-  async function persistAndReloadLock(rosterId, playerId, checked, cbEl = null, slotVal = null, selEl = null) {
+  async function persistAndReloadLock(rosterId, playerId, checked, cbEl = null, slotVal = null, selEl = null, explicitUnlock = false) {
     if (rosterId == null || state.simBusy) return;
     state.simBusy = true;
     const view = document.getElementById("view-gameday");
@@ -383,6 +383,7 @@
     if (view) view.querySelectorAll(".sim-lock-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => { el.disabled = true; });
     const openStates = view ? [...view.querySelectorAll("details")].map((d) => d.open) : [];
     const slotClean = slotVal ? String(slotVal).trim().toUpperCase() : null;
+    const lockedPayload = checked ? true : (explicitUnlock ? false : null);
 
     try {
       await apiPostOrPutLocks("PUT", {
@@ -390,7 +391,7 @@
         week: state.week || null,
         roster_id: rosterId,
         player_id: String(playerId),
-        locked: checked ? true : null,
+        locked: lockedPayload,
         slot: checked ? slotClean : null,
       });
       invalidateLockDependentCaches();
@@ -415,7 +416,7 @@
       }
       const key = `gameday:${state.leagueId}:${state.week}:${state.user}`;
       if (view && state.cache[key]) renderGameDay(state.cache[key]);
-      showErrorBanner(err.message, () => persistAndReloadLock(rosterId, playerId, checked, cbEl, slotVal, selEl));
+      showErrorBanner(err.message, () => persistAndReloadLock(rosterId, playerId, checked, cbEl, slotVal, selEl, explicitUnlock));
       showToast(err.message, true);
     } finally {
       state.simBusy = false;
@@ -629,7 +630,16 @@
         { key: "vegas_total", label: "O/U", type: "num", decimals: 1, optional: true, grad: "seq", help: "Vegas Over/Under game total" },
       ],
       onCheckboxChange: (row, checked, cbEl) => {
-        persistAndReloadLock(state.myRosterId, row.player_id, checked, cbEl, checked ? (row.locked_slot || null) : null, null);
+        const explicitUnlock = !checked && Boolean(row.detected_earlier_lock);
+        persistAndReloadLock(
+          state.myRosterId,
+          row.player_id,
+          checked,
+          cbEl,
+          checked ? (row.locked_slot || null) : null,
+          null,
+          explicitUnlock
+        );
       },
       onSelectChange: (row, slotVal, selEl) => {
         if (slotVal) {
@@ -665,7 +675,16 @@
           { key: "rem_games", label: "Rem G", type: "rank", grad: "seq", help: "Remaining NBA games left this scoring week" },
         ],
         onCheckboxChange: (row, checked, cbEl) => {
-          persistAndReloadLock(state.oppRosterId, row.player_id, checked, cbEl, checked ? (row.locked_slot || null) : null, null);
+          const explicitUnlock = !checked && Boolean(row.detected_earlier_lock);
+          persistAndReloadLock(
+            state.oppRosterId,
+            row.player_id,
+            checked,
+            cbEl,
+            checked ? (row.locked_slot || null) : null,
+            null,
+            explicitUnlock
+          );
         },
         onSelectChange: (row, slotVal, selEl) => {
           if (slotVal) {

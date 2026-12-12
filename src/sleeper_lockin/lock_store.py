@@ -31,14 +31,15 @@ class LockStateStore:
         return s
 
     @classmethod
-    def _normalize_entry(cls, val: Any) -> tuple[bool, str | None]:
+    def _normalize_entry(cls, val: Any) -> tuple[bool | None, str | None]:
         if isinstance(val, bool):
             return (val, None)
         if isinstance(val, dict):
-            locked = bool(val.get("locked", False))
+            locked_raw = val.get("locked")
+            locked = bool(locked_raw) if locked_raw is not None else None
             slot = cls._clean_slot(val.get("slot"))
             return (locked, slot)
-        return (False, None)
+        return (None, None)
 
     def _read_raw(self) -> dict[str, Any]:
         if not self.path.exists():
@@ -61,7 +62,7 @@ class LockStateStore:
     def get_week_lock_entries(
         self, league_id: str, season: str | int, week: int
     ) -> dict[str, dict[str, dict[str, Any]]]:
-        """Return `{roster_id_str: {player_id_str: {'locked': True, 'slot': str | None}}}`."""
+        """Return `{roster_id_str: {player_id_str: {'locked': bool, 'slot': str | None}}}`."""
         wk_key = self._week_key(league_id, season, week)
         with self._lock:
             raw = self._read_raw()
@@ -75,8 +76,10 @@ class LockStateStore:
                 cleaned: dict[str, dict[str, Any]] = {}
                 for pid, val in pmap.items():
                     locked, slot = self._normalize_entry(val)
-                    if locked:
+                    if locked is True:
                         cleaned[str(pid)] = {"locked": True, "slot": slot}
+                    elif locked is False:
+                        cleaned[str(pid)] = {"locked": False, "slot": None}
                 if cleaned:
                     out[str(rid)] = cleaned
             return out
@@ -84,7 +87,7 @@ class LockStateStore:
     def get_roster_lock_entries(
         self, league_id: str, season: str | int, week: int, roster_id: int | str
     ) -> dict[str, dict[str, Any]]:
-        """Return `{player_id: {'locked': True, 'slot': str | None}}` for a single roster."""
+        """Return `{player_id: {'locked': bool, 'slot': str | None}}` for a single roster."""
         return dict(self.get_week_lock_entries(league_id, season, week).get(str(roster_id), {}))
 
     def get_week_locks(
@@ -93,7 +96,7 @@ class LockStateStore:
         """Return mapping `{roster_id_str: {player_id_str: bool}}` for a league week."""
         entries = self.get_week_lock_entries(league_id, season, week)
         return {
-            rid: {pid: True for pid in pmap}
+            rid: {pid: bool(info["locked"]) for pid, info in pmap.items()}
             for rid, pmap in entries.items()
         }
 
@@ -141,8 +144,10 @@ class LockStateStore:
                 roster_entry = {}
                 week_entry[rid_key] = roster_entry
 
-            if locked is None or locked is False:
+            if locked is None:
                 roster_entry.pop(pid_key, None)
+            elif locked is False:
+                roster_entry[pid_key] = False
             elif slot_clean:
                 roster_entry[pid_key] = {"locked": True, "slot": slot_clean}
             else:

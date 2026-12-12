@@ -170,7 +170,7 @@ def _load_snapshot_bundles(cfg: SuiteConfig, week: int | None):
         _, po_end = get_week_date_bounds(snap.season_start_date, snap.playoff_week_start + 2)
 
         wk_sched = fetch_schedule_range(
-            wk_start, wk_end, cache_path=cfg.cache_dir / f"sched_wk_{snap.week}.parquet", cache_ttl_hours=1.0
+            wk_start, wk_end, cache_path=cfg.cache_dir / f"sched_wk_{snap.week}.parquet", cache_ttl_hours=0.15
         )
         nxt_sched = fetch_schedule_range(
             nxt_start, nxt_end, cache_path=cfg.cache_dir / f"sched_wk_{snap.week + 1}.parquet", cache_ttl_hours=6.0
@@ -180,7 +180,7 @@ def _load_snapshot_bundles(cfg: SuiteConfig, week: int | None):
         )
         return snap, wk_sched, nxt_sched, fut_sched, po_start, po_end
 
-    return _cached(("snapshot_bundle", cfg.league_id, wk_key), 600.0, _fetch)
+    return _cached(("snapshot_bundle", cfg.league_id, wk_key), 90.0, _fetch)
 
 
 def _load_ros_and_rankings_cached(cfg: SuiteConfig, week: int | None):
@@ -515,7 +515,7 @@ def create_app() -> FastAPI:
             decisions_out.append(
                 {
                     **d,
-                    "locked": bool(my_locks_eff.get(pid, False)),
+                    "locked": bool(my_locks_eff.get(pid) is True),
                     "locked_slot": str(my_slots_eff.get(pid, "") or ""),
                     "tone": exp["tone"],
                     "pill": exp["pill"],
@@ -541,7 +541,7 @@ def create_app() -> FastAPI:
                     + [
                         pid
                         for pid in res_obj["bench_ids"]
-                        if res_obj["plans"][pid].sleeper_score > 0 or bool(saved_map.get(pid, False))
+                        if res_obj["plans"][pid].sleeper_score > 0 or bool(saved_map.get(pid) is True)
                     ]
                 )
             )
@@ -549,10 +549,12 @@ def create_app() -> FastAPI:
             for pid in ordered_pids:
                 p = res_obj["plans"][pid]
                 d = decisions_by_pid.get(pid) if is_mine else None
-                auto_locked = p.status in {"FINAL", "LOCKED_EARLIER"}
-                saved_locked = bool(saved_map.get(pid, False))
-                is_locked = bool(auto_locked or saved_locked)
-                if auto_locked:
+                final_locked = p.status == "FINAL"
+                detected_earlier = p.status == "LOCKED_EARLIER"
+                auto_locked = final_locked
+                saved_locked = bool(saved_map.get(pid) is True)
+                is_locked = bool(final_locked or detected_earlier or saved_locked)
+                if final_locked or detected_earlier:
                     lock_source = "AUTO"
                 elif saved_locked:
                     lock_source = "SAVED"
@@ -592,6 +594,7 @@ def create_app() -> FastAPI:
                         "status": p.status,
                         "locked": is_locked,
                         "auto_locked": auto_locked,
+                        "detected_earlier_lock": detected_earlier,
                         "saved_locked": saved_locked,
                         "lock_source": lock_source,
                         "current_score": cur_val,
@@ -935,6 +938,9 @@ def create_app() -> FastAPI:
     def api_refresh(league_id: str | None = Query(default=None)):
         cfg = _get_cfg(league_id)
         counts = run_fetch_data(cfg, include_prev_season=not cfg.game_logs_25_26_path.exists())
+        if cfg.cache_dir.exists():
+            for p in cfg.cache_dir.glob("sched_wk_*.parquet"):
+                p.unlink(missing_ok=True)
         clear_caches()
         return _sanitize({"status": "ok", "counts": counts})
 

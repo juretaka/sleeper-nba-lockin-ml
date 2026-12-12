@@ -972,3 +972,98 @@ def test_lock_store_slot_persistence_and_pinned_lineup_optimization(tmp_path):
     )
     assert dict(assign_pin) == {"PF": "p_pf", "C": "p_flex"}
     assert bench_pin == ["p_center"]
+
+
+def test_same_day_lag_not_auto_locked_and_explicit_unlock_override(tmp_path):
+    import pytest
+    from sleeper_lockin.config import load_config
+    from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
+    from sleeper_lockin.engine.lockin_dp import analyze_team_week
+    from sleeper_lockin.lock_store import LockStateStore
+    from sleeper_lockin.model import LockInHybridModel
+
+    cfg = load_config()
+    if not cfg.model_path.exists():
+        pytest.skip("model_v6 artifact not present")
+    model = LockInHybridModel.load(cfg.model_path)
+
+    today_et = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=5)).tz_localize(None).normalize()
+    g1_date = today_et - pd.Timedelta(days=3)
+    g2_today = today_et
+    g3_fut = today_et + pd.Timedelta(days=2)
+
+    players_db = {
+        "castle": PlayerInfo("castle", "Stephon Castle", "stephon castle", "SAS", ("PG", "SG"), None, "ACT"),
+    }
+    team = TeamState(
+        roster_id=2,
+        owner_id="u2",
+        display_name="jiraka",
+        wins=5,
+        losses=2,
+        ties=0,
+        fpts=1200.0,
+        fpts_against=1100.0,
+        players=["castle"],
+        starters=["castle"],
+        reserve=[],
+        players_points={"castle": 23.0},
+        matchup_id=1,
+        points=23.0,
+    )
+    snap = LeagueSnapshot(
+        league_id="L1",
+        league_name="Test",
+        season="2026",
+        week=8,
+        season_start_date=str((today_et - pd.Timedelta(days=50)).date()),
+        playoff_week_start=20,
+        playoff_teams=2,
+        num_teams=2,
+        roster_positions=["PG", "BN"],
+        scoring_settings={"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5},
+        teams={2: team},
+        players_db=players_db,
+        rostered_ids={"castle"},
+        free_agent_ids=[],
+        injured_out_keys_by_team={},
+    )
+    hist_today = pd.DataFrame([
+        {"game_id": "g_sas_1", "game_date": g1_date, "season": 2026, "player_id": "castle", "player_name": "Stephon Castle", "player_key": "stephon castle", "team": "SAS", "opponent": "MEM", "home": 1.0, "minutes": 30, "pts": 26, "reb": 4, "ast": 4, "stl": 1, "blk": 0, "fg3m": 2, "tov": 1, "fgm": 10, "fga": 18, "ftm": 4, "fta": 5, "pos_bucket": "G", "starter": 1, "vegas_total": 225.0, "team_spread": -2.0},
+        {"game_id": "g_sas_2", "game_date": g2_today, "season": 2026, "player_id": "castle", "player_name": "Stephon Castle", "player_key": "stephon castle", "team": "SAS", "opponent": "BOS", "home": 0.0, "minutes": 28, "pts": 15, "reb": 5, "ast": 5, "stl": 0, "blk": 0, "fg3m": 1, "tov": 1, "fgm": 6, "fga": 15, "ftm": 2, "fta": 2, "pos_bucket": "G", "starter": 1, "vegas_total": 224.0, "team_spread": 5.0},
+    ])
+    # Stale schedule still marks today's game completed=False!
+    wk_sched_stale = pd.DataFrame([
+        {"game_id": "g_sas_1", "game_date": g1_date, "team": "SAS", "opponent": "MEM", "home": 1.0, "completed": True, "is_nba_cup": False, "vegas_total": 225.0, "team_spread": -2.0},
+        {"game_id": "g_sas_2", "game_date": g2_today, "team": "SAS", "opponent": "BOS", "home": 0.0, "completed": False, "is_nba_cup": True, "vegas_total": 224.0, "team_spread": 5.0},
+        {"game_id": "g_sas_3", "game_date": g3_fut, "team": "SAS", "opponent": "LAC", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 222.0, "team_spread": -1.0},
+    ])
+
+    # 1. Today's game is deduplicated out of remaining_games and same-day Sleeper lag is NOT auto-locked
+    res_today = analyze_team_week(team, snap, hist_today, wk_sched_stale, model, n_sims=2000, seed=42)
+    p_today = res_today["plans"]["castle"]
+    assert len(p_today.remaining_games) == 1
+    assert p_today.remaining_games[0]["game_id"] == "g_sas_3"
+    assert p_today.status == "PLAYED_OPEN"
+
+    # 2. If second game was on a PRIOR day (before today_et), auto-detects LOCKED_EARLIER,
+    #    and explicit locked=False persisted in LockStateStore overrides it back to PLAYED_OPEN.
+    g2_past = today_et - pd.Timedelta(days=1)
+    hist_past = hist_today.copy()
+    hist_past.loc[hist_past["game_id"] == "g_sas_2", "game_date"] = g2_past
+    wk_sched_past = wk_sched_stale.copy()
+    wk_sched_past.loc[wk_sched_past["game_id"] == "g_sas_2", "game_date"] = g2_past
+    wk_sched_past.loc[wk_sched_past["game_id"] == "g_sas_2", "completed"] = True
+
+    res_auto = analyze_team_week(team, snap, hist_past, wk_sched_past, model, n_sims=2000, seed=42)
+    assert res_auto["plans"]["castle"].status == "LOCKED_EARLIER"
+
+    store = LockStateStore(tmp_path / "lock_states.json")
+    store.set_player_lock("L1", "2026", 8, 2, "castle", False)
+    locks_loaded = LockStateStore(tmp_path / "lock_states.json").get_roster_locks("L1", "2026", 8, 2)
+    assert locks_loaded == {"castle": False}
+
+    res_unlocked = analyze_team_week(
+        team, snap, hist_past, wk_sched_past, model, locked_overrides=locks_loaded, n_sims=2000, seed=42
+    )
+    assert res_unlocked["plans"]["castle"].status == "PLAYED_OPEN"
