@@ -1127,3 +1127,117 @@ def test_slot_recommendation_respects_flexibility_posture_and_occupied_slots():
     assert eval_block["best_slot"] == "PF"
     b_map = {o["slot"]: o for o in eval_block["options"]}
     assert b_map["PF"]["static_ev"] > b_map["C"]["static_ev"] + 15.0
+
+
+def test_holistic_lock_plans_resolve_slot_collisions_and_rank_approaches(tmp_path):
+    from collections import Counter
+    import pytest
+    from sleeper_lockin.config import load_config
+    from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
+    from sleeper_lockin.engine.lockin_dp import (
+        PlayerWeekPlan,
+        analyze_matchup,
+        evaluate_holistic_lock_plans,
+    )
+    from sleeper_lockin.lock_store import LockStateStore
+    from sleeper_lockin.model import LockInHybridModel
+
+    rng = np.random.default_rng(77)
+    n_sims = 1500
+    # Roster: ["PG", "PF", "C", "UTIL"] where PF is ALREADY locked; 2 open C/PF players (c1=24, c2=22)
+    # and 1 open PG player (g1=28) with modest future games -> locking C1+C2+G1 is optimal & assigns C + UTIL (zero C collision!)
+    plans = {
+        "pf_locked": PlayerWeekPlan("pf_locked", "Locked PF", "locked pf", "BOS", ("PF",), None, "PF", "LOCKED_USER", 34.0, [], 34.0, None, None, None, None, None, "LOCKED", np.full(n_sims, 34.0)),
+        "c1": PlayerWeekPlan("c1", "Center One", "center one", "ORL", ("C", "PF"), None, "C", "PLAYED_OPEN", 24.0, [{"mu": 17.0}], 24.0, 17.0, None, None, None, None, "LOCK", np.full(n_sims, 24.0)),
+        "c2": PlayerWeekPlan("c2", "Center Two", "center two", "OKC", ("C", "PF"), None, "UTIL", "PLAYED_OPEN", 22.0, [{"mu": 15.0}], 22.0, 15.0, None, None, None, None, "LOCK", np.full(n_sims, 22.0)),
+        "g1": PlayerWeekPlan("g1", "Guard One", "guard one", "TOR", ("PG", "SG"), None, "PG", "PLAYED_OPEN", 28.0, [{"mu": 19.0}], 28.0, 19.0, None, None, None, None, "LOCK", np.full(n_sims, 28.0)),
+    }
+    pass_draws = {
+        "c1": rng.normal(17.0, 6.0, n_sims),
+        "c2": rng.normal(15.0, 6.0, n_sims),
+        "g1": rng.normal(19.0, 7.0, n_sims),
+    }
+    pass_ev = {"c1": 17.0, "c2": 15.0, "g1": 19.0}
+    team = TeamState(1, "u1", "MyTeam", 5, 2, 0, 1000, 900, list(plans.keys()), list(plans.keys()), [], {}, 1, 108.0)
+    my_res = {
+        "team": team,
+        "plans": plans,
+        "effective_pinned_slots": {"pf_locked": "PF"},
+        "must_start_pids": ["pf_locked"],
+        "open_pass_draws": pass_draws,
+        "open_pass_ev": pass_ev,
+        "total_draws": np.full(n_sims, 108.0),
+    }
+    opp_tot = rng.normal(92.0, 9.0, n_sims)
+    roster_pos = ["PG", "PF", "C", "UTIL", "BN"]
+
+    hol = evaluate_holistic_lock_plans(my_res, roster_pos, opp_tot=opp_tot, n_screen_sims=n_sims)
+    assert hol["total_feasible_combos"] == 8  # 2^3 subsets, all collision-free once PF is excluded via C+UTIL
+    assert len(hol["plans"]) >= 2
+
+    # Every plan respects remaining slot capacities (max 1 PG, 1 C, 1 UTIL; 0 PF left!)
+    avail_cap = Counter(["PG", "C", "UTIL"])
+    for pl in hol["plans"]:
+        used = Counter(l["slot"] for l in pl["locks"])
+        for slot_name, cnt in used.items():
+            assert cnt <= avail_cap[slot_name], f"Slot collision on {slot_name} in {pl}"
+
+    # Optimal plan locks c1, c2, g1 without both c1 and c2 claiming C
+    rec_slots = hol["recommended_slot_by_pid"]
+    assert set(rec_slots.keys()) == {"c1", "c2", "g1"}
+    assert rec_slots["g1"] == "PG"
+    assert sorted([rec_slots["c1"], rec_slots["c2"]]) == ["C", "UTIL"]
+
+    # Batch store persistence
+    store = LockStateStore(tmp_path / "lock_states.json")
+    rec_plan = hol["plans"][0]
+    store.set_roster_locks_batch(
+        "L1",
+        "2026",
+        8,
+        1,
+        [{"player_id": l["player_id"], "locked": True, "slot": l["slot"]} for l in rec_plan["locks"]],
+    )
+    reloaded = LockStateStore(tmp_path / "lock_states.json")
+    assert reloaded.get_roster_locked_slots("L1", "2026", 8, 1) == rec_slots
+
+    # End-to-end analyze_matchup reconciles individual LOCK decisions with collision-free slots
+    cfg = load_config()
+    if cfg.model_path.exists():
+        model = LockInHybridModel.load(cfg.model_path)
+        players_db = {
+            "pf_locked": PlayerInfo("pf_locked", "Locked PF", "locked pf", "BOS", ("PF",), None, "ACT"),
+            "c1": PlayerInfo("c1", "Center One", "center one", "ORL", ("C", "PF"), None, "ACT"),
+            "c2": PlayerInfo("c2", "Center Two", "center two", "OKC", ("C", "PF"), None, "ACT"),
+            "opp_c": PlayerInfo("opp_c", "Opp Center", "opp center", "MIA", ("C",), None, "ACT"),
+        }
+        t_my = TeamState(1, "u1", "MyTeam", 5, 2, 0, 1000, 900, ["pf_locked", "c1", "c2"], ["pf_locked", "c1", "c2"], [], {"pf_locked": 34.0, "c1": 28.0, "c2": 26.0}, 1, 88.0)
+        t_opp = TeamState(2, "u2", "OppTeam", 4, 3, 0, 950, 920, ["opp_c"], ["opp_c"], [], {"opp_c": 22.0}, 1, 22.0)
+        snap = LeagueSnapshot(
+            "L1", "Test", "2026", 8, "2026-10-20", 22, 6, 2,
+            ["PF", "C", "UTIL"], {"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5},
+            {1: t_my, 2: t_opp}, players_db, set(players_db.keys()), [], {},
+        )
+        hist_df = pd.DataFrame([
+            {"game_id": "g1", "game_date": "2026-12-08", "season": 2026, "player_id": "c1", "player_name": "Center One", "player_key": "center one", "team": "ORL", "opponent": "PHI", "home": 1.0, "minutes": 30, "pts": 30, "reb": 10, "ast": 2, "stl": 0, "blk": 1, "fg3m": 1, "tov": 2, "fgm": 11, "fga": 20, "ftm": 7, "fta": 8, "pos_bucket": "C", "starter": 1, "vegas_total": 220.0, "team_spread": -2.0},
+            {"game_id": "g2", "game_date": "2026-12-08", "season": 2026, "player_id": "c2", "player_name": "Center Two", "player_key": "center two", "team": "OKC", "opponent": "TOR", "home": 1.0, "minutes": 28, "pts": 28, "reb": 9, "ast": 2, "stl": 0, "blk": 1, "fg3m": 1, "tov": 2, "fgm": 10, "fga": 18, "ftm": 7, "fta": 8, "pos_bucket": "C", "starter": 1, "vegas_total": 220.0, "team_spread": -4.0},
+            {"game_id": "g3", "game_date": "2026-12-08", "season": 2026, "player_id": "opp_c", "player_name": "Opp Center", "player_key": "opp center", "team": "MIA", "opponent": "DET", "home": 1.0, "minutes": 30, "pts": 24, "reb": 8, "ast": 2, "stl": 0, "blk": 1, "fg3m": 0, "tov": 2, "fgm": 9, "fga": 18, "ftm": 6, "fta": 7, "pos_bucket": "C", "starter": 1, "vegas_total": 216.0, "team_spread": 1.0},
+        ])
+        wk_sched = pd.DataFrame([
+            {"game_id": "gf1", "game_date": pd.Timestamp("2026-12-13"), "team": "ORL", "opponent": "ATL", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 222.0, "team_spread": -2.0},
+            {"game_id": "gf2", "game_date": pd.Timestamp("2026-12-13"), "team": "OKC", "opponent": "SAS", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 224.0, "team_spread": -5.0},
+            {"game_id": "gf3", "game_date": pd.Timestamp("2026-12-13"), "team": "MIA", "opponent": "BOS", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 218.0, "team_spread": 4.0},
+        ])
+        m_res = analyze_matchup(
+            t_my, t_opp, snap, hist_df, wk_sched, model,
+            locked_overrides={"pf_locked": True}, locked_slots={"pf_locked": "PF"},
+            n_sims=1500, seed=42,
+        )
+        assert len(m_res["holistic_plans"]) >= 1
+        lock_slots_recommended = [
+            d["best_lock_slot"]
+            for d in m_res["decisions"]
+            if d["status"] == "PLAYED_OPEN" and d["recommendation"] == "LOCK"
+        ]
+        # Zero duplicate claims on the single C slot!
+        assert len(lock_slots_recommended) == len(set(lock_slots_recommended))

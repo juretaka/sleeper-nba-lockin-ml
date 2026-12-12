@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import itertools
 from typing import Iterable, Mapping
 
 import numpy as np
@@ -416,6 +417,8 @@ def analyze_team_week(
     plans: dict[str, PlayerWeekPlan] = {}
     player_evs: dict[str, float] = {}
     player_pos: dict[str, tuple[str, ...]] = {}
+    open_pass_draws: dict[str, np.ndarray] = {}
+    open_pass_ev: dict[str, float] = {}
     reserve_set = set(team.reserve)
 
     for pid in team.players:
@@ -513,6 +516,8 @@ def analyze_team_week(
             )
             ev_rem = float(V[0])
             if status == "PLAYED_OPEN":
+                open_pass_draws[pid] = rem_draws
+                open_pass_ev[pid] = ev_rem
                 if sleeper_pts >= ev_rem:
                     draws = np.full(n_sims, sleeper_pts, dtype=float)
                     ev_total = sleeper_pts
@@ -596,6 +601,8 @@ def analyze_team_week(
         "bench_ids": bench_ids,
         "effective_pinned_slots": effective_pinned_slots,
         "must_start_pids": sorted(must_start_pids),
+        "open_pass_draws": open_pass_draws,
+        "open_pass_ev": open_pass_ev,
         "total_draws": total_draws,
         "mean": float(np.mean(total_draws)),
         "sd": float(np.std(total_draws)),
@@ -858,6 +865,319 @@ def evaluate_lock_slot_options(
     }
 
 
+def _assign_tightest_collision_free_slots(
+    subset_pids: list[str],
+    avail_slots: list[str],
+    plans: Mapping[str, PlayerWeekPlan],
+) -> tuple[list[tuple[str, str]], list[str]] | tuple[None, None]:
+    """Assign `subset_pids` to distinct legal slots preferring tightest positions first."""
+    if not subset_pids:
+        return [], list(avail_slots)
+    n_s = len(avail_slots)
+    n_p = len(subset_pids)
+    if n_p > n_s:
+        return None, None
+    cost = np.full((n_s, n_p), 1e6, dtype=float)
+    for i, sl in enumerate(avail_slots):
+        alw = SLOT_ELIGIBILITY.get(sl, SLOT_ELIGIBILITY["UTIL"])
+        scarcity = len(alw)
+        for j, pid in enumerate(subset_pids):
+            p = plans[pid]
+            fpos = {str(x).upper() for x in p.positions}
+            if sl == "UTIL" or (fpos & alw):
+                cost[i, j] = scarcity * 10.0 + len(fpos) * 0.1 - float(p.sleeper_score) * 0.001
+    ri, ci = linear_sum_assignment(cost)
+    if len(ri) < n_p or np.any(cost[ri, ci] >= 5e5):
+        return None, None
+    pairs_idx = sorted(zip(ri.tolist(), ci.tolist()), key=lambda t: t[0])
+    chosen = [(avail_slots[r], subset_pids[c]) for r, c in pairs_idx]
+    used_idx = {r for r, _ in pairs_idx}
+    rem_slots = [sl for idx, sl in enumerate(avail_slots) if idx not in used_idx]
+    return chosen, rem_slots
+
+
+def _eval_joint_plan_draws(
+    chosen_pairs: list[tuple[str, str]],
+    rem_slots: list[str],
+    base_pinned: Mapping[str, str],
+    other_must_start: set[str],
+    non_ir_pids: list[str],
+    plans: Mapping[str, PlayerWeekPlan],
+    open_pass_ev: Mapping[str, float],
+    open_pass_draws: Mapping[str, np.ndarray],
+    idx_sub: np.ndarray | None,
+) -> tuple[np.ndarray, list[tuple[str, str]]]:
+    lock_set = {pid for _, pid in chosen_pairs}
+    base_sum = sum(float(plans[ppid].sleeper_score) for ppid in base_pinned)
+    lock_sum = base_sum + sum(float(plans[pid].sleeper_score) for pid in lock_set)
+    rem_pids = [q for q in non_ir_pids if q not in base_pinned and q not in lock_set]
+    rem_evs = {q: float(open_pass_ev[q] if q in open_pass_ev else plans[q].ev_total) for q in rem_pids}
+    rem_pos = {q: plans[q].positions for q in rem_pids}
+    assign, _ = optimize_lineup(rem_evs, rem_slots, rem_pos, must_start_pids=other_must_start & set(rem_pids))
+    n_len = len(idx_sub) if idx_sub is not None else len(next(iter(plans.values())).draws)
+    tot = np.full(n_len, lock_sum, dtype=float)
+    for _, q in assign:
+        arr = open_pass_draws[q] if q in open_pass_draws else plans[q].draws
+        tot += arr[idx_sub] if idx_sub is not None else arr
+    return tot, assign
+
+
+def evaluate_holistic_lock_plans(
+    my_res: dict,
+    roster_positions: Iterable[str],
+    opp_tot: np.ndarray | None = None,
+    n_screen_sims: int = 2500,
+    max_open_search: int = 8,
+) -> dict:
+    """Jointly evaluate collision-free multi-player lock plans and curate distinct approaches."""
+    plans: dict[str, PlayerWeekPlan] = my_res["plans"]
+    team: TeamState = my_res["team"]
+    reserve_set = set(team.reserve)
+    active_slots = [s for s in roster_positions if s not in {"BN", "IR", "TAXI"}]
+    non_ir_pids = [pid for pid in team.players if pid in plans and pid not in reserve_set]
+
+    base_pinned = {
+        pid: slot
+        for pid, slot in (my_res.get("effective_pinned_slots") or {}).items()
+        if pid in plans and pid not in reserve_set
+    }
+    other_must_start = {
+        pid
+        for pid in (my_res.get("must_start_pids") or [])
+        if pid not in base_pinned and pid in plans and pid not in reserve_set
+    }
+    open_pass_draws: dict[str, np.ndarray] = my_res.get("open_pass_draws") or {}
+    open_pass_ev: dict[str, float] = my_res.get("open_pass_ev") or {}
+
+    all_open = [
+        pid
+        for pid in non_ir_pids
+        if plans[pid].status == "PLAYED_OPEN"
+        and plans[pid].can_lock_prior
+        and plans[pid].remaining_games
+        and pid not in base_pinned
+    ]
+    if not all_open:
+        return {
+            "plans": [],
+            "recommended_slot_by_pid": {},
+            "recommended_lock_pids": set(),
+            "total_feasible_combos": 0,
+            "n_open_considered": 0,
+        }
+
+    if len(all_open) > max_open_search:
+        all_open.sort(
+            key=lambda p: abs(float(plans[p].sleeper_score) - float(open_pass_ev.get(p, plans[p].ev_total))),
+            reverse=True,
+        )
+        search_open = all_open[:max_open_search]
+    else:
+        search_open = list(all_open)
+
+    avail_after_base = list(active_slots)
+    for ppid, pslot in base_pinned.items():
+        if pslot in avail_after_base:
+            avail_after_base.remove(pslot)
+
+    n_tot = len(my_res["total_draws"])
+    m_sims = min(max(1, int(n_screen_sims)), max(1, n_tot))
+    idx_sub = np.linspace(0, n_tot - 1, num=m_sims, dtype=int) if n_tot > m_sims else np.arange(n_tot, dtype=int)
+    opp_sub = np.asarray(opp_tot, dtype=float)[idx_sub] if (opp_tot is not None and len(opp_tot) >= n_tot) else None
+    opp_full = np.asarray(opp_tot, dtype=float) if (opp_tot is not None and len(opp_tot) >= n_tot) else None
+
+    screened: list[dict] = []
+    for r in range(len(search_open) + 1):
+        for sub in itertools.combinations(search_open, r):
+            chosen, rem_slots = _assign_tightest_collision_free_slots(list(sub), avail_after_base, plans)
+            if chosen is None or rem_slots is None:
+                continue
+            tot_sub, _ = _eval_joint_plan_draws(
+                chosen,
+                rem_slots,
+                base_pinned,
+                other_must_start,
+                non_ir_pids,
+                plans,
+                open_pass_ev,
+                open_pass_draws,
+                idx_sub=idx_sub,
+            )
+            wp = float(np.mean(tot_sub > opp_sub)) if opp_sub is not None else None
+            scarcity_sum = sum(len(SLOT_ELIGIBILITY.get(sl, SLOT_ELIGIBILITY["UTIL"])) for sl, _ in chosen)
+            screened.append(
+                {
+                    "key": frozenset(sub),
+                    "n_locks": len(sub),
+                    "chosen": chosen,
+                    "rem_slots": rem_slots,
+                    "wp": wp,
+                    "ev": float(np.mean(tot_sub)),
+                    "p10": float(np.percentile(tot_sub, 10)),
+                    "p90": float(np.percentile(tot_sub, 90)),
+                    "sd": float(np.std(tot_sub)),
+                    "scarcity_sum": scarcity_sum,
+                }
+            )
+
+    if not screened:
+        return {
+            "plans": [],
+            "recommended_slot_by_pid": {},
+            "recommended_lock_pids": set(),
+            "total_feasible_combos": 0,
+            "n_open_considered": len(search_open),
+        }
+
+    def _win_rank_key(c: dict):
+        return (round(c["wp"], 4) if c["wp"] is not None else 0.0, c["ev"], -c["scarcity_sum"])
+
+    best_c = max(screened, key=_win_rank_key)
+    pass_all_c = next((c for c in screened if c["n_locks"] == 0), screened[0])
+    picked: list[tuple[str, str, str, dict]] = []  # (id, label, tone, candidate)
+    used_keys: set[frozenset] = set()
+
+    def _add_pick(plan_id: str, label: str, tone: str, cand: dict | None) -> None:
+        if cand is None or cand["key"] in used_keys:
+            return
+        used_keys.add(cand["key"])
+        picked.append((plan_id, label, tone, cand))
+
+    _add_pick("recommended", "🏆 Recommended · Max Win%", "lock", best_c)
+
+    # Next best option with a different number of locks (shows lock N vs N-1 / N+1 tradeoff)
+    diff_count_cands = [c for c in screened if c["n_locks"] != best_c["n_locks"] and c["n_locks"] > 0]
+    if diff_count_cands:
+        next_best_c = max(diff_count_cands, key=_win_rank_key)
+        _add_pick("next_best", f"⚖️ Next Best · Lock {next_best_c['n_locks']}", "cyan", next_best_c)
+
+    # Safest floor option within 8% Win% of best (or highest P10 overall)
+    best_wp = best_c["wp"] if best_c["wp"] is not None else 0.0
+    safe_pool = [
+        c for c in screened
+        if c["key"] not in used_keys and (c["wp"] is None or c["wp"] >= best_wp - 0.08)
+    ] or [c for c in screened if c["key"] not in used_keys]
+    if safe_pool:
+        safest_c = max(safe_pool, key=lambda c: (round(c["p10"], 1), -round(c["sd"], 1), c["wp"] or 0.0))
+        _add_pick("safest", f"🛡️ Safest · Max Floor ({safest_c['n_locks']})", "safe", safest_c)
+
+    # Pure Max Expected Points if distinct
+    rem_pool = [c for c in screened if c["key"] not in used_keys]
+    if rem_pool:
+        ev_c = max(rem_pool, key=lambda c: (round(c["ev"], 2), c["wp"] or 0.0, -c["scarcity_sum"]))
+        if ev_c["ev"] >= best_c["ev"] - 0.25:
+            _add_pick("max_ev", f"📈 Max EV ({ev_c['n_locks']})", "cyan", ev_c)
+
+    # High-ceiling option within 12% Win% of best
+    ceil_pool = [
+        c for c in screened
+        if c["key"] not in used_keys and (c["wp"] is None or c["wp"] >= best_wp - 0.12)
+    ] or [c for c in screened if c["key"] not in used_keys]
+    if ceil_pool:
+        ceil_c = max(ceil_pool, key=lambda c: (round(c["p90"], 1), c["wp"] or 0.0))
+        _add_pick("high_ceiling", f"🚀 High Ceiling ({ceil_c['n_locks']})", "pass", ceil_c)
+
+    # Include Pass All reference baseline if distinct and space remains
+    if len(picked) < 5 and pass_all_c["key"] not in used_keys:
+        _add_pick("pass_all", "⏭️ Pass All · Wait", "neutral", pass_all_c)
+
+    # Stage 2: Re-evaluate Pass All + all curated plans on FULL n_sims draws for exact precision
+    pass_full_draws, _ = _eval_joint_plan_draws(
+        pass_all_c["chosen"],
+        pass_all_c["rem_slots"],
+        base_pinned,
+        other_must_start,
+        non_ir_pids,
+        plans,
+        open_pass_ev,
+        open_pass_draws,
+        idx_sub=None,
+    )
+    pass_full_wp = float(np.mean(pass_full_draws > opp_full)) if opp_full is not None else None
+    pass_full_ev = float(np.mean(pass_full_draws))
+
+    out_plans: list[dict] = []
+    rec_slot_by_pid: dict[str, str] = {pid: sl for sl, pid in best_c["chosen"]}
+    rec_lock_pids = set(rec_slot_by_pid.keys())
+
+    for plan_id, label, tone, cand in picked:
+        full_draws, _ = _eval_joint_plan_draws(
+            cand["chosen"],
+            cand["rem_slots"],
+            base_pinned,
+            other_must_start,
+            non_ir_pids,
+            plans,
+            open_pass_ev,
+            open_pass_draws,
+            idx_sub=None,
+        )
+        wp_full = float(np.mean(full_draws > opp_full)) if opp_full is not None else None
+        ev_full = float(np.mean(full_draws))
+        p10_full = float(np.percentile(full_draws, 10))
+        p90_full = float(np.percentile(full_draws, 90))
+        sd_full = float(np.std(full_draws))
+        wp_delta_pct = (
+            round((wp_full - pass_full_wp) * 100.0, 1)
+            if (wp_full is not None and pass_full_wp is not None)
+            else None
+        )
+        ev_delta = round(ev_full - pass_full_ev, 1)
+
+        locks_list = [
+            {
+                "player_id": pid,
+                "player_name": plans[pid].player_name,
+                "slot": sl,
+                "score": round(float(plans[pid].sleeper_score), 1),
+            }
+            for sl, pid in cand["chosen"]
+        ]
+        passed_names = [plans[p].player_name for p in search_open if p not in cand["key"]]
+
+        if plan_id == "recommended":
+            summary = f"Highest joint Win% across {len(screened)} collision-free plans ({ev_delta:+.1f} EV vs Pass All)."
+        elif plan_id == "safest":
+            summary = f"Tightest risk profile (P10 floor {p10_full:.1f}, SD {sd_full:.1f}) protecting against dud games."
+        elif plan_id == "high_ceiling":
+            summary = f"Leaves highest-upside slots open for P90 ceiling ({p90_full:.1f}) while locking key value."
+        elif plan_id == "next_best":
+            summary = f"Alternative {cand['n_locks']}-lock build comparing {best_c['n_locks']} vs {cand['n_locks']} locked starters."
+        elif plan_id == "pass_all":
+            summary = "Baseline waiting on all open decisions for upcoming games."
+        else:
+            summary = f"Maximizes projected points ({ev_full:.1f} EV) across remaining open lineup slots."
+
+        out_plans.append(
+            {
+                "plan_id": plan_id,
+                "label": label,
+                "tone": tone,
+                "is_recommended": plan_id == "recommended",
+                "n_locks": cand["n_locks"],
+                "locks": locks_list,
+                "passed_players": passed_names,
+                "open_slots": cand["rem_slots"],
+                "win_prob": round(wp_full, 4) if wp_full is not None else None,
+                "win_prob_delta_pct": wp_delta_pct,
+                "ev": round(ev_full, 1),
+                "ev_delta": ev_delta,
+                "p10": round(p10_full, 1),
+                "p90": round(p90_full, 1),
+                "sd": round(sd_full, 1),
+                "summary": summary,
+            }
+        )
+
+    return {
+        "plans": out_plans,
+        "recommended_slot_by_pid": rec_slot_by_pid,
+        "recommended_lock_pids": rec_lock_pids,
+        "total_feasible_combos": len(screened),
+        "n_open_considered": len(search_open),
+    }
+
+
 def analyze_matchup(
     my_team: TeamState,
     opp_team: TeamState | None,
@@ -919,6 +1239,14 @@ def analyze_matchup(
     opp_tot = opp_res["total_draws"]
     win_prob = float(np.mean(my_tot > opp_tot))
 
+    holistic = evaluate_holistic_lock_plans(
+        my_res,
+        snapshot.roster_positions,
+        opp_tot=opp_tot,
+    )
+    rec_slot_by_pid = holistic["recommended_slot_by_pid"]
+    rec_lock_pids = holistic["recommended_lock_pids"]
+
     decisions: list[dict] = []
     rng = np.random.default_rng(seed + 999)
     for slot_name, pid in my_res["assignments"]:
@@ -941,8 +1269,9 @@ def analyze_matchup(
         plan.p_win_lock = ma["p_win_lock"]
         plan.p_win_pass = ma["p_win_pass"]
         plan.win_prob_delta = ma["win_prob_delta"]
+        holistic_action: str | None = None
+        holistic_slot: str | None = None
         if plan.status == "PLAYED_OPEN":
-            plan.recommendation = str(ma["recommendation"])
             slot_eval = evaluate_lock_slot_options(
                 pid,
                 my_res,
@@ -950,8 +1279,37 @@ def analyze_matchup(
                 opp_tot=opp_tot,
                 baseline_win_prob=win_prob,
             )
+            best_lock_slot = slot_eval["best_slot"]
+            slot_reason = slot_eval["reason"]
+            if rec_slot_by_pid or holistic["total_feasible_combos"] > 0:
+                if pid in rec_lock_pids:
+                    holistic_action = "LOCK"
+                    holistic_slot = rec_slot_by_pid[pid]
+                    prev_single = best_lock_slot
+                    best_lock_slot = holistic_slot
+                    plan.recommendation = "LOCK"
+                    if prev_single and prev_single != holistic_slot:
+                        claimer_name = next(
+                            (
+                                my_res["plans"][opid].player_name
+                                for opid, oslot in rec_slot_by_pid.items()
+                                if opid != pid and oslot == prev_single
+                            ),
+                            "another starter",
+                        )
+                        slot_reason = (
+                            f"Holistic plan assigns {holistic_slot} "
+                            f"({prev_single} allocated to {claimer_name}) to avoid slot collision."
+                        )
+                else:
+                    holistic_action = "PASS"
+                    plan.recommendation = "PASS"
+            else:
+                plan.recommendation = str(ma["recommendation"])
         else:
             slot_eval = None
+            best_lock_slot = None
+            slot_reason = None
 
         g0 = plan.remaining_games[0]
         decisions.append(
@@ -980,10 +1338,12 @@ def analyze_matchup(
                 "p_win_pass": ma["p_win_pass"],
                 "win_prob_delta": ma["win_prob_delta"],
                 "recommendation": plan.recommendation,
-                "best_lock_slot": slot_eval["best_slot"] if slot_eval else None,
+                "best_lock_slot": best_lock_slot,
+                "holistic_action": holistic_action,
+                "holistic_slot": holistic_slot,
                 "slot_posture": slot_eval["posture"] if slot_eval else None,
                 "slot_posture_label": slot_eval["posture_label"] if slot_eval else None,
-                "slot_reason": slot_eval["reason"] if slot_eval else None,
+                "slot_reason": slot_reason,
                 "slot_options": slot_eval["options"] if slot_eval else [],
             }
         )
@@ -994,4 +1354,9 @@ def analyze_matchup(
         "win_prob": win_prob,
         "margin_mean": float(my_res["mean"] - opp_res["mean"]),
         "decisions": decisions,
+        "holistic_plans": holistic["plans"],
+        "holistic_meta": {
+            "total_combos": holistic["total_feasible_combos"],
+            "n_open": holistic["n_open_considered"],
+        },
     }

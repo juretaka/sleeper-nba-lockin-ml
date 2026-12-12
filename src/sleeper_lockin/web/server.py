@@ -164,7 +164,10 @@ def _format_slot_tooltip(d: dict[str, Any] | None) -> str | None:
         return None
     avail = [o for o in opts if o.get("available")]
     unavail = [str(o["slot"]) for o in opts if not o.get("available")]
-    parts = [f"Posture: {d.get('slot_posture_label') or 'Balanced EV'}"]
+    parts: list[str] = []
+    if d.get("holistic_slot"):
+        parts.append(f"Holistic Plan → {d['holistic_slot']}")
+    parts.append(f"Posture: {d.get('slot_posture_label') or 'Balanced EV'}")
     for o in avail[:4]:
         tag = " (Best)" if o.get("is_best") else ""
         ev_diff = "" if o.get("is_best") else f" [{float(o.get('flex_ev_vs_best', 0.0)):+.1f} EV]"
@@ -297,6 +300,19 @@ class LockUpdateRequest(BaseModel):
     player_id: str
     locked: bool | None = None
     slot: str | None = None
+
+
+class LockBatchItem(BaseModel):
+    player_id: str
+    locked: bool | None = True
+    slot: str | None = None
+
+
+class LockBatchRequest(BaseModel):
+    league_id: str | None = None
+    week: int | None = None
+    roster_id: int
+    locks: list[LockBatchItem] = Field(default_factory=list)
 
 
 class TradeEvaluateRequest(BaseModel):
@@ -487,6 +503,30 @@ def create_app() -> FastAPI:
             req.player_id,
             req.locked,
             slot=req.slot,
+        )
+        lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
+        return _sanitize(
+            {
+                "league_id": snap.league_id,
+                "season": snap.season,
+                "week": snap.week,
+                "locks_by_roster": locks_by_roster,
+                "lock_entries_by_roster": lock_entries_by_roster,
+            }
+        )
+
+    @app.put("/api/locks/batch")
+    def api_locks_batch(req: LockBatchRequest):
+        cfg = _get_cfg(req.league_id)
+        snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, req.week)
+        store = _get_lock_store(cfg)
+        items = [{"player_id": x.player_id, "locked": x.locked, "slot": x.slot} for x in req.locks]
+        locks_by_roster = store.set_roster_locks_batch(
+            snap.league_id,
+            snap.season,
+            snap.week,
+            req.roster_id,
+            items,
         )
         lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
         return _sanitize(
@@ -730,6 +770,8 @@ def create_app() -> FastAPI:
                 if opp_res and opp_team
                 else None,
                 "decisions": decisions_out,
+                "holistic_plans": matchup.get("holistic_plans", []),
+                "holistic_meta": matchup.get("holistic_meta", {}),
                 "my_lock_rows": my_lock_rows,
                 "opp_lock_rows": opp_lock_rows,
                 "lineup": lineup_out,

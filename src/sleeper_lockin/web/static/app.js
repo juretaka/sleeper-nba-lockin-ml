@@ -136,7 +136,7 @@
       ["Two-Sided Persistent Lock Memory", "Because Sleeper's API has no explicit is_locked flag on current-game scores, locks toggled for Your Team or Opponent persist on disk (data/lock_states.json) by league/season/week/roster and feed into Game-Day, Weekly Guide & Waivers. Expired 0-pt prior games are automatically marked UPCOMING."],
       ["Two-Stage v6 Projection Model", "Stage 1 predicts minutes from rolling role, starter status, B2B/rest & Vegas blowout spread; Stage 2 multiplies predicted minutes by smoothed efficiency + opponent Defense-vs-Position (DvP) + Vegas implied points."],
       ["Skew Dynamic Programming & Lineups", "EV Cutoff uses backward induction V[i] = E[max(Game_i, V[i+1])] using conformal 16th/84th percentile tails; Win% Cutoff optimizes H2H win probability. Starters use Hungarian bipartite assignment."],
-      ["Slot-Constrained Recourse Simulation", "Every open decision tests all legal starting slots (PG..UTIL) across 1,200 correlated scenarios re-optimizing open starters and bench flexibility vs your opponent's live distribution, adapting rankings by matchup posture (Protect Floor >=62%, Balanced EV, or Hunt Ceiling <=40%)."],
+      ["Holistic Multi-Player Lock Optimization", "Jointly evaluates all feasible collision-free subsets of open players x starting slots across 40,000 correlated simulations vs your opponent, preventing two players from both claiming the same slot (e.g. C) and contrasting Max Win%, Next Best count, Max Floor (Safest), Max EV, and High Ceiling approaches."],
     ],
     guide: [
       ["Gameplan Posture Heuristic", "Classifies your matchup as Protect the Floor (>=62% win odds -> lock safe solid scores) vs Hunt Ceiling (<42% -> pass mid-tier scores for upside) vs Balanced DP (42%–62%)."],
@@ -327,7 +327,7 @@
       setSkeleton("gameday");
     } else {
       if (pill) pill.textContent = "⏳ Updating...";
-      view.querySelectorAll(".sim-lock-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => { el.disabled = true; });
+      view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => { el.disabled = true; });
     }
     const openStates = hasExisting
       ? [...view.querySelectorAll("details")].map((d) => d.open)
@@ -366,7 +366,7 @@
     } finally {
       state.simBusy = false;
       if (view) {
-        view.querySelectorAll(".sim-lock-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => {
+        view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => {
           if (!el.title || !el.title.includes("Auto-locked")) el.disabled = false;
         });
       }
@@ -381,7 +381,7 @@
     const prevPillText = pill ? pill.textContent : "";
     const prevPillClass = pill ? pill.className : "win-pill hidden";
     if (pill) pill.textContent = "💾 Saving...";
-    if (view) view.querySelectorAll(".sim-lock-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => { el.disabled = true; });
+    if (view) view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => { el.disabled = true; });
     const openStates = view ? [...view.querySelectorAll("details")].map((d) => d.open) : [];
     const slotClean = slotVal ? String(slotVal).trim().toUpperCase() : null;
     const lockedPayload = checked ? true : (explicitUnlock ? false : null);
@@ -422,18 +422,74 @@
     } finally {
       state.simBusy = false;
       if (view) {
-        view.querySelectorAll(".sim-lock-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => {
+        view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => {
           if (!el.title || !el.title.includes("Auto-locked")) el.disabled = false;
         });
       }
     }
   }
 
-  async function apiPostOrPutLocks(method, body) {
+  async function applyHolisticPlan(rosterId, locksList, planLabel) {
+    if (rosterId == null || !Array.isArray(locksList) || locksList.length === 0 || state.simBusy) return;
+    state.simBusy = true;
+    const view = document.getElementById("view-gameday");
+    const pill = document.getElementById("top-win-pill");
+    const prevPillText = pill ? pill.textContent : "";
+    const prevPillClass = pill ? pill.className : "win-pill hidden";
+    if (pill) pill.textContent = "💾 Applying Plan...";
+    if (view) view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => { el.disabled = true; });
+    const openStates = view ? [...view.querySelectorAll("details")].map((d) => d.open) : [];
+
+    try {
+      await apiPostOrPutLocks("PUT", {
+        league_id: state.leagueId,
+        week: state.week || null,
+        roster_id: rosterId,
+        locks: locksList.map((l) => ({
+          player_id: String(l.player_id),
+          locked: true,
+          slot: l.slot || null,
+        })),
+      }, "/api/locks/batch");
+      invalidateLockDependentCaches();
+      const key = `gameday:${state.leagueId}:${state.week}:${state.user}`;
+      const data = await apiPost("/api/matchup", {
+        league_id: state.leagueId,
+        week: state.week || null,
+        user: state.user,
+      });
+      state.cache[key] = data;
+      renderGameDay(data);
+      if (openStates.length && view) {
+        [...view.querySelectorAll("details")].forEach((d, i) => {
+          if (openStates[i]) d.open = true;
+        });
+      }
+      showToast(`Applied ${planLabel || "lock plan"} (${locksList.length} locks saved).`);
+    } catch (err) {
+      if (pill) {
+        pill.textContent = prevPillText || "WIN —";
+        pill.className = prevPillClass;
+      }
+      const key = `gameday:${state.leagueId}:${state.week}:${state.user}`;
+      if (view && state.cache[key]) renderGameDay(state.cache[key]);
+      showErrorBanner(err.message, () => applyHolisticPlan(rosterId, locksList, planLabel));
+      showToast(err.message, true);
+    } finally {
+      state.simBusy = false;
+      if (view) {
+        view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => {
+          if (!el.title || !el.title.includes("Auto-locked")) el.disabled = false;
+        });
+      }
+    }
+  }
+
+  async function apiPostOrPutLocks(method, body, endpoint = "/api/locks") {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 25000);
     try {
-      const res = await fetch("/api/locks", {
+      const res = await fetch(endpoint, {
         method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -508,6 +564,66 @@
     const mySavedCount = Object.values(state.myLocks).filter(Boolean).length;
     const oppSavedCount = Object.values(state.oppLocks).filter(Boolean).length;
 
+    const holisticPlans = Array.isArray(data.holistic_plans) ? data.holistic_plans : [];
+    const holisticMeta = data.holistic_meta || {};
+    const plansHtml = holisticPlans.length
+      ? `
+      <div class="section-header">
+        <div>
+          <div class="section-title">Holistic Locking Approaches (Collision-Free Plans)</div>
+          <div class="section-sub">${Number(holisticMeta.total_combos || 0)} feasible joint slot plans evaluated • resolves multi-player C/PF/F/G overlaps against opponent odds</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="badge badge-cyan">💾 Saved Wk ${data.week}: ${mySavedCount} yours · ${oppSavedCount} opp</span>
+          ${mySavedCount ? `<button class="btn btn-sm lock-clear-btn" id="clear-my-locks-btn">Clear My Locks (${mySavedCount})</button>` : ""}
+        </div>
+      </div>
+      <div class="plans-grid">
+        ${holisticPlans.map((pl, idx) => {
+          const wpTxt = pl.win_prob != null ? `${(pl.win_prob * 100).toFixed(1)}%` : "—";
+          const wpDelta = pl.win_prob_delta_pct != null ? `${pl.win_prob_delta_pct >= 0 ? "+" : ""}${pl.win_prob_delta_pct.toFixed(1)}%` : "";
+          const wpCls = pl.win_prob_delta_pct > 0 ? "kpi-pos" : (pl.win_prob_delta_pct < 0 ? "kpi-neg" : "");
+          const badgeCls = pl.tone === "lock" ? "badge-emerald" : (pl.tone === "pass" ? "badge-amber" : (pl.tone === "neutral" ? "badge-slate" : "badge-cyan"));
+          const lockPills = (pl.locks || []).length
+            ? pl.locks.map((l) => `<span class="plan-lock-pill"><span>${escapeHtml(l.player_name)}</span><span class="slot-tag">→ ${escapeHtml(l.slot)}</span><span class="muted">(${Number(l.score).toFixed(0)})</span></span>`).join("")
+            : `<span class="muted" style="font-size:11.5px;">No new open locks (wait on all upcoming games)</span>`;
+          const openTxt = (pl.open_slots || []).length ? pl.open_slots.join(", ") : "None";
+          const actionHtml = pl.n_locks > 0
+            ? `<button class="btn btn-sm ${pl.is_recommended ? "btn-primary " : ""}apply-plan-btn" data-plan-idx="${idx}">💾 Apply Plan (Lock ${pl.n_locks})</button>`
+            : `<span class="badge badge-slate">Baseline (Wait on All)</span>`;
+          return `
+            <div class="plan-card ${escapeHtml(pl.tone || "cyan")}">
+              <div class="plan-head">
+                <div class="plan-title">${escapeHtml(pl.label)}</div>
+                <span class="badge ${badgeCls}">${pl.n_locks > 0 ? `Lock ${pl.n_locks}` : "Pass All"}</span>
+              </div>
+              <div class="plan-metrics">
+                <div class="plan-m">
+                  <span class="plan-m-lbl">Win%</span>
+                  <span class="plan-m-val ${wpCls}">${wpTxt}${wpDelta ? ` <small>(${wpDelta})</small>` : ""}</span>
+                </div>
+                <div class="plan-m">
+                  <span class="plan-m-lbl">Proj EV</span>
+                  <span class="plan-m-val">${Number(pl.ev).toFixed(1)}</span>
+                </div>
+                <div class="plan-m">
+                  <span class="plan-m-lbl">P10–P90</span>
+                  <span class="plan-m-val">${Number(pl.p10).toFixed(0)}–${Number(pl.p90).toFixed(0)}</span>
+                </div>
+                <div class="plan-m">
+                  <span class="plan-m-lbl">SD</span>
+                  <span class="plan-m-val">${Number(pl.sd).toFixed(1)}</span>
+                </div>
+              </div>
+              <div class="plan-locks-list">${lockPills}</div>
+              <div class="plan-open-slots"><b>Open Slots Remaining:</b> <span class="mono">${escapeHtml(openTxt)}</span></div>
+              <div class="plan-summary">${escapeHtml(pl.summary || "")}</div>
+              <div class="plan-foot">${actionHtml}</div>
+            </div>`;
+        }).join("")}
+      </div>`
+      : "";
+
     const openPlayed = (data.decisions || [])
       .filter((d) => d.status === "PLAYED_OPEN")
       .sort((a, b) => (a.recommendation === "PASS" ? 0 : 1) - (b.recommendation === "PASS" ? 0 : 1) || Math.abs(a.win_prob_delta || 0) - Math.abs(b.win_prob_delta || 0));
@@ -576,15 +692,18 @@
         </div>
       </div>
 
+      ${plansHtml}
+
       <div class="section-header">
         <div>
           <div class="section-title">Your Top Lock-In Calls Right Now</div>
-          <div class="section-sub">Open played decisions • Sleeper doesn't expose active-week lock flags, so saved locks persist across sessions</div>
+          <div class="section-sub">Reconciled with #1 Holistic Plan (collision-free slots) • Sleeper doesn't expose active-week lock flags, so saved locks persist across sessions</div>
         </div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span class="badge badge-cyan">💾 Saved Wk ${data.week}: ${mySavedCount} yours · ${oppSavedCount} opp</span>
-          ${mySavedCount ? `<button class="btn btn-sm lock-clear-btn" id="clear-my-locks-btn">Clear My Locks (${mySavedCount})</button>` : ""}
-        </div>
+        ${!holisticPlans.length ? `
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="badge badge-cyan">💾 Saved Wk ${data.week}: ${mySavedCount} yours · ${oppSavedCount} opp</span>
+            ${mySavedCount ? `<button class="btn btn-sm lock-clear-btn" id="clear-my-locks-btn">Clear My Locks (${mySavedCount})</button>` : ""}
+          </div>` : ""}
       </div>
       <div class="calls-grid">${cardsHtml}</div>
 
@@ -621,6 +740,14 @@
     view.querySelectorAll(".sim-lock-btn, .slot-chip-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         persistAndReloadLock(state.myRosterId, btn.dataset.pid, true, null, btn.dataset.slot || null, null);
+      });
+    });
+    view.querySelectorAll(".apply-plan-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pl = holisticPlans[Number(btn.dataset.planIdx)];
+        if (pl && Array.isArray(pl.locks)) {
+          applyHolisticPlan(state.myRosterId, pl.locks, pl.label);
+        }
       });
     });
     const clearMyBtn = document.getElementById("clear-my-locks-btn");

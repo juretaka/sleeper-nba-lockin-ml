@@ -479,6 +479,107 @@ html, body {
 .badge.has-tip { cursor: help; }
 .call-actions { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
 
+/* Holistic Locking Approaches Grid */
+.plans-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(305px, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+.plan-card {
+  background: linear-gradient(165deg, rgba(16, 24, 41, 0.96), rgba(11, 17, 32, 0.94));
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--cyan);
+  border-radius: var(--radius-md);
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+}
+.plan-card.lock {
+  border-top-color: var(--emerald);
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.22), 0 8px 22px rgba(0, 0, 0, 0.28);
+}
+.plan-card.safe { border-top-color: #38BDF8; }
+.plan-card.cyan { border-top-color: var(--cyan); }
+.plan-card.pass { border-top-color: var(--amber); }
+.plan-card.neutral { border-top-color: rgba(148, 163, 184, 0.45); }
+
+.plan-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.plan-title {
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+.plan-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  border-radius: 8px;
+  padding: 7px 8px;
+}
+.plan-m { display: flex; flex-direction: column; gap: 1px; }
+.plan-m-lbl {
+  font-size: 9.8px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+.plan-m-val {
+  font-family: var(--font-mono);
+  font-size: 12.2px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.plan-locks-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.plan-lock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  color: #D1FAE5;
+  font-size: 11px;
+  font-weight: 600;
+}
+.plan-lock-pill .slot-tag {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: #6EE7B7;
+}
+.plan-open-slots {
+  font-size: 11.2px;
+  color: var(--text-muted);
+}
+.plan-summary {
+  font-size: 11.8px;
+  color: var(--text-secondary);
+  line-height: 1.38;
+}
+.plan-foot {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
 /* Semantic Badges & Team Tags */
 .badge {
   display: inline-flex;

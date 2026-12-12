@@ -161,6 +161,51 @@ class LockStateStore:
             self._write_raw(raw)
         return self.get_week_locks(league_id, season, week)
 
+    def set_roster_locks_batch(
+        self,
+        league_id: str,
+        season: str | int,
+        week: int,
+        roster_id: int | str,
+        items: list[dict[str, Any]],
+    ) -> dict[str, dict[str, bool]]:
+        """Atomically persist multiple lock/slot updates for a roster in one disk write."""
+        wk_key = self._week_key(league_id, season, week)
+        rid_key = str(roster_id)
+        with self._lock:
+            raw = self._read_raw()
+            week_entry = raw.setdefault(wk_key, {})
+            if not isinstance(week_entry, dict):
+                week_entry = {}
+                raw[wk_key] = week_entry
+            roster_entry = week_entry.setdefault(rid_key, {})
+            if not isinstance(roster_entry, dict):
+                roster_entry = {}
+                week_entry[rid_key] = roster_entry
+
+            for item in items:
+                pid_key = str(item.get("player_id") or "").strip()
+                if not pid_key:
+                    continue
+                locked = item.get("locked", True)
+                slot_clean = self._clean_slot(item.get("slot"))
+                if locked is None:
+                    roster_entry.pop(pid_key, None)
+                elif locked is False:
+                    roster_entry[pid_key] = False
+                elif slot_clean:
+                    roster_entry[pid_key] = {"locked": True, "slot": slot_clean}
+                else:
+                    roster_entry[pid_key] = True
+
+            if not roster_entry:
+                week_entry.pop(rid_key, None)
+            if not week_entry:
+                raw.pop(wk_key, None)
+
+            self._write_raw(raw)
+        return self.get_week_locks(league_id, season, week)
+
     def clear_roster_locks(
         self,
         league_id: str,
