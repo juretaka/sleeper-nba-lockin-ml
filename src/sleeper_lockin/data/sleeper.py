@@ -7,7 +7,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -63,6 +63,7 @@ class LeagueSnapshot:
     rostered_ids: set[str]
     free_agent_ids: list[str]
     injured_out_keys_by_team: dict[str, set[str]]
+    added_at_by_roster: dict[int, dict[str, int]] = field(default_factory=dict)
 
     def find_team_by_username(self, username: str) -> TeamState:
         target = username.strip().lower()
@@ -120,6 +121,9 @@ class SleeperClient:
 
     def get_matchups(self, league_id: str, week: int) -> list[dict[str, Any]]:
         return self._get_json(f"league/{league_id}/matchups/{week}")
+
+    def get_transactions(self, league_id: str, week: int) -> list[dict[str, Any]]:
+        return self._get_json(f"league/{league_id}/transactions/{week}")
 
     def get_league_drafts(self, league_id: str) -> list[dict[str, Any]]:
         return self._get_json(f"league/{league_id}/drafts")
@@ -298,6 +302,29 @@ class SleeperClient:
             if info.team and info.injury_status in {"Out", "IR", "OFS", "SUS"}:
                 injured_out_keys_by_team.setdefault(info.team, set()).add(info.player_key)
 
+        added_at_by_roster: dict[int, dict[str, int]] = {}
+        try:
+            transactions = self.get_transactions(league_id, active_week) or []
+        except Exception:
+            transactions = []
+        for tx in transactions:
+            if not isinstance(tx, dict):
+                continue
+            if tx.get("status") != "complete" or tx.get("type") not in {"free_agent", "waiver"}:
+                continue
+            adds = tx.get("adds")
+            if not isinstance(adds, dict):
+                continue
+            ts_ms = int(tx.get("status_updated") or tx.get("created") or 0)
+            for pid_raw, rid_raw in adds.items():
+                if rid_raw is None:
+                    continue
+                rid_int = int(rid_raw)
+                pid_str = str(pid_raw)
+                prev_ts = added_at_by_roster.get(rid_int, {}).get(pid_str, 0)
+                if ts_ms >= prev_ts:
+                    added_at_by_roster.setdefault(rid_int, {})[pid_str] = ts_ms
+
         return LeagueSnapshot(
             league_id=str(league_id),
             league_name=str(league.get("name") or f"League {league_id}"),
@@ -314,6 +341,7 @@ class SleeperClient:
             rostered_ids=rostered_ids,
             free_agent_ids=free_agent_ids,
             injured_out_keys_by_team=injured_out_keys_by_team,
+            added_at_by_roster=added_at_by_roster,
         )
 
     def get_league_weekly_history(

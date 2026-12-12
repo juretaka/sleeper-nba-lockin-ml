@@ -103,7 +103,7 @@
     ) return "badge-emerald";
     if (
       t === "A-" || t === "B+" || t === "B" ||
-      t === "AUTO" || t === "UPCOMING" || t === "WATCH" || t.includes("FAIR")
+      t === "AUTO" || t === "UPCOMING" || t === "NEW ADD" || t === "WATCH" || t.includes("FAIR")
     ) return "badge-cyan";
     if (
       t.includes("PASS") && t.includes("LOCK") ||
@@ -114,6 +114,7 @@
       t.includes("PASS") || t === "OUT" || t === "IR" || t === "FADE" ||
       t.includes("BUST") || t.includes("MISS") || t === "D" || t === "D-" || t === "F"
     ) return "badge-rose";
+    if (t === "BENCH" || t === "INELIGIBLE") return "badge-slate";
     return "badge-slate";
   }
 
@@ -160,6 +161,9 @@
     const specs = cols.map((col) => {
       if (col.type === "checkbox") {
         return { min: 52, ideal: 56, max: 64, flex: 0 };
+      }
+      if (col.type === "select") {
+        return { min: 92, ideal: 106, max: 128, flex: 0 };
       }
       const hdrW = measureTextPx(String(col.label || "").toUpperCase(), headerFont) + 32;
       const cFont = (col.type === "num" || col.type === "pct" || col.type === "rank" || col.type === "code") ? numFont : textFont;
@@ -468,7 +472,7 @@
       activeCols.forEach((col, colIdx) => {
         const th = document.createElement("th");
         const isNum = col.type === "num" || col.type === "pct" || col.type === "bar" || col.type === "rank";
-        th.className = `st-th${isNum ? " align-right" : (col.type === "checkbox" || col.type === "badge" ? " align-center" : "")}${col.pinned ? " st-pinned" : ""}`;
+        th.className = `st-th${isNum ? " align-right" : (col.type === "checkbox" || col.type === "badge" || col.type === "select" ? " align-center" : "")}${col.pinned ? " st-pinned" : ""}`;
         const inner = document.createElement("span");
         inner.className = "st-th-inner";
         const lbl = document.createElement("span");
@@ -552,7 +556,7 @@
             const td = document.createElement("td");
             const raw = row[col.key];
             const isNum = col.type === "num" || col.type === "pct" || col.type === "bar" || col.type === "rank";
-            td.className = `st-td${isNum ? " num" : ""}${col.type === "checkbox" || col.type === "badge" ? " center" : ""}${col.type === "code" ? " code" : ""}${col.type === "player" ? " player-cell" : ""}${col.pinned ? " st-pinned" : ""}`;
+            td.className = `st-td${isNum ? " num" : ""}${col.type === "checkbox" || col.type === "badge" || col.type === "select" ? " center" : ""}${col.type === "code" ? " code" : ""}${col.type === "player" ? " player-cell" : ""}${col.pinned ? " st-pinned" : ""}`;
 
             if (col.grad && raw !== null && raw !== undefined) {
               const css = computeGradientCss(raw, statsMap[col.key] || {}, col.grad);
@@ -575,6 +579,42 @@
                 }
               });
               td.appendChild(cb);
+            } else if (col.type === "select") {
+              const sel = document.createElement("select");
+              sel.className = "st-cell-select";
+              const autoLbl = col.autoLabelKey && row[col.autoLabelKey]
+                ? `Auto (${row[col.autoLabelKey]})`
+                : "Auto";
+              const optAuto = document.createElement("option");
+              optAuto.value = "";
+              optAuto.textContent = autoLbl;
+              sel.appendChild(optAuto);
+
+              const optsList = Array.isArray(col.optionsKey ? row[col.optionsKey] : null)
+                ? row[col.optionsKey]
+                : [];
+              optsList.forEach((v) => {
+                const o = document.createElement("option");
+                o.value = String(v);
+                o.textContent = String(v);
+                sel.appendChild(o);
+              });
+
+              const curVal = raw ? String(raw) : "";
+              sel.value = curVal;
+              if (curVal) sel.classList.add("pinned-slot");
+              if (col.disabledKey && row[col.disabledKey]) {
+                sel.disabled = true;
+              }
+              sel.title = curVal
+                ? `Locked in ${curVal} slot (change or set Auto)`
+                : `Optimal slot: ${row[col.autoLabelKey] || "—"} (pick a slot to lock & pin)`;
+              sel.addEventListener("change", () => {
+                if (typeof opts.onSelectChange === "function") {
+                  opts.onSelectChange(row, sel.value, sel);
+                }
+              });
+              td.appendChild(sel);
             } else if (col.type === "badge") {
               const txt = raw === null || raw === undefined || raw === "" ? "—" : String(raw);
               const sp = document.createElement("span");

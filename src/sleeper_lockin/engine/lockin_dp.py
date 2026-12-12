@@ -156,36 +156,84 @@ def solve_matchup_aware_cutoff(
     }
 
 
+def eligible_slots_for_player(
+    fantasy_positions: Iterable[str],
+    roster_positions: Iterable[str],
+) -> list[str]:
+    """Return ordered unique legal starting slots for a player in a league."""
+    fpos = {str(p).upper() for p in (fantasy_positions or ())}
+    out: list[str] = []
+    seen: set[str] = set()
+    for slot in roster_positions:
+        s = str(slot).upper()
+        if s in {"BN", "IR", "TAXI"} or s in seen:
+            continue
+        allowed = SLOT_ELIGIBILITY.get(s, SLOT_ELIGIBILITY["UTIL"])
+        if s == "UTIL" or (fpos & allowed):
+            out.append(s)
+            seen.add(s)
+    return out
+
+
 def optimize_lineup(
     player_evs: Mapping[str, float],
     roster_positions: Iterable[str],
     player_positions: Mapping[str, tuple[str, ...]],
+    pinned_slots: Mapping[str, str] | None = None,
+    must_start_pids: Iterable[str] | None = None,
 ) -> tuple[list[tuple[str, str]], list[str]]:
-    """Assign players to legal starting slots maximizing total EV via Hungarian algorithm."""
+    """Assign players to legal starting slots maximizing total EV, honoring pinned slots."""
     active_slots = [s for s in roster_positions if s not in {"BN", "IR", "TAXI"}]
     pids = list(player_evs.keys())
     if not active_slots or not pids:
         return [], pids
 
-    n_slots = len(active_slots)
-    n_players = len(pids)
-    inelig_penalty = 1e6
-    cost = np.full((n_slots, n_players), inelig_penalty, dtype=float)
-    for i, slot in enumerate(active_slots):
-        allowed = SLOT_ELIGIBILITY.get(slot, SLOT_ELIGIBILITY["UTIL"])
-        for j, pid in enumerate(pids):
-            fpos = set(player_positions.get(pid, ("UTIL",)))
-            if slot == "UTIL" or (fpos & allowed):
-                cost[i, j] = -float(player_evs[pid])
-
-    row_ind, col_ind = linear_sum_assignment(cost)
-    assignments: list[tuple[str, str]] = []
+    avail_indices = list(range(len(active_slots)))
+    remaining_pids = list(pids)
     used_pids: set[str] = set()
-    for r, c in zip(row_ind, col_ind):
-        if cost[r, c] < inelig_penalty / 2:
-            assignments.append((active_slots[r], pids[c]))
-            used_pids.add(pids[c])
+    indexed_assignments: list[tuple[int, str, str]] = []
 
+    if pinned_slots:
+        for pid, desired_raw in pinned_slots.items():
+            if pid not in player_evs or pid in used_pids:
+                continue
+            desired = str(desired_raw).strip().upper()
+            fpos = {str(p).upper() for p in player_positions.get(pid, ("UTIL",))}
+            allowed = SLOT_ELIGIBILITY.get(desired, SLOT_ELIGIBILITY["UTIL"])
+            if desired != "UTIL" and not (fpos & allowed):
+                continue
+            match_idx = next((idx for idx in avail_indices if active_slots[idx] == desired), None)
+            if match_idx is not None:
+                avail_indices.remove(match_idx)
+                remaining_pids.remove(pid)
+                used_pids.add(pid)
+                indexed_assignments.append((match_idx, active_slots[match_idx], pid))
+
+    if avail_indices and remaining_pids:
+        n_slots = len(avail_indices)
+        n_players = len(remaining_pids)
+        inelig_penalty = 1e6
+        must_start = set(must_start_pids or ())
+        cost = np.full((n_slots, n_players), inelig_penalty, dtype=float)
+        for i, slot_idx in enumerate(avail_indices):
+            slot = active_slots[slot_idx]
+            allowed = SLOT_ELIGIBILITY.get(slot, SLOT_ELIGIBILITY["UTIL"])
+            for j, pid in enumerate(remaining_pids):
+                fpos = {str(p).upper() for p in player_positions.get(pid, ("UTIL",))}
+                if slot == "UTIL" or (fpos & allowed):
+                    priority_bonus = 1e4 if pid in must_start else 0.0
+                    cost[i, j] = -float(player_evs[pid]) - priority_bonus
+
+        row_ind, col_ind = linear_sum_assignment(cost)
+        for r, c in zip(row_ind, col_ind):
+            if cost[r, c] < inelig_penalty / 2:
+                slot_idx = avail_indices[r]
+                pid = remaining_pids[c]
+                indexed_assignments.append((slot_idx, active_slots[slot_idx], pid))
+                used_pids.add(pid)
+
+    indexed_assignments.sort(key=lambda item: item[0])
+    assignments = [(slot_name, pid) for _, slot_name, pid in indexed_assignments]
     bench = [pid for pid in pids if pid not in used_pids]
     bench.sort(key=lambda p: player_evs[p], reverse=True)
     return assignments, bench
@@ -211,6 +259,9 @@ class PlayerWeekPlan:
     win_prob_delta: float | None
     recommendation: str
     draws: np.ndarray
+    sleeper_slot: str = "BN"
+    can_lock_prior: bool = True
+    lock_ineligible_reason: str | None = None
 
 
 def _p_play_from_injury(inj: str | None) -> float:
@@ -241,6 +292,7 @@ def analyze_team_week(
     week_schedule_df: pd.DataFrame,
     model: LockInHybridModel,
     locked_overrides: Mapping[str, bool] | None = None,
+    locked_slots: Mapping[str, str] | None = None,
     n_sims: int = 40_000,
     seed: int = 2026,
     game_shock_map: Mapping[str, np.ndarray] | None = None,
@@ -248,6 +300,18 @@ def analyze_team_week(
     """Project all rostered players using v6 skew-matched correlated DP & optimal lineup."""
     rng = np.random.default_rng(seed + team.roster_id)
     overrides = locked_overrides or {}
+    slot_overrides = locked_slots or {}
+
+    active_slots = [s for s in snapshot.roster_positions if s not in {"BN", "IR", "TAXI"}]
+    sleeper_slot_by_pid: dict[str, str] = {}
+    for idx, raw_pid in enumerate(team.starters):
+        if idx >= len(active_slots):
+            break
+        s_pid = str(raw_pid or "").strip()
+        if s_pid and s_pid != "0":
+            sleeper_slot_by_pid[s_pid] = active_slots[idx]
+    has_sleeper_starters = len(sleeper_slot_by_pid) > 0
+    roster_added_map = (getattr(snapshot, "added_at_by_roster", None) or {}).get(team.roster_id, {})
 
     week_start = (
         pd.to_datetime(week_schedule_df["game_date"]).min()
@@ -261,10 +325,13 @@ def analyze_team_week(
     )
     hist_wk = history_df[pd.to_datetime(history_df["game_date"]) >= week_start].copy()
     played_by_key: dict[str, list[float]] = {}
+    played_dates_by_key: dict[str, list[pd.Timestamp]] = {}
     if len(hist_wk) > 0:
         hist_wk["fpts"] = calc_fpts_vec(hist_wk, scoring=snapshot.scoring_settings)
+        hist_wk["_game_dt"] = pd.to_datetime(hist_wk["game_date"]).dt.normalize()
         for pk, grp in hist_wk.sort_values("game_date").groupby("player_key"):
             played_by_key[pk] = [float(x) for x in grp["fpts"].tolist()]
+            played_dates_by_key[pk] = [pd.Timestamp(x) for x in grp["_game_dt"].tolist()]
 
     rem_sched = week_schedule_df[~week_schedule_df["completed"]].copy()
 
@@ -350,10 +417,44 @@ def analyze_team_week(
         rem_games = preds_by_key.get(pk, [])
         p_play_val = _p_play_from_injury(info.injury_status)
         played_scores = played_by_key.get(pk, [])
+        played_dates = played_dates_by_key.get(pk, [])
+
+        sleeper_slot = "IR" if pid in reserve_set else sleeper_slot_by_pid.get(pid, "BN")
+        on_bench_in_sleeper = has_sleeper_starters and (pid not in sleeper_slot_by_pid)
+        added_ms = roster_added_map.get(pid)
+        added_after_games = False
+        if added_ms and played_dates:
+            added_et_date = (
+                pd.Timestamp(int(added_ms), unit="ms", tz="UTC") - pd.Timedelta(hours=5)
+            ).tz_localize(None).normalize()
+            if added_et_date > max(played_dates):
+                added_after_games = True
+        elif added_ms and sleeper_pts > 0 and not played_dates:
+            # New pickup still showing prior-week/other-team points without a game since add
+            added_after_games = on_bench_in_sleeper
+
+        if added_after_games and on_bench_in_sleeper:
+            can_lock_prior = False
+            inelig_reason: str | None = "New Pickup (Bench)"
+        elif added_after_games:
+            can_lock_prior = False
+            inelig_reason = "New Pickup"
+        elif on_bench_in_sleeper:
+            can_lock_prior = False
+            inelig_reason = "Bench"
+        else:
+            can_lock_prior = True
+            inelig_reason = None
 
         user_locked = overrides.get(pid)
         if user_locked is True:
             status = "LOCKED_USER"
+        elif not can_lock_prior:
+            # Bench players and post-game waiver pickups cannot retroactively lock prior scores.
+            if len(rem_games) > 0:
+                status = "OUT" if p_play_val == 0.0 else "UPCOMING"
+            else:
+                status = "OUT"
         elif user_locked is False and len(rem_games) > 0:
             status = "PLAYED_OPEN" if (sleeper_pts > 0 or played_scores) else "UPCOMING"
         elif len(rem_games) == 0:
@@ -375,10 +476,11 @@ def analyze_team_week(
             ev_cutoff_next = None
             rec = "LOCKED"
         elif status == "OUT" or not rem_games:
-            draws = np.full(n_sims, sleeper_pts, dtype=float)
-            ev_total = sleeper_pts
+            eff_pts = sleeper_pts if (can_lock_prior or user_locked is True) else 0.0
+            draws = np.full(n_sims, eff_pts, dtype=float)
+            ev_total = eff_pts
             ev_cutoff_next = None
-            rec = "OUT"
+            rec = "INELIGIBLE" if (not can_lock_prior and user_locked is not True) else "OUT"
         else:
             g_triples = [(g["mu"], g["down_sd"], g["up_sd"]) for g in rem_games]
             shocks = [game_shock_map.get(g["game_id"]) for g in rem_games] if game_shock_map else None
@@ -434,9 +536,34 @@ def analyze_team_week(
             win_prob_delta=None,
             recommendation=rec,
             draws=draws,
+            sleeper_slot=sleeper_slot,
+            can_lock_prior=can_lock_prior,
+            lock_ineligible_reason=inelig_reason,
         )
 
-    assignments, bench_ids = optimize_lineup(player_evs, snapshot.roster_positions, player_pos)
+    effective_pinned_slots: dict[str, str] = {}
+    must_start_pids: set[str] = set()
+    for pid, plan in plans.items():
+        if pid in reserve_set:
+            continue
+        explicit_slot = slot_overrides.get(pid)
+        is_locked_plan = plan.status in {"LOCKED_USER", "LOCKED_EARLIER", "FINAL"}
+        if explicit_slot and (is_locked_plan or overrides.get(pid) is True):
+            effective_pinned_slots[pid] = str(explicit_slot).strip().upper()
+            must_start_pids.add(pid)
+        elif plan.status in {"LOCKED_EARLIER", "FINAL"} and pid in sleeper_slot_by_pid:
+            effective_pinned_slots[pid] = sleeper_slot_by_pid[pid]
+            must_start_pids.add(pid)
+        elif plan.status == "LOCKED_USER":
+            must_start_pids.add(pid)
+
+    assignments, bench_ids = optimize_lineup(
+        player_evs,
+        snapshot.roster_positions,
+        player_pos,
+        pinned_slots=effective_pinned_slots,
+        must_start_pids=must_start_pids,
+    )
     starter_ids = [pid for _, pid in assignments]
     for slot_name, pid in assignments:
         plans[pid].slot = slot_name
@@ -469,6 +596,8 @@ def analyze_matchup(
     model: LockInHybridModel,
     locked_overrides: Mapping[str, bool] | None = None,
     opp_locked_overrides: Mapping[str, bool] | None = None,
+    locked_slots: Mapping[str, str] | None = None,
+    opp_locked_slots: Mapping[str, str] | None = None,
     n_sims: int = 40_000,
     seed: int = 2026,
 ) -> dict:
@@ -487,6 +616,7 @@ def analyze_matchup(
         week_schedule_df,
         model,
         locked_overrides=locked_overrides,
+        locked_slots=locked_slots,
         n_sims=n_sims,
         seed=seed,
         game_shock_map=game_shock_map,
@@ -508,6 +638,7 @@ def analyze_matchup(
         week_schedule_df,
         model,
         locked_overrides=opp_locked_overrides,
+        locked_slots=opp_locked_slots,
         n_sims=n_sims,
         seed=seed + 100,
         game_shock_map=game_shock_map,

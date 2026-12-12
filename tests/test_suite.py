@@ -837,3 +837,138 @@ def test_lock_state_store_persistence_and_opp_overrides(tmp_path):
     assert res_opp_locked["opp"]["plans"]["p_opp"].status == "LOCKED_USER"
     assert res_opp_locked["opp"]["mean"] == 45.0
     assert res_opp_locked["opp"]["sd"] == 0.0
+
+
+def test_bench_and_new_pickup_not_falsely_locked():
+    import pytest
+    from sleeper_lockin.config import load_config
+    from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
+    from sleeper_lockin.engine.lockin_dp import analyze_team_week
+    from sleeper_lockin.model import LockInHybridModel
+
+    cfg = load_config()
+    if not cfg.model_path.exists():
+        pytest.skip("model_v6 artifact not present")
+    model = LockInHybridModel.load(cfg.model_path)
+
+    # Reproduces Danny Wolf scenario: 2 earlier week-8 games [27.0, 34.5],
+    # sleeper players_points shows 27.0, currently on bench AND picked up 2026-12-11 09:01 UTC.
+    players_db = {
+        "starter_g": PlayerInfo("starter_g", "Starter Guard", "starter guard", "NYK", ("PG",), None, "ACT"),
+        "wolf": PlayerInfo("wolf", "Danny Wolf", "danny wolf", "BKN", ("C", "PF", "SF"), None, "ACT"),
+        "bench_done": PlayerInfo("bench_done", "Bench Done", "bench done", "MIA", ("SG",), None, "ACT"),
+    }
+    add_ms = int(pd.Timestamp("2026-12-11T09:01:00Z").timestamp() * 1000)
+    team = TeamState(
+        roster_id=2,
+        owner_id="u2",
+        display_name="jiraka",
+        wins=5,
+        losses=2,
+        ties=0,
+        fpts=1200.0,
+        fpts_against=1100.0,
+        players=["starter_g", "wolf", "bench_done"],
+        starters=["starter_g"],
+        reserve=[],
+        players_points={"starter_g": 30.0, "wolf": 27.0, "bench_done": 21.0},
+        matchup_id=1,
+        points=30.0,
+    )
+    snap = LeagueSnapshot(
+        league_id="L1",
+        league_name="Test",
+        season="2026",
+        week=8,
+        season_start_date="2026-10-20",
+        playoff_week_start=20,
+        playoff_teams=2,
+        num_teams=2,
+        roster_positions=["PG", "PF", "UTIL", "BN"],
+        scoring_settings={"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5},
+        teams={2: team},
+        players_db=players_db,
+        rostered_ids={"starter_g", "wolf", "bench_done"},
+        free_agent_ids=[],
+        injured_out_keys_by_team={},
+        added_at_by_roster={2: {"wolf": add_ms}},
+    )
+    hist_df = pd.DataFrame([
+        {"game_id": "g_nyk_1", "game_date": "2026-12-08", "season": 2026, "player_id": "starter_g", "player_name": "Starter Guard", "player_key": "starter guard", "team": "NYK", "opponent": "DET", "home": 1.0, "minutes": 32, "pts": 30, "reb": 5, "ast": 8, "stl": 1, "blk": 0, "fg3m": 2, "tov": 2, "fgm": 10, "fga": 20, "ftm": 8, "fta": 9, "pos_bucket": "G", "starter": 1, "vegas_total": 222.0, "team_spread": -3.0},
+        {"game_id": "g_bkn_1", "game_date": "2026-12-08", "season": 2026, "player_id": "wolf", "player_name": "Danny Wolf", "player_key": "danny wolf", "team": "BKN", "opponent": "ORL", "home": 1.0, "minutes": 26, "pts": 26, "reb": 8, "ast": 3, "stl": 1, "blk": 1, "fg3m": 2, "tov": 2, "fgm": 9, "fga": 17, "ftm": 6, "fta": 7, "pos_bucket": "F", "starter": 1, "vegas_total": 216.0, "team_spread": 4.0},
+        {"game_id": "g_bkn_2", "game_date": "2026-12-10", "season": 2026, "player_id": "wolf", "player_name": "Danny Wolf", "player_key": "danny wolf", "team": "BKN", "opponent": "CHI", "home": 0.0, "minutes": 30, "pts": 35, "reb": 9, "ast": 4, "stl": 1, "blk": 1, "fg3m": 2, "tov": 1, "fgm": 13, "fga": 22, "ftm": 7, "fta": 8, "pos_bucket": "F", "starter": 1, "vegas_total": 226.0, "team_spread": 2.0},
+        {"game_id": "g_mia_1", "game_date": "2026-12-09", "season": 2026, "player_id": "bench_done", "player_name": "Bench Done", "player_key": "bench done", "team": "MIA", "opponent": "BOS", "home": 1.0, "minutes": 25, "pts": 24, "reb": 4, "ast": 4, "stl": 1, "blk": 0, "fg3m": 2, "tov": 2, "fgm": 8, "fga": 16, "ftm": 6, "fta": 7, "pos_bucket": "G", "starter": 1, "vegas_total": 220.0, "team_spread": -2.0},
+    ])
+    wk_sched = pd.DataFrame([
+        {"game_id": "g_nyk_1", "game_date": pd.Timestamp("2026-12-08"), "team": "NYK", "opponent": "DET", "home": 1.0, "completed": True, "is_nba_cup": False, "vegas_total": 222.0, "team_spread": -3.0},
+        {"game_id": "g_bkn_1", "game_date": pd.Timestamp("2026-12-08"), "team": "BKN", "opponent": "ORL", "home": 1.0, "completed": True, "is_nba_cup": False, "vegas_total": 216.0, "team_spread": 4.0},
+        {"game_id": "g_bkn_2", "game_date": pd.Timestamp("2026-12-10"), "team": "BKN", "opponent": "CHI", "home": 0.0, "completed": True, "is_nba_cup": False, "vegas_total": 226.0, "team_spread": 2.0},
+        {"game_id": "g_mia_1", "game_date": pd.Timestamp("2026-12-09"), "team": "MIA", "opponent": "BOS", "home": 1.0, "completed": True, "is_nba_cup": False, "vegas_total": 220.0, "team_spread": -2.0},
+        {"game_id": "g_nyk_2", "game_date": pd.Timestamp("2026-12-12"), "team": "NYK", "opponent": "CHA", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 225.0, "team_spread": -7.0},
+        {"game_id": "g_bkn_3", "game_date": pd.Timestamp("2026-12-12"), "team": "BKN", "opponent": "TOR", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 220.0, "team_spread": 3.0},
+    ])
+
+    res = analyze_team_week(team, snap, hist_df, wk_sched, model, n_sims=2000, seed=42)
+    wolf_plan = res["plans"]["wolf"]
+    assert wolf_plan.can_lock_prior is False
+    assert wolf_plan.status == "UPCOMING"
+    assert wolf_plan.lock_ineligible_reason == "New Pickup (Bench)"
+    assert np.std(wolf_plan.draws) > 0.5  # future uncertainty preserved, NOT locked flat at 27.0
+
+    # Bench player whose week finished does NOT get credit for 21.0 bench score
+    bd_plan = res["plans"]["bench_done"]
+    assert bd_plan.can_lock_prior is False
+    assert bd_plan.ev_total == 0.0
+    assert bd_plan.recommendation == "INELIGIBLE"
+
+    # Even if user moves Danny Wolf into starters after the pickup, pre-pickup games remain ineligible!
+    team.starters = ["starter_g", "wolf"]
+    res_moved = analyze_team_week(team, snap, hist_df, wk_sched, model, n_sims=2000, seed=42)
+    wolf_moved = res_moved["plans"]["wolf"]
+    assert wolf_moved.can_lock_prior is False
+    assert wolf_moved.status == "UPCOMING"
+    assert wolf_moved.lock_ineligible_reason == "New Pickup"
+
+
+def test_lock_store_slot_persistence_and_pinned_lineup_optimization(tmp_path):
+    from sleeper_lockin.engine.lockin_dp import eligible_slots_for_player, optimize_lineup
+    from sleeper_lockin.lock_store import LockStateStore
+
+    store_path = tmp_path / "lock_states.json"
+    store_a = LockStateStore(store_path)
+    store_a.set_player_lock("L1", "2026", 8, 1, "p_flex", True, slot="C")
+    store_a.set_player_lock("L1", "2026", 8, 2, "p_opp", True)
+
+    store_b = LockStateStore(store_path)
+    assert store_b.get_roster_locks("L1", "2026", 8, 1) == {"p_flex": True}
+    assert store_b.get_roster_locked_slots("L1", "2026", 8, 1) == {"p_flex": "C"}
+    assert store_b.get_roster_lock_entries("L1", "2026", 8, 1) == {
+        "p_flex": {"locked": True, "slot": "C"}
+    }
+    assert store_b.get_roster_locked_slots("L1", "2026", 8, 2) == {}
+
+    # Switching back to Auto clears the pinned slot while keeping locked=True
+    store_b.set_player_lock("L1", "2026", 8, 1, "p_flex", True, slot=None)
+    assert store_b.get_roster_locks("L1", "2026", 8, 1) == {"p_flex": True}
+    assert store_b.get_roster_locked_slots("L1", "2026", 8, 1) == {}
+
+    # Pinned slot consumption inside optimize_lineup
+    roster_slots = ["PF", "C", "BN"]
+    evs = {"p_flex": 40.0, "p_center": 35.0, "p_pf": 30.0}
+    pos = {"p_flex": ("PF", "C"), "p_center": ("C",), "p_pf": ("PF",)}
+
+    assert eligible_slots_for_player(("PF", "C"), ["PG", "SG", "PF", "F", "C", "UTIL", "BN"]) == [
+        "PF", "F", "C", "UTIL"
+    ]
+
+    # Unpinned: p_flex takes PF (40) + p_center takes C (35) = 75
+    assign_auto, bench_auto = optimize_lineup(evs, roster_slots, pos)
+    assert dict(assign_auto) == {"PF": "p_flex", "C": "p_center"}
+    assert bench_auto == ["p_pf"]
+
+    # Pinned p_flex -> C: consumes C so p_center (35) MUST be benched and p_pf (30) fills PF!
+    assign_pin, bench_pin = optimize_lineup(
+        evs, roster_slots, pos, pinned_slots={"p_flex": "C"}, must_start_pids={"p_flex"}
+    )
+    assert dict(assign_pin) == {"PF": "p_pf", "C": "p_flex"}
+    assert bench_pin == ["p_center"]

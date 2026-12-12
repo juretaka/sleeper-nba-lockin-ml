@@ -326,7 +326,7 @@
       setSkeleton("gameday");
     } else {
       if (pill) pill.textContent = "⏳ Updating...";
-      view.querySelectorAll(".sim-lock-btn, .st-checkbox, .lock-clear-btn").forEach((el) => { el.disabled = true; });
+      view.querySelectorAll(".sim-lock-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => { el.disabled = true; });
     }
     const openStates = hasExisting
       ? [...view.querySelectorAll("details")].map((d) => d.open)
@@ -365,14 +365,14 @@
     } finally {
       state.simBusy = false;
       if (view) {
-        view.querySelectorAll(".sim-lock-btn, .st-checkbox, .lock-clear-btn").forEach((el) => {
+        view.querySelectorAll(".sim-lock-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => {
           if (!el.title || !el.title.includes("Auto-locked")) el.disabled = false;
         });
       }
     }
   }
 
-  async function persistAndReloadLock(rosterId, playerId, checked, cbEl = null) {
+  async function persistAndReloadLock(rosterId, playerId, checked, cbEl = null, slotVal = null, selEl = null) {
     if (rosterId == null || state.simBusy) return;
     state.simBusy = true;
     const view = document.getElementById("view-gameday");
@@ -380,8 +380,9 @@
     const prevPillText = pill ? pill.textContent : "";
     const prevPillClass = pill ? pill.className : "win-pill hidden";
     if (pill) pill.textContent = "💾 Saving...";
-    if (view) view.querySelectorAll(".sim-lock-btn, .st-checkbox, .lock-clear-btn").forEach((el) => { el.disabled = true; });
+    if (view) view.querySelectorAll(".sim-lock-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => { el.disabled = true; });
     const openStates = view ? [...view.querySelectorAll("details")].map((d) => d.open) : [];
+    const slotClean = slotVal ? String(slotVal).trim().toUpperCase() : null;
 
     try {
       await apiPostOrPutLocks("PUT", {
@@ -390,6 +391,7 @@
         roster_id: rosterId,
         player_id: String(playerId),
         locked: checked ? true : null,
+        slot: checked ? slotClean : null,
       });
       invalidateLockDependentCaches();
       const key = `gameday:${state.leagueId}:${state.week}:${state.user}`;
@@ -413,12 +415,12 @@
       }
       const key = `gameday:${state.leagueId}:${state.week}:${state.user}`;
       if (view && state.cache[key]) renderGameDay(state.cache[key]);
-      showErrorBanner(err.message, () => persistAndReloadLock(rosterId, playerId, checked, cbEl));
+      showErrorBanner(err.message, () => persistAndReloadLock(rosterId, playerId, checked, cbEl, slotVal, selEl));
       showToast(err.message, true);
     } finally {
       state.simBusy = false;
       if (view) {
-        view.querySelectorAll(".sim-lock-btn, .st-checkbox, .lock-clear-btn").forEach((el) => {
+        view.querySelectorAll(".sim-lock-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => {
           if (!el.title || !el.title.includes("Auto-locked")) el.disabled = false;
         });
       }
@@ -566,7 +568,7 @@
       <div class="section-header">
         <div>
           <div class="section-title">Your Roster Lock-In Tracker &amp; Decision Matrix</div>
-          <div class="section-sub">Check "Lock?" for players you already locked in Sleeper — stays checked &amp; saved on disk so you can toggle anytime</div>
+          <div class="section-sub">Check "Lock?" and pick a "Lock Slot" (PG..UTIL or Auto) — bench &amp; new waiver adds cannot lock prior games</div>
         </div>
       </div>
       <div id="gd-matrix-table"></div>
@@ -575,7 +577,7 @@
         <div class="section-header" style="margin-top:18px;">
           <div>
             <div class="section-title">Opponent Lock-In Tracker (${escapeHtml(data.opp.display_name)})</div>
-            <div class="section-sub">Check any player your opponent has locked in Sleeper to tighten Win Odds, Uncertainty Range &amp; your Win% Cutoffs</div>
+            <div class="section-sub">Mark locked opponent players &amp; their slot to tighten Win Odds, Uncertainty Range &amp; your Win% Cutoffs</div>
           </div>
           ${oppSavedCount ? `<button class="btn btn-sm lock-clear-btn" id="clear-opp-locks-btn">Clear Opp Locks (${oppSavedCount})</button>` : ""}
         </div>
@@ -613,10 +615,10 @@
       searchPlaceholder: "Filter player, slot, call...",
       columns: [
         { key: "locked", label: "Lock?", type: "checkbox", disabledKey: "auto_locked", help: "Check if locked in Sleeper (persists across reloads; AUTO rows locked by Sleeper rules)" },
-        { key: "lock_source", label: "State", type: "badge", help: "AUTO = week done / locked earlier game • SAVED = locked by you here • OPEN = playable now" },
-        { key: "slot", label: "Slot", type: "badge", help: "Optimal Sleeper lineup slot (PG..UTIL, BN, IR)" },
+        { key: "lock_source", label: "State", type: "badge", help: "AUTO = locked earlier game / week done • SAVED = saved lock • NEW ADD / BENCH = prior score ineligible • OPEN = playable" },
+        { key: "locked_slot", label: "Lock Slot", type: "select", optionsKey: "eligible_slots", autoLabelKey: "slot", sortable: false, help: "Choose exact starting slot (PG..UTIL) when locking, or leave Auto for optimal assignment" },
         { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Player full name & NBA team" },
-        { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Current Sleeper score (or locked FPTS)" },
+        { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Current Sleeper score eligible to lock (or locked FPTS)" },
         { key: "next_game", label: "Next Game", type: "text", help: "Next scheduled NBA game & opponent" },
         { key: "next_pred", label: "Pred", type: "num", decimals: 1, grad: "seq", help: "v6 model projected FPTS for next game" },
         { key: "ev_cutoff", label: "EV Cut", type: "num", decimals: 1, help: "Minimum score to lock now for maximum expected weekly points" },
@@ -627,15 +629,23 @@
         { key: "vegas_total", label: "O/U", type: "num", decimals: 1, optional: true, grad: "seq", help: "Vegas Over/Under game total" },
       ],
       onCheckboxChange: (row, checked, cbEl) => {
-        persistAndReloadLock(state.myRosterId, row.player_id, checked, cbEl);
+        persistAndReloadLock(state.myRosterId, row.player_id, checked, cbEl, checked ? (row.locked_slot || null) : null, null);
+      },
+      onSelectChange: (row, slotVal, selEl) => {
+        if (slotVal) {
+          persistAndReloadLock(state.myRosterId, row.player_id, true, null, slotVal, selEl);
+        } else {
+          persistAndReloadLock(state.myRosterId, row.player_id, Boolean(row.saved_locked), null, null, selEl);
+        }
       },
       legend: [
-        ["Lock? / State", "SAVED = persisted on server for this league/week • AUTO = final week or locked earlier game • OPEN = live decision"],
+        ["Lock? / State", "SAVED = persisted on disk • AUTO = final week or locked earlier game • NEW ADD / BENCH = prior score ineligible to lock • OPEN = live decision"],
+        ["Lock Slot", "Pin a locked player to an exact slot (PG..UTIL) or leave Auto for bipartite optimization"],
         ["Cur", "Current week score eligible to lock (or locked FPTS)"],
         ["EV Cut vs Win% Cut", "Expected-value threshold vs H2H Win%-optimal threshold"],
         ["Win% Δ", "Matchup Win% swing from locking immediately"],
       ],
-      colorKey: "Blue → Emerald marks higher Cur/Pred; Emerald/Rose highlights Win% Δ; State badges separate SAVED vs AUTO vs OPEN.",
+      colorKey: "Blue → Emerald marks higher Cur/Pred; Emerald/Rose highlights Win% Δ; Green Lock Slot select = pinned position.",
     });
 
     if (data.opp) {
@@ -645,20 +655,27 @@
         searchPlaceholder: "Filter opponent player...",
         columns: [
           { key: "locked", label: "Lock?", type: "checkbox", disabledKey: "auto_locked", help: "Mark if opponent locked this player in Sleeper (updates Win Odds & Uncertainty Range)" },
-          { key: "lock_source", label: "State", type: "badge", help: "AUTO = auto-detected lock • SAVED = marked by you • OPEN/UPCOMING = unlocked" },
-          { key: "slot", label: "Slot", type: "badge", help: "Opponent lineup slot" },
+          { key: "lock_source", label: "State", type: "badge", help: "AUTO = auto-detected lock • SAVED = marked by you • NEW ADD / BENCH = prior score ineligible" },
+          { key: "locked_slot", label: "Lock Slot", type: "select", optionsKey: "eligible_slots", autoLabelKey: "slot", sortable: false, help: "Select opponent's exact locked slot (PG..UTIL) or leave Auto" },
           { key: "player_name", label: "Opponent Player", type: "player", teamKey: "team", pinned: true, help: "Opponent player & NBA team" },
-          { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Opponent player's current Sleeper score" },
+          { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Opponent player's eligible current Sleeper score" },
           { key: "next_game", label: "Next Game", type: "text", help: "Opponent player's next scheduled game" },
           { key: "next_pred", label: "Next Pred", type: "num", decimals: 1, grad: "seq", help: "v6 projected FPTS in next game" },
           { key: "ev_total", label: "Slot EV", type: "num", decimals: 1, grad: "seq", help: "Expected weekly FPTS (equals Cur once locked)" },
           { key: "rem_games", label: "Rem G", type: "rank", grad: "seq", help: "Remaining NBA games left this scoring week" },
         ],
         onCheckboxChange: (row, checked, cbEl) => {
-          persistAndReloadLock(state.oppRosterId, row.player_id, checked, cbEl);
+          persistAndReloadLock(state.oppRosterId, row.player_id, checked, cbEl, checked ? (row.locked_slot || null) : null, null);
+        },
+        onSelectChange: (row, slotVal, selEl) => {
+          if (slotVal) {
+            persistAndReloadLock(state.oppRosterId, row.player_id, true, null, slotVal, selEl);
+          } else {
+            persistAndReloadLock(state.oppRosterId, row.player_id, Boolean(row.saved_locked), null, null, selEl);
+          }
         },
         legend: [
-          ["Lock? (Opponent)", "Check when your opponent locks a player so their remaining variance collapses to Cur and your Win% Cut adjusts"],
+          ["Lock? / Lock Slot (Opponent)", "Check when your opponent locks a player and pick their locked slot so remaining variance collapses to Cur & your Win% Cut adjusts"],
         ],
         colorKey: "Blue → Emerald highlights higher Opponent Cur, Next Pred & Slot EV.",
       });

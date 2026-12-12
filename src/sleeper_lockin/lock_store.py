@@ -21,6 +21,25 @@ class LockStateStore:
     def _week_key(league_id: str, season: str | int, week: int) -> str:
         return f"{str(league_id).strip()}:{str(season).strip()}:{int(week)}"
 
+    @staticmethod
+    def _clean_slot(slot: str | None) -> str | None:
+        if not isinstance(slot, str):
+            return None
+        s = slot.strip().upper()
+        if not s or s == "AUTO":
+            return None
+        return s
+
+    @classmethod
+    def _normalize_entry(cls, val: Any) -> tuple[bool, str | None]:
+        if isinstance(val, bool):
+            return (val, None)
+        if isinstance(val, dict):
+            locked = bool(val.get("locked", False))
+            slot = cls._clean_slot(val.get("slot"))
+            return (locked, slot)
+        return (False, None)
+
     def _read_raw(self) -> dict[str, Any]:
         if not self.path.exists():
             return {}
@@ -39,23 +58,44 @@ class LockStateStore:
         tmp_path.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
         os.replace(tmp_path, self.path)
 
-    def get_week_locks(
+    def get_week_lock_entries(
         self, league_id: str, season: str | int, week: int
-    ) -> dict[str, dict[str, bool]]:
-        """Return mapping `{roster_id_str: {player_id_str: bool}}` for a league week."""
+    ) -> dict[str, dict[str, dict[str, Any]]]:
+        """Return `{roster_id_str: {player_id_str: {'locked': True, 'slot': str | None}}}`."""
         wk_key = self._week_key(league_id, season, week)
         with self._lock:
             raw = self._read_raw()
             week_entry = raw.get(wk_key, {})
             if not isinstance(week_entry, dict):
                 return {}
-            out: dict[str, dict[str, bool]] = {}
+            out: dict[str, dict[str, dict[str, Any]]] = {}
             for rid, pmap in week_entry.items():
-                if isinstance(pmap, dict):
-                    cleaned = {str(pid): bool(val) for pid, val in pmap.items() if isinstance(val, bool)}
-                    if cleaned:
-                        out[str(rid)] = cleaned
+                if not isinstance(pmap, dict):
+                    continue
+                cleaned: dict[str, dict[str, Any]] = {}
+                for pid, val in pmap.items():
+                    locked, slot = self._normalize_entry(val)
+                    if locked:
+                        cleaned[str(pid)] = {"locked": True, "slot": slot}
+                if cleaned:
+                    out[str(rid)] = cleaned
             return out
+
+    def get_roster_lock_entries(
+        self, league_id: str, season: str | int, week: int, roster_id: int | str
+    ) -> dict[str, dict[str, Any]]:
+        """Return `{player_id: {'locked': True, 'slot': str | None}}` for a single roster."""
+        return dict(self.get_week_lock_entries(league_id, season, week).get(str(roster_id), {}))
+
+    def get_week_locks(
+        self, league_id: str, season: str | int, week: int
+    ) -> dict[str, dict[str, bool]]:
+        """Return mapping `{roster_id_str: {player_id_str: bool}}` for a league week."""
+        entries = self.get_week_lock_entries(league_id, season, week)
+        return {
+            rid: {pid: True for pid in pmap}
+            for rid, pmap in entries.items()
+        }
 
     def get_roster_locks(
         self, league_id: str, season: str | int, week: int, roster_id: int | str
@@ -63,6 +103,17 @@ class LockStateStore:
         """Return `{player_id: bool}` saved locks for a single team roster."""
         week_locks = self.get_week_locks(league_id, season, week)
         return dict(week_locks.get(str(roster_id), {}))
+
+    def get_roster_locked_slots(
+        self, league_id: str, season: str | int, week: int, roster_id: int | str
+    ) -> dict[str, str]:
+        """Return `{player_id: slot}` for saved locked players with an explicit slot."""
+        entries = self.get_roster_lock_entries(league_id, season, week, roster_id)
+        return {
+            pid: str(info["slot"])
+            for pid, info in entries.items()
+            if info.get("locked") and info.get("slot")
+        }
 
     def set_player_lock(
         self,
@@ -72,11 +123,13 @@ class LockStateStore:
         roster_id: int | str,
         player_id: str,
         locked: bool | None,
+        slot: str | None = None,
     ) -> dict[str, dict[str, bool]]:
-        """Persist or clear a single player's lock state and return updated week locks."""
+        """Persist or clear a player's lock state & optional slot, returning updated week locks."""
         wk_key = self._week_key(league_id, season, week)
         rid_key = str(roster_id)
         pid_key = str(player_id)
+        slot_clean = self._clean_slot(slot)
         with self._lock:
             raw = self._read_raw()
             week_entry = raw.setdefault(wk_key, {})
@@ -90,6 +143,8 @@ class LockStateStore:
 
             if locked is None or locked is False:
                 roster_entry.pop(pid_key, None)
+            elif slot_clean:
+                roster_entry[pid_key] = {"locked": True, "slot": slot_clean}
             else:
                 roster_entry[pid_key] = True
 

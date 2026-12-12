@@ -23,7 +23,7 @@ from sleeper_lockin.data.espn import fetch_schedule_range
 from sleeper_lockin.data.sleeper import SleeperClient
 from sleeper_lockin.engine.backtest import run_walk_forward_backtest
 from sleeper_lockin.engine.draft_analyzer import analyze_draft
-from sleeper_lockin.engine.lockin_dp import analyze_matchup
+from sleeper_lockin.engine.lockin_dp import analyze_matchup, eligible_slots_for_player
 from sleeper_lockin.engine.manager_history import analyze_manager_history
 from sleeper_lockin.engine.power_rankings import simulate_league_season
 from sleeper_lockin.engine.team_guide import build_weekly_team_guide, render_weekly_gameplan_md
@@ -253,6 +253,8 @@ class MatchupRequest(BaseModel):
     user: str | None = None
     locked_overrides: dict[str, bool] | None = None
     opp_locked_overrides: dict[str, bool] | None = None
+    locked_slots: dict[str, str] | None = None
+    opp_locked_slots: dict[str, str] | None = None
 
 
 class LockUpdateRequest(BaseModel):
@@ -261,6 +263,7 @@ class LockUpdateRequest(BaseModel):
     roster_id: int
     player_id: str
     locked: bool | None = None
+    slot: str | None = None
 
 
 class TradeEvaluateRequest(BaseModel):
@@ -280,6 +283,8 @@ def _compute_matchup_object(
     user: str | None,
     locked_overrides: dict[str, bool] | None = None,
     opp_locked_overrides: dict[str, bool] | None = None,
+    locked_slots: dict[str, str] | None = None,
+    opp_locked_slots: dict[str, str] | None = None,
 ):
     snap, wk_sched, _, _, _, _ = _load_snapshot_bundles(cfg, week)
     model = _load_model_cached(cfg)
@@ -302,6 +307,20 @@ def _compute_matchup_object(
             else {}
         )
     )
+    my_slots = (
+        dict(locked_slots)
+        if locked_slots is not None
+        else store.get_roster_locked_slots(snap.league_id, snap.season, snap.week, my_team.roster_id)
+    )
+    opp_slots = (
+        dict(opp_locked_slots)
+        if opp_locked_slots is not None
+        else (
+            store.get_roster_locked_slots(snap.league_id, snap.season, snap.week, opp_team.roster_id)
+            if opp_team
+            else {}
+        )
+    )
 
     matchup = analyze_matchup(
         my_team=my_team,
@@ -312,10 +331,12 @@ def _compute_matchup_object(
         model=model,
         locked_overrides=my_locks,
         opp_locked_overrides=opp_locks,
+        locked_slots=my_slots,
+        opp_locked_slots=opp_slots,
         n_sims=cfg.n_sims,
         seed=cfg.seed,
     )
-    return snap, wk_sched, my_team, opp_team, matchup, my_locks, opp_locks
+    return snap, wk_sched, my_team, opp_team, matchup, my_locks, opp_locks, my_slots, opp_slots
 
 
 def create_app() -> FastAPI:
@@ -407,13 +428,16 @@ def create_app() -> FastAPI:
     ):
         cfg = _get_cfg(league_id)
         snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, week)
-        locks_by_roster = _get_lock_store(cfg).get_week_locks(snap.league_id, snap.season, snap.week)
+        store = _get_lock_store(cfg)
+        locks_by_roster = store.get_week_locks(snap.league_id, snap.season, snap.week)
+        lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
         return _sanitize(
             {
                 "league_id": snap.league_id,
                 "season": snap.season,
                 "week": snap.week,
                 "locks_by_roster": locks_by_roster,
+                "lock_entries_by_roster": lock_entries_by_roster,
             }
         )
 
@@ -421,20 +445,24 @@ def create_app() -> FastAPI:
     def api_locks_put(req: LockUpdateRequest):
         cfg = _get_cfg(req.league_id)
         snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, req.week)
-        locks_by_roster = _get_lock_store(cfg).set_player_lock(
+        store = _get_lock_store(cfg)
+        locks_by_roster = store.set_player_lock(
             snap.league_id,
             snap.season,
             snap.week,
             req.roster_id,
             req.player_id,
             req.locked,
+            slot=req.slot,
         )
+        lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
         return _sanitize(
             {
                 "league_id": snap.league_id,
                 "season": snap.season,
                 "week": snap.week,
                 "locks_by_roster": locks_by_roster,
+                "lock_entries_by_roster": lock_entries_by_roster,
             }
         )
 
@@ -446,26 +474,35 @@ def create_app() -> FastAPI:
     ):
         cfg = _get_cfg(league_id)
         snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, week)
-        locks_by_roster = _get_lock_store(cfg).clear_roster_locks(
+        store = _get_lock_store(cfg)
+        locks_by_roster = store.clear_roster_locks(
             snap.league_id,
             snap.season,
             snap.week,
             roster_id=roster_id,
         )
+        lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
         return _sanitize(
             {
                 "league_id": snap.league_id,
                 "season": snap.season,
                 "week": snap.week,
                 "locks_by_roster": locks_by_roster,
+                "lock_entries_by_roster": lock_entries_by_roster,
             }
         )
 
     @app.post("/api/matchup")
     def api_matchup(req: MatchupRequest):
         cfg = _get_cfg(req.league_id, req.user)
-        snap, _, my_team, opp_team, matchup, my_locks_eff, opp_locks_eff = _compute_matchup_object(
-            cfg, req.week, req.user, req.locked_overrides, req.opp_locked_overrides
+        snap, _, my_team, opp_team, matchup, my_locks_eff, opp_locks_eff, my_slots_eff, opp_slots_eff = _compute_matchup_object(
+            cfg,
+            req.week,
+            req.user,
+            req.locked_overrides,
+            req.opp_locked_overrides,
+            req.locked_slots,
+            req.opp_locked_slots,
         )
         my_res = matchup["my"]
         opp_res = matchup["opp"]
@@ -479,6 +516,7 @@ def create_app() -> FastAPI:
                 {
                     **d,
                     "locked": bool(my_locks_eff.get(pid, False)),
+                    "locked_slot": str(my_slots_eff.get(pid, "") or ""),
                     "tone": exp["tone"],
                     "pill": exp["pill"],
                     "why_html": exp["why_html"],
@@ -489,7 +527,12 @@ def create_app() -> FastAPI:
             )
         decisions_by_pid = {str(d["player_id"]): d for d in decisions_out}
 
-        def _build_lock_rows(res_obj: dict | None, saved_map: dict[str, bool], is_mine: bool) -> list[dict]:
+        def _build_lock_rows(
+            res_obj: dict | None,
+            saved_map: dict[str, bool],
+            saved_slots_map: dict[str, str],
+            is_mine: bool,
+        ) -> list[dict]:
             if not res_obj:
                 return []
             ordered_pids = list(
@@ -513,6 +556,8 @@ def create_app() -> FastAPI:
                     lock_source = "AUTO"
                 elif saved_locked:
                     lock_source = "SAVED"
+                elif not p.can_lock_prior:
+                    lock_source = "NEW ADD" if (p.lock_ineligible_reason and "New Pickup" in p.lock_ineligible_reason) else "BENCH"
                 elif p.status == "OUT":
                     lock_source = "OUT"
                 elif p.status == "PLAYED_OPEN":
@@ -521,17 +566,26 @@ def create_app() -> FastAPI:
                     lock_source = "UPCOMING"
 
                 next_g0 = p.remaining_games[0] if p.remaining_games else None
-                has_score = (p.sleeper_score > 0) or (p.status in {"PLAYED_OPEN", "LOCKED_USER", "LOCKED_EARLIER", "FINAL"})
-                cur_val = round(float(p.sleeper_score), 1) if has_score else None
+                if not p.can_lock_prior and not saved_locked:
+                    cur_val = None
+                else:
+                    has_score = (p.sleeper_score > 0) or (p.status in {"PLAYED_OPEN", "LOCKED_USER", "LOCKED_EARLIER", "FINAL"})
+                    cur_val = round(float(p.sleeper_score), 1) if has_score else None
                 rec_val = (
                     d["recommendation"]
                     if d
                     else ("LOCKED" if is_locked else p.recommendation)
                 )
+                elig_slots = eligible_slots_for_player(p.positions, snap.roster_positions)
                 rows_out.append(
                     {
                         "player_id": pid,
                         "slot": p.slot,
+                        "sleeper_slot": p.sleeper_slot,
+                        "eligible_slots": elig_slots,
+                        "locked_slot": str(saved_slots_map.get(pid, "") or ""),
+                        "can_lock_prior": p.can_lock_prior,
+                        "lock_ineligible_reason": p.lock_ineligible_reason,
                         "player_name": p.player_name,
                         "team": p.team,
                         "injury": p.injury_status or "Healthy",
@@ -555,8 +609,8 @@ def create_app() -> FastAPI:
                 )
             return rows_out
 
-        my_lock_rows = _build_lock_rows(my_res, my_locks_eff, is_mine=True)
-        opp_lock_rows = _build_lock_rows(opp_res, opp_locks_eff, is_mine=False)
+        my_lock_rows = _build_lock_rows(my_res, my_locks_eff, my_slots_eff, is_mine=True)
+        opp_lock_rows = _build_lock_rows(opp_res, opp_locks_eff, opp_slots_eff, is_mine=False)
 
         lineup_out = []
         for pid in my_res["starter_ids"] + my_res["bench_ids"]:
@@ -595,6 +649,8 @@ def create_app() -> FastAPI:
                 "opp_roster_id": opp_team.roster_id if opp_team else None,
                 "my_saved_locks": my_locks_eff,
                 "opp_saved_locks": opp_locks_eff,
+                "my_saved_slots": my_slots_eff,
+                "opp_saved_slots": opp_slots_eff,
                 "win_prob": wp,
                 "win_prob_low": wp_low,
                 "win_prob_high": wp_high,
@@ -634,8 +690,14 @@ def create_app() -> FastAPI:
     @app.post("/api/guide")
     def api_guide(req: MatchupRequest):
         cfg = _get_cfg(req.league_id, req.user)
-        snap, wk_sched, my_team, _, matchup, _, _ = _compute_matchup_object(
-            cfg, req.week, req.user, req.locked_overrides, req.opp_locked_overrides
+        snap, wk_sched, my_team, _, matchup, _, _, _, _ = _compute_matchup_object(
+            cfg,
+            req.week,
+            req.user,
+            req.locked_overrides,
+            req.opp_locked_overrides,
+            req.locked_slots,
+            req.opp_locked_slots,
         )
         ros_df, pr_df = _load_ros_and_rankings_cached(cfg, req.week)
         guide = build_weekly_team_guide(
@@ -658,7 +720,7 @@ def create_app() -> FastAPI:
         snap, wk_sched, nxt_sched, _, _, _ = _load_snapshot_bundles(cfg, week)
         model = _load_model_cached(cfg)
         raw_df = _load_logs_cached(cfg)
-        _, _, _, _, matchup, _, _ = _compute_matchup_object(cfg, week, user, None, None)
+        _, _, _, _, matchup, _, _, _, _ = _compute_matchup_object(cfg, week, user, None, None)
         opp_draws = matchup["opp"]["total_draws"] if matchup["opp"] else None
         w_df = rank_waiver_targets(
             snapshot=snap,

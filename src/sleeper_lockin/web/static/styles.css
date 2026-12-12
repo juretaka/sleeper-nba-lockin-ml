@@ -737,6 +737,34 @@ html, body {
   cursor: pointer;
 }
 
+.st-cell-select {
+  width: 100%;
+  max-width: 108px;
+  background: rgba(15, 23, 42, 0.92);
+  color: var(--text-secondary);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 6px;
+  padding: 3px 6px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  outline: none;
+}
+.st-cell-select:hover:not(:disabled) {
+  border-color: rgba(56, 189, 248, 0.55);
+  color: var(--text-primary);
+}
+.st-cell-select.pinned-slot {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.48);
+  color: #6EE7B7;
+}
+.st-cell-select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 /* Micro Progress Bar inside Table Cells */
 .micro-bar-cell {
   display: flex;
