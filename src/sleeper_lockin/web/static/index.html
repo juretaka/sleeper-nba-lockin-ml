@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=0.6.4" />
+  <link rel="stylesheet" href="/static/styles.css?v=0.6.5" />
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
 </head>
 <body>
@@ -28,6 +28,10 @@
         <button class="nav-item active" data-tab="gameday">
           <span class="nav-ic">🎯</span>
           <span class="nav-lbl">Game-Day Center</span>
+        </button>
+        <button class="nav-item" data-tab="matchups">
+          <span class="nav-ic">⚔️</span>
+          <span class="nav-lbl">League Matchups</span>
         </button>
         <button class="nav-item" data-tab="guide">
           <span class="nav-ic">📖</span>
@@ -114,6 +118,7 @@
 
       <main id="main-content" class="main-content">
         <div id="view-gameday" class="tab-view active"></div>
+        <div id="view-matchups" class="tab-view"></div>
         <div id="view-guide" class="tab-view"></div>
         <div id="view-waivers" class="tab-view"></div>
         <div id="view-trade" class="tab-view"></div>
@@ -129,8 +134,8 @@
   <div id="floating-tooltip" class="floating-tooltip" role="tooltip" aria-hidden="true"></div>
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="/static/tables.js?v=0.6.4" defer></script>
-  <script src="/static/charts.js?v=0.6.4" defer></script>
-  <script src="/static/app.js?v=0.6.4" defer></script>
+  <script src="/static/tables.js?v=0.6.5" defer></script>
+  <script src="/static/charts.js?v=0.6.5" defer></script>
+  <script src="/static/app.js?v=0.6.5" defer></script>
 </body>
 </html>

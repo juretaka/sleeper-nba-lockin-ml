@@ -286,6 +286,68 @@ def _pos_bucket_from_sleeper(fpos: tuple[str, ...]) -> str:
     return "F"
 
 
+def _predict_player_games(
+    player_ids: Iterable[str],
+    snapshot: LeagueSnapshot,
+    history_df: pd.DataFrame,
+    rem_sched: pd.DataFrame,
+    model: LockInHybridModel,
+) -> dict[str, list[dict]]:
+    """Build v6 live features and predict remaining games once for a player set."""
+    player_team_map: dict[str, str] = {}
+    player_pos_map: dict[str, str] = {}
+    for pid in player_ids:
+        info = snapshot.players_db.get(pid)
+        if info:
+            player_team_map[info.player_key] = info.team
+            player_pos_map[info.player_key] = _pos_bucket_from_sleeper(info.fantasy_positions)
+
+    feat_df = build_live_player_features(
+        history_df=history_df,
+        upcoming_games_df=rem_sched,
+        player_team_map=player_team_map,
+        injured_out_keys_by_team=snapshot.injured_out_keys_by_team,
+        scoring=snapshot.scoring_settings,
+        player_pos_map=player_pos_map,
+    )
+
+    preds_by_key: dict[str, list[dict]] = {}
+    if len(feat_df) > 0:
+        preds = model.predict(feat_df[V6_FEATURES].to_numpy(dtype=float))
+        feat_df = feat_df.copy()
+        feat_df["pred_mu"] = preds["mu"]
+        feat_df["pred_q16"] = preds["q16"]
+        feat_df["pred_q84"] = preds["q84"]
+        feat_df["pred_sd"] = preds["sd"]
+        feat_df["pred_down_sd"] = preds["down_sd"]
+        feat_df["pred_up_sd"] = preds["up_sd"]
+        feat_df["pred_minutes"] = preds["pred_minutes"]
+        for pk, grp in feat_df.sort_values("game_date").groupby("player_key"):
+            preds_by_key[pk] = [
+                {
+                    "game_id": str(r.game_id),
+                    "date": str(r.game_date.date()),
+                    "label": f"{r.game_date.strftime('%m/%d')} {'vs' if r.home else '@'} {r.opponent}"
+                    + (" [Cup]" if r.is_nba_cup else ""),
+                    "mu": float(r.pred_mu),
+                    "q16": float(r.pred_q16),
+                    "q84": float(r.pred_q84),
+                    "sd": float(r.pred_sd),
+                    "down_sd": float(r.pred_down_sd),
+                    "up_sd": float(r.pred_up_sd),
+                    "pred_minutes": float(r.pred_minutes),
+                    "vegas_total": float(r.vegas_total),
+                    "implied_team_total": float(r.implied_team_total),
+                    "abs_spread": float(r.abs_spread),
+                    "vac": float(r.teammate_fpts_vacuum),
+                    "defm": float(r.opp_def_mult),
+                    "dvpm": float(r.opp_dvp_mult),
+                }
+                for r in grp.itertuples(index=False)
+            ]
+    return preds_by_key
+
+
 def analyze_team_week(
     team: TeamState,
     snapshot: LeagueSnapshot,
@@ -297,6 +359,7 @@ def analyze_team_week(
     n_sims: int = 40_000,
     seed: int = 2026,
     game_shock_map: Mapping[str, np.ndarray] | None = None,
+    precomputed_preds_by_key: Mapping[str, list[dict]] | None = None,
 ) -> dict:
     """Project all rostered players using v6 skew-matched correlated DP & optimal lineup."""
     rng = np.random.default_rng(seed + team.roster_id)
@@ -346,57 +409,11 @@ def analyze_team_week(
         rem_sched = week_schedule_df[~week_schedule_df["completed"]].copy()
     today_et = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=5)).tz_localize(None).normalize()
 
-    player_team_map: dict[str, str] = {}
-    player_pos_map: dict[str, str] = {}
-    for pid in team.players:
-        info = snapshot.players_db.get(pid)
-        if info:
-            player_team_map[info.player_key] = info.team
-            player_pos_map[info.player_key] = _pos_bucket_from_sleeper(info.fantasy_positions)
-
-    feat_df = build_live_player_features(
-        history_df=history_df,
-        upcoming_games_df=rem_sched,
-        player_team_map=player_team_map,
-        injured_out_keys_by_team=snapshot.injured_out_keys_by_team,
-        scoring=snapshot.scoring_settings,
-        player_pos_map=player_pos_map,
+    preds_by_key = (
+        precomputed_preds_by_key
+        if precomputed_preds_by_key is not None
+        else _predict_player_games(team.players, snapshot, history_df, rem_sched, model)
     )
-
-    preds_by_key: dict[str, list[dict]] = {}
-    if len(feat_df) > 0:
-        preds = model.predict(feat_df[V6_FEATURES].to_numpy(dtype=float))
-        feat_df = feat_df.copy()
-        feat_df["pred_mu"] = preds["mu"]
-        feat_df["pred_q16"] = preds["q16"]
-        feat_df["pred_q84"] = preds["q84"]
-        feat_df["pred_sd"] = preds["sd"]
-        feat_df["pred_down_sd"] = preds["down_sd"]
-        feat_df["pred_up_sd"] = preds["up_sd"]
-        feat_df["pred_minutes"] = preds["pred_minutes"]
-        for pk, grp in feat_df.sort_values("game_date").groupby("player_key"):
-            preds_by_key[pk] = [
-                {
-                    "game_id": str(r.game_id),
-                    "date": str(r.game_date.date()),
-                    "label": f"{r.game_date.strftime('%m/%d')} {'vs' if r.home else '@'} {r.opponent}"
-                    + (" [Cup]" if r.is_nba_cup else ""),
-                    "mu": float(r.pred_mu),
-                    "q16": float(r.pred_q16),
-                    "q84": float(r.pred_q84),
-                    "sd": float(r.pred_sd),
-                    "down_sd": float(r.pred_down_sd),
-                    "up_sd": float(r.pred_up_sd),
-                    "pred_minutes": float(r.pred_minutes),
-                    "vegas_total": float(r.vegas_total),
-                    "implied_team_total": float(r.implied_team_total),
-                    "abs_spread": float(r.abs_spread),
-                    "vac": float(r.teammate_fpts_vacuum),
-                    "defm": float(r.opp_def_mult),
-                    "dvpm": float(r.opp_dvp_mult),
-                }
-                for r in grp.itertuples(index=False)
-            ]
 
     # Pre-estimate Sunday bench backup EV (used if a starter's week ends Saturday)
     sunday_str = week_end.strftime("%Y-%m-%d")
@@ -427,7 +444,7 @@ def analyze_team_week(
             continue
         pk = info.player_key
         sleeper_pts = float(team.players_points.get(pid, 0.0))
-        rem_games = preds_by_key.get(pk, [])
+        rem_games = [dict(g) for g in preds_by_key.get(pk, [])]
         p_play_val = _p_play_from_injury(info.injury_status)
         played_scores = played_by_key.get(pk, [])
         played_dates = played_dates_by_key.get(pk, [])
@@ -514,6 +531,10 @@ def analyze_team_week(
                 rng=rng,
                 game_shocks=shocks,
             )
+            for idx_g, g_dict in enumerate(rem_games):
+                g_dict["ev_cutoff"] = (
+                    round(float(V[idx_g + 1]), 1) if (idx_g + 1) < len(V) else None
+                )
             ev_rem = float(V[0])
             if status == "PLAYED_OPEN":
                 open_pass_draws[pid] = rem_draws
@@ -1359,4 +1380,124 @@ def analyze_matchup(
             "total_combos": holistic["total_feasible_combos"],
             "n_open": holistic["n_open_considered"],
         },
+    }
+
+
+def analyze_league_week(
+    snapshot: LeagueSnapshot,
+    history_df: pd.DataFrame,
+    week_schedule_df: pd.DataFrame,
+    model: LockInHybridModel,
+    locks_by_roster: Mapping[str | int, Mapping[str, bool]] | None = None,
+    slots_by_roster: Mapping[str | int, Mapping[str, str]] | None = None,
+    n_sims: int = 10_000,
+    seed: int = 2026,
+) -> dict:
+    """Simulate every team in the league with shared game shocks and compute all H2H / pairwise odds."""
+    shock_rng = np.random.default_rng(seed + 4242)
+    game_shock_map: dict[str, np.ndarray] = {}
+    if len(week_schedule_df) > 0:
+        for gid in week_schedule_df["game_id"].astype(str).unique():
+            game_shock_map[gid] = shock_rng.standard_normal(n_sims)
+
+    week_start = (
+        pd.to_datetime(week_schedule_df["game_date"]).min()
+        if len(week_schedule_df)
+        else pd.Timestamp.today()
+    )
+    hist_wk = history_df[pd.to_datetime(history_df["game_date"]) >= week_start]
+    played_game_ids = (
+        set(hist_wk["game_id"].astype(str))
+        if (len(hist_wk) > 0 and "game_id" in hist_wk.columns)
+        else set()
+    )
+    if "game_id" in week_schedule_df.columns and played_game_ids:
+        rem_sched = week_schedule_df[
+            (~week_schedule_df["completed"])
+            & (~week_schedule_df["game_id"].astype(str).isin(played_game_ids))
+        ].copy()
+    else:
+        rem_sched = week_schedule_df[~week_schedule_df["completed"]].copy()
+
+    all_pids = list(dict.fromkeys(pid for t in snapshot.teams.values() for pid in t.players))
+    preds_by_key = _predict_player_games(all_pids, snapshot, history_df, rem_sched, model)
+
+    locks_map = {str(k): dict(v) for k, v in (locks_by_roster or {}).items()}
+    slots_map = {str(k): dict(v) for k, v in (slots_by_roster or {}).items()}
+
+    team_results: dict[int, dict] = {}
+    for rid, team in snapshot.teams.items():
+        team_results[rid] = analyze_team_week(
+            team=team,
+            snapshot=snapshot,
+            history_df=history_df,
+            week_schedule_df=week_schedule_df,
+            model=model,
+            locked_overrides=locks_map.get(str(rid)),
+            locked_slots=slots_map.get(str(rid)),
+            n_sims=n_sims,
+            seed=seed,
+            game_shock_map=game_shock_map,
+            precomputed_preds_by_key=preds_by_key,
+        )
+
+    rids = sorted(team_results.keys())
+    pairwise_win_prob: dict[str, dict[str, float]] = {}
+    allplay_win_pct: dict[int, float] = {}
+    for rid_a in rids:
+        da = np.asarray(team_results[rid_a]["total_draws"], dtype=float)
+        row_probs: dict[str, float] = {}
+        wins_sum = 0.0
+        opp_cnt = 0
+        for rid_b in rids:
+            if rid_a == rid_b:
+                row_probs[str(rid_b)] = 0.5
+            else:
+                db = np.asarray(team_results[rid_b]["total_draws"], dtype=float)
+                wp = float(np.mean(da > db))
+                row_probs[str(rid_b)] = round(wp, 4)
+                wins_sum += wp
+                opp_cnt += 1
+        pairwise_win_prob[str(rid_a)] = row_probs
+        allplay_win_pct[rid_a] = round((wins_sum / opp_cnt) * 100.0, 1) if opp_cnt > 0 else 50.0
+
+    # Group paired H2H matchups by Sleeper matchup_id
+    by_mid: dict[int, list[int]] = {}
+    for rid in rids:
+        mid = snapshot.teams[rid].matchup_id
+        if mid is not None:
+            by_mid.setdefault(int(mid), []).append(rid)
+
+    matchups_out: list[dict] = []
+    for mid in sorted(by_mid.keys()):
+        pair = by_mid[mid]
+        if len(pair) != 2:
+            continue
+        rid_a, rid_b = pair[0], pair[1]
+        da = np.asarray(team_results[rid_a]["total_draws"], dtype=float)
+        db = np.asarray(team_results[rid_b]["total_draws"], dtype=float)
+        diff = da - db
+        margin_sd = float(np.std(diff))
+        shift = 0.35 * margin_sd
+        wp_a = float(np.mean(diff > 0.0))
+        wp_lo_a = float(np.mean((diff - shift) > 0.0))
+        wp_hi_a = float(np.mean((diff + shift) > 0.0))
+        matchups_out.append(
+            {
+                "matchup_id": mid,
+                "team_a_id": rid_a,
+                "team_b_id": rid_b,
+                "win_prob_a": round(wp_a, 4),
+                "win_prob_low_a": round(wp_lo_a, 4),
+                "win_prob_high_a": round(wp_hi_a, 4),
+                "margin_mean": round(float(team_results[rid_a]["mean"] - team_results[rid_b]["mean"]), 1),
+                "margin_sd": round(margin_sd, 1),
+            }
+        )
+
+    return {
+        "teams": team_results,
+        "matchups": matchups_out,
+        "pairwise_win_prob": pairwise_win_prob,
+        "allplay_win_pct": allplay_win_pct,
     }

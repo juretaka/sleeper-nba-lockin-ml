@@ -27,7 +27,9 @@
     };
   }
 
-  function renderWinGauge(container, winProb, lowProb, highProb, marginSd) {
+  let _gaugeUid = 0;
+
+  function renderWinGauge(container, winProb, lowProb, highProb, marginSd, title = "Matchup Win Odds & Uncertainty") {
     const el = typeof container === "string" ? document.querySelector(container) : container;
     if (!el) return;
     if (winProb === null || winProb === undefined) {
@@ -80,13 +82,14 @@
 
     const rangeTxt = `Range: ${pctLo}% – ${pctHi}%`;
     const sdTxt = (marginSd !== null && marginSd !== undefined) ? `Margin SD ±${Number(marginSd).toFixed(1)} pts` : "";
+    const gradId = `nytWinGrad_${++_gaugeUid}`;
 
     el.innerHTML = `
       <div style="text-align:center;width:100%;">
-        <div class="kpi-lbl" style="margin-bottom:2px;">Matchup Win Odds &amp; Uncertainty</div>
+        <div class="kpi-lbl" style="margin-bottom:2px;">${title}</div>
         <svg viewBox="0 0 240 128" style="width:100%;max-width:240px;overflow:visible;">
           <defs>
-            <linearGradient id="nytWinGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+            <linearGradient id="${gradId}" x1="0%" y1="0%" x2="100%" y2="0%">
               <stop offset="0%" stop-color="#F43F5E" />
               <stop offset="46%" stop-color="#F59E0B" />
               <stop offset="68%" stop-color="#38BDF8" />
@@ -95,10 +98,10 @@
           </defs>
           <!-- Muted full gradient track -->
           <path d="M ${x0.toFixed(1)} ${y0.toFixed(1)} A ${r} ${r} 0 0 1 ${x1.toFixed(1)} ${y1.toFixed(1)}"
-                fill="none" stroke="url(#nytWinGrad)" stroke-opacity="0.28" stroke-width="13" stroke-linecap="round" />
+                fill="none" stroke="url(#${gradId})" stroke-opacity="0.28" stroke-width="13" stroke-linecap="round" />
           <!-- Active gradient arc up to winProb -->
           ${p > 0.01 ? `<path d="M ${x0.toFixed(1)} ${y0.toFixed(1)} A ${r} ${r} 0 0 1 ${xp.toFixed(1)} ${yp.toFixed(1)}"
-                fill="none" stroke="url(#nytWinGrad)" stroke-opacity="0.92" stroke-width="13" stroke-linecap="round" />` : ""}
+                fill="none" stroke="url(#${gradId})" stroke-opacity="0.92" stroke-width="13" stroke-linecap="round" />` : ""}
           <!-- Uncertainty Cone Wedge + Highlighted Range Band -->
           ${hasCone ? `<path d="${wedgePath}" fill="${color}" fill-opacity="0.14" />` : ""}
           ${hasCone ? `<path d="${rangeArcPath}" fill="none" stroke="#F8FAFC" stroke-opacity="0.72" stroke-width="4" stroke-linecap="round" />` : ""}
@@ -465,9 +468,63 @@
     }), PLOTLY_CFG);
   }
 
+  function plotMultiTeamDist(elId, teamsList) {
+    if (!global.Plotly || !Array.isArray(teamsList) || teamsList.length === 0) return;
+    const palette = [
+      "#38BDF8", "#F97316", "#10B981", "#A78BFA", "#F43F5E",
+      "#FBBF24", "#2DD4BF", "#FB7185", "#60A5FA", "#34D399",
+    ];
+    const traces = [];
+    const shapes = [];
+    const annots = [];
+    teamsList.forEach((t, idx) => {
+      const col = palette[idx % palette.length];
+      traces.push({
+        x: t.draws_sample || [],
+        type: "histogram",
+        name: `${t.display_name} (${Number(t.mean).toFixed(1)})`,
+        opacity: teamsList.length <= 2 ? 0.62 : 0.44,
+        marker: { color: col },
+        nbinsx: 36,
+      });
+      shapes.push({
+        type: "line",
+        x0: Number(t.mean),
+        x1: Number(t.mean),
+        y0: 0,
+        y1: 1,
+        yref: "paper",
+        line: { color: col, width: 1.8, dash: "dash" },
+      });
+      annots.push({
+        x: Number(t.mean),
+        y: 1 - (idx % 3) * 0.08,
+        yref: "paper",
+        text: `${t.display_name}: ${Number(t.mean).toFixed(1)}`,
+        showarrow: false,
+        font: { color: col, size: 10.5, family: "JetBrains Mono, monospace" },
+        yshift: -6,
+      });
+    });
+    const titleStr = teamsList.length === 2
+      ? `${teamsList[0].display_name} vs ${teamsList[1].display_name} — Correlated Weekly Score Distributions`
+      : `Multi-Team Comparison (${teamsList.length} Teams) — Correlated Score Distributions`;
+    global.Plotly.newPlot(elId, traces, makeLayout({
+      barmode: "overlay",
+      title: { text: titleStr, font: { size: 14, color: "#F1F5F9" }, x: 0.02 },
+      xaxis: { type: "linear", title: "Projected Weekly Fantasy Points" },
+      yaxis: { type: "linear", title: "Simulated Outcomes" },
+      shapes,
+      annotations: annots,
+      height: 310,
+      legend: { orientation: "h", y: 1.04, yanchor: "bottom", x: 1, xanchor: "right" },
+    }), PLOTLY_CFG);
+  }
+
   global.ProCharts = {
     renderWinGauge,
     plotMatchupDist,
+    plotMultiTeamDist,
     plotPosComparison,
     plotPowerOdds,
     plotHistoryTrajectory,

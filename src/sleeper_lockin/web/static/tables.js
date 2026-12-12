@@ -643,7 +643,14 @@
             } else {
               const txt = formatCellValue(raw, col, row);
               td.textContent = txt;
-              if (txt && txt.length > 22) td.title = txt;
+              const tipTxt = col.tooltipKey && row[col.tooltipKey] ? String(row[col.tooltipKey]) : "";
+              if (tipTxt) {
+                td.classList.add("has-tip");
+                td.addEventListener("mouseenter", () => showTooltip(td, tipTxt));
+                td.addEventListener("mouseleave", hideTooltip);
+              } else if (txt && txt.length > 22) {
+                td.title = txt;
+              }
             }
 
             tr.appendChild(td);

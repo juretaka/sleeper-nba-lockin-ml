@@ -33,6 +33,7 @@
     histMetric: "cum_allplay_pct",
     histQuadMode: "skill",
     optRankMode: "roster",
+    compareRosterIds: [],
     histMatrixMode: "actual",
     draftLens: "combined",
     draftCurveX: "pick",
@@ -137,6 +138,11 @@
       ["Two-Stage v6 Projection Model", "Stage 1 predicts minutes from rolling role, starter status, B2B/rest & Vegas blowout spread; Stage 2 multiplies predicted minutes by smoothed efficiency + opponent Defense-vs-Position (DvP) + Vegas implied points."],
       ["Skew Dynamic Programming & Lineups", "EV Cutoff uses backward induction V[i] = E[max(Game_i, V[i+1])] using conformal 16th/84th percentile tails; Win% Cutoff optimizes H2H win probability. Starters use Hungarian bipartite assignment."],
       ["Holistic Multi-Player Lock Optimization", "Jointly evaluates all feasible collision-free subsets of open players x starting slots across 40,000 correlated simulations vs your opponent, preventing two players from both claiming the same slot (e.g. C) and contrasting Max Win%, Next Best count, Max Floor (Safest), Max EV, and High Ceiling approaches."],
+    ],
+    matchups: [
+      ["All-League Game-Correlated Simulation", "Evaluates every roster in the league simultaneously using a shared NBA game-environment shock matrix and your saved locks/slots, guaranteeing accurate pairwise H2H odds and All-Play percentages."],
+      ["Multi-Team Compare & Group #1 Odds", "Selecting 2 teams renders the NYT-style Win Odds Gauge & Uncertainty Range; selecting 3+ teams computes each team's probability of finishing #1 among all compared rosters alongside overlapping distributions."],
+      ["Per-Game EV, Range & Cutoffs", "Each player's remaining schedule shows per-game projected FPTS (v6), 68% conformal prediction range (16th–84th), and exact Skew DP Lock Cutoff for every remaining game this week."],
     ],
     guide: [
       ["Gameplan Posture Heuristic", "Classifies your matchup as Protect the Floor (>=62% win odds -> lock safe solid scores) vs Hunt Ceiling (<42% -> pass mid-tier scores for upside) vs Balanced DP (42%–62%)."],
@@ -268,6 +274,7 @@
   async function loadTab(tabId, force = false) {
     try {
       if (tabId === "gameday") await loadGameDay(force);
+      else if (tabId === "matchups") await loadMatchups(force);
       else if (tabId === "guide") await loadGuide(force);
       else if (tabId === "waivers") await loadWaivers(force);
       else if (tabId === "trade") await loadTradeRos(force);
@@ -286,7 +293,7 @@
 
   function invalidateLockDependentCaches() {
     Object.keys(state.cache).forEach((k) => {
-      if (k.startsWith("gameday:") || k.startsWith("guide:") || k.startsWith("waivers:")) {
+      if (k.startsWith("gameday:") || k.startsWith("matchups:") || k.startsWith("guide:") || k.startsWith("waivers:")) {
         delete state.cache[k];
       }
     });
@@ -769,12 +776,15 @@
         { key: "locked_slot", label: "Lock Slot", type: "select", optionsKey: "eligible_slots", autoLabelKey: "slot", sortable: false, help: "Choose exact starting slot (PG..UTIL) when locking, or leave Auto for optimal assignment" },
         { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Player full name & NBA team" },
         { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Current Sleeper score eligible to lock (or locked FPTS)" },
-        { key: "next_game", label: "Next Game", type: "text", help: "Next scheduled NBA game & opponent" },
-        { key: "next_pred", label: "Pred", type: "num", decimals: 1, grad: "seq", help: "v6 model projected FPTS for next game" },
+        { key: "ev_total", label: "Slot EV", type: "num", decimals: 1, grad: "seq", help: "Expected weekly FPTS from this lineup slot" },
+        { key: "ev_range", label: "Range", type: "code", help: "10th–90th percentile weekly outcome range (or Locked score)" },
         { key: "ev_cutoff", label: "EV Cut", type: "num", decimals: 1, help: "Minimum score to lock now for maximum expected weekly points" },
         { key: "win_opt_cutoff", label: "Win% Cut", type: "num", decimals: 1, help: "Matchup-aware cutoff maximizing H2H win probability" },
         { key: "call_display", label: "Call", type: "badge", tooltipKey: "call_tooltip", help: "Recommended action & best simulated lock slot (LOCK → SLOT, PASS, LOCKED, UPCOMING, or OUT). Hover badge to compare all eligible slots." },
         { key: "win_prob_delta_pct", label: "Win% Δ", type: "pct", signed: true, decimals: 1, grad: "div", help: "Win probability change from locking current score vs waiting" },
+        { key: "rem_schedule", label: "Rem Schedule (EV / Range)", type: "text", tooltipKey: "rem_schedule_tooltip", help: "Every remaining game this week with v6 EV, 68% range & DP cutoff. Hover for minutes & Vegas O/U." },
+        { key: "next_game", label: "Next Game", type: "text", optional: true, help: "Next scheduled NBA game & opponent" },
+        { key: "next_pred", label: "Next Pred", type: "num", decimals: 1, optional: true, grad: "seq", help: "v6 model projected FPTS for next game" },
         { key: "next_min", label: "Min", type: "num", decimals: 1, optional: true, grad: "seq", help: "v6 Stage-1 predicted minutes" },
         { key: "vegas_total", label: "O/U", type: "num", decimals: 1, optional: true, grad: "seq", help: "Vegas Over/Under game total" },
       ],
@@ -818,10 +828,12 @@
           { key: "locked_slot", label: "Lock Slot", type: "select", optionsKey: "eligible_slots", autoLabelKey: "slot", sortable: false, help: "Select opponent's exact locked slot (PG..UTIL) or leave Auto" },
           { key: "player_name", label: "Opponent Player", type: "player", teamKey: "team", pinned: true, help: "Opponent player & NBA team" },
           { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Opponent player's eligible current Sleeper score" },
-          { key: "next_game", label: "Next Game", type: "text", help: "Opponent player's next scheduled game" },
-          { key: "next_pred", label: "Next Pred", type: "num", decimals: 1, grad: "seq", help: "v6 projected FPTS in next game" },
           { key: "ev_total", label: "Slot EV", type: "num", decimals: 1, grad: "seq", help: "Expected weekly FPTS (equals Cur once locked)" },
+          { key: "ev_range", label: "Range", type: "code", help: "10th–90th percentile outcome range (or Locked score)" },
           { key: "rem_games", label: "Rem G", type: "rank", grad: "seq", help: "Remaining NBA games left this scoring week" },
+          { key: "rem_schedule", label: "Rem Schedule (EV / Range)", type: "text", tooltipKey: "rem_schedule_tooltip", help: "Opponent remaining games with EV, 68% range & DP cutoff. Hover for minutes & O/U." },
+          { key: "next_game", label: "Next Game", type: "text", optional: true, help: "Opponent player's next scheduled game" },
+          { key: "next_pred", label: "Next Pred", type: "num", decimals: 1, optional: true, grad: "seq", help: "v6 projected FPTS in next game" },
         ],
         onCheckboxChange: (row, checked, cbEl) => {
           const explicitUnlock = !checked && Boolean(row.detected_earlier_lock);
@@ -867,6 +879,335 @@
         ["Rem G", "Remaining NBA games this scoring week"],
       ],
       colorKey: "Blue → Emerald gradient marks higher Sleeper Pts, Slot EV & remaining game volume.",
+    });
+  }
+
+  // ------------------------------------------------------------------ TAB 1B: LEAGUE MATCHUPS & COMPARE
+  async function loadMatchups(force = false) {
+    const key = `matchups:${state.leagueId}:${state.week}:${state.user}`;
+    if (!force && state.cache[key]) {
+      renderMatchups(state.cache[key]);
+      return;
+    }
+    setSkeleton("matchups");
+    const q = qs({ league_id: state.leagueId, week: state.week || null, user: state.user });
+    const data = await apiGet(`/api/league/matchups?${q}`);
+    state.cache[key] = data;
+    renderMatchups(data);
+  }
+
+  function renderMatchups(data) {
+    const view = document.getElementById("view-matchups");
+    const teamsMap = data.teams || {};
+    const matchups = Array.isArray(data.matchups) ? data.matchups : [];
+    const leaderboard = Array.isArray(data.leaderboard) ? data.leaderboard : [];
+
+    // Initialize comparison selection cleanly
+    const validIds = new Set(Object.keys(teamsMap));
+    state.compareRosterIds = (state.compareRosterIds || []).map(String).filter((id) => validIds.has(id));
+    if (state.compareRosterIds.length < 2) {
+      const def = [];
+      if (data.my_roster_id != null && validIds.has(String(data.my_roster_id))) def.push(String(data.my_roster_id));
+      if (data.opp_roster_id != null && validIds.has(String(data.opp_roster_id)) && !def.includes(String(data.opp_roster_id))) {
+        def.push(String(data.opp_roster_id));
+      }
+      leaderboard.forEach((r) => {
+        if (def.length < 2 && !def.includes(String(r.roster_id))) def.push(String(r.roster_id));
+      });
+      state.compareRosterIds = def;
+    }
+
+    const muCardsHtml = matchups.map((m) => {
+      const wpA = Number(m.win_prob_a || 0.5) * 100;
+      const wpB = 100 - wpA;
+      const loPct = Math.round(Number(m.win_prob_low_a || m.win_prob_a) * 100);
+      const hiPct = Math.round(Number(m.win_prob_high_a || m.win_prob_a) * 100);
+      const mSign = Number(m.margin_mean) >= 0 ? "+" : "";
+      return `
+        <div class="mu-card${m.is_my_matchup ? " is-mine" : ""}">
+          <div class="mu-card-head">
+            <span class="badge ${m.is_my_matchup ? "badge-cyan" : "badge-slate"}">${m.is_my_matchup ? "Your Matchup" : `Matchup #${m.matchup_id}`}</span>
+            <span class="badge badge-slate">${wpA.toFixed(1)}% vs ${wpB.toFixed(1)}% (${loPct}–${hiPct}%)</span>
+          </div>
+          <div class="mu-teams-row">
+            <div class="mu-team-box">
+              <div class="mu-team-name">${escapeHtml(m.team_a.display_name)} <span class="muted">(${escapeHtml(m.team_a.record)})</span></div>
+              <div class="mu-team-ev">${Number(m.team_a.mean).toFixed(1)}</div>
+              <div class="mu-team-sub">P10–90: ${Number(m.team_a.p10).toFixed(0)}–${Number(m.team_a.p90).toFixed(0)} · ${m.team_a.locked_count} locked · ${m.team_a.rem_games}g</div>
+            </div>
+            <div class="mu-vs">VS</div>
+            <div class="mu-team-box right">
+              <div class="mu-team-name">${escapeHtml(m.team_b.display_name)} <span class="muted">(${escapeHtml(m.team_b.record)})</span></div>
+              <div class="mu-team-ev">${Number(m.team_b.mean).toFixed(1)}</div>
+              <div class="mu-team-sub">P10–90: ${Number(m.team_b.p10).toFixed(0)}–${Number(m.team_b.p90).toFixed(0)} · ${m.team_b.locked_count} locked · ${m.team_b.rem_games}g</div>
+            </div>
+          </div>
+          <div class="mu-prob-bar"><div class="mu-prob-fill" style="width:${wpA.toFixed(1)}%"></div></div>
+          <div class="mu-card-foot">
+            <span>Proj Margin: <b class="mono">${mSign}${Number(m.margin_mean).toFixed(1)}</b> (SD ±${Number(m.margin_sd).toFixed(1)})</span>
+            <button class="btn btn-sm inspect-mu-btn" data-ra="${m.team_a.roster_id}" data-rb="${m.team_b.roster_id}">🔍 Compare Matchup</button>
+          </div>
+        </div>`;
+    }).join("");
+
+    view.innerHTML = `
+      <div class="section-header">
+        <div>
+          <div class="section-title">All Week ${data.week} League Matchups</div>
+          <div class="section-sub">Live correlated simulation across every roster factoring in saved locks &amp; remaining schedules</div>
+        </div>
+      </div>
+      <div class="matchups-grid">${muCardsHtml || `<div class="glass-card muted">No H2H pairings found for this week.</div>`}</div>
+
+      <div id="mu-compare-anchor" class="section-header">
+        <div>
+          <div class="section-title">Multi-Team Comparison &amp; Per-Game Player EVs</div>
+          <div class="section-sub">Select any 2 or more teams below (or click Compare on any matchup above) to compare distributions, Group #1 Win Odds &amp; player schedules</div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="btn btn-sm" id="mu-preset-mine">🎯 My Matchup</button>
+          <button class="btn btn-sm" id="mu-preset-top4">🔥 Top 4 Proj</button>
+          <button class="btn btn-sm" id="mu-preset-all">🏟️ Compare All (${leaderboard.length})</button>
+        </div>
+      </div>
+      <div class="compare-bar">
+        <div class="compare-pills-wrap" id="mu-team-pills"></div>
+      </div>
+      <div id="mu-cmp-summary"></div>
+      <div class="chart-card"><div id="mu-cmp-chart" class="chart-box"></div></div>
+      <div class="compare-rosters-grid" id="mu-cmp-rosters"></div>
+
+      <div class="section-header" style="margin-top:16px;">
+        <div>
+          <div class="section-title">League Weekly Projection Leaderboard (Week ${data.week})</div>
+          <div class="section-sub">Ranked by projected Week ${data.week} Lock-In total with H2H Win% &amp; All-Play Round-Robin Win%</div>
+        </div>
+      </div>
+      <div id="mu-leaderboard-table"></div>
+      ${renderMethodologyHtml("matchups")}
+    `;
+
+    function renderCompareSection() {
+      const selectedIds = state.compareRosterIds.filter((id) => validIds.has(id));
+      const selectedTeams = selectedIds.map((id) => teamsMap[id]);
+
+      // Team toggle pills
+      const pillsWrap = document.getElementById("mu-team-pills");
+      if (pillsWrap) {
+        pillsWrap.innerHTML = leaderboard.map((r) => {
+          const rid = String(r.roster_id);
+          const active = selectedIds.includes(rid);
+          return `<button class="team-toggle-pill${active ? " active" : ""}" data-rid="${rid}">${escapeHtml(r.display_name)} (${Number(r.mean).toFixed(1)})</button>`;
+        }).join("");
+        pillsWrap.querySelectorAll(".team-toggle-pill").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const rid = btn.dataset.rid;
+            const cur = [...state.compareRosterIds];
+            if (cur.includes(rid)) {
+              if (cur.length <= 2) {
+                showToast("Select at least 2 teams to compare.", false);
+                return;
+              }
+              state.compareRosterIds = cur.filter((x) => x !== rid);
+            } else {
+              state.compareRosterIds = [...cur, rid];
+            }
+            renderCompareSection();
+          });
+        });
+      }
+
+      const sumEl = document.getElementById("mu-cmp-summary");
+      if (sumEl && selectedTeams.length === 2) {
+        const [ta, tb] = selectedTeams;
+        const da = ta.draws_sample || [];
+        const db = tb.draws_sample || [];
+        const nS = Math.min(da.length, db.length);
+        let wpA = 0.5, wpLo = 0.5, wpHi = 0.5, mSd = 15.0;
+        if (nS > 0) {
+          const diffs = [];
+          let sumD = 0, sumD2 = 0, wins = 0;
+          for (let i = 0; i < nS; i++) {
+            const d = da[i] - db[i];
+            diffs.push(d);
+            sumD += d;
+            sumD2 += d * d;
+            if (d > 0) wins++;
+          }
+          const meanD = sumD / nS;
+          mSd = Math.sqrt(Math.max(1, sumD2 / nS - meanD * meanD));
+          const shift = 0.35 * mSd;
+          wpA = (data.pairwise_win_prob?.[String(ta.roster_id)]?.[String(tb.roster_id)]) ?? (wins / nS);
+          let wLo = 0, wHi = 0;
+          for (let i = 0; i < nS; i++) {
+            if (diffs[i] - shift > 0) wLo++;
+            if (diffs[i] + shift > 0) wHi++;
+          }
+          wpLo = wLo / nS;
+          wpHi = wHi / nS;
+        }
+        const marginVal = Number(ta.mean) - Number(tb.mean);
+        const mCls = marginVal >= 0 ? "kpi-pos" : "kpi-neg";
+        sumEl.innerHTML = `
+          <div class="hero-grid">
+            <div class="glass-card gauge-card" id="mu-cmp-gauge"></div>
+            <div class="kpi-card">
+              <div class="kpi-lbl">${escapeHtml(ta.display_name)} (${escapeHtml(ta.record)})</div>
+              <div class="kpi-val kpi-cyan">${Number(ta.mean).toFixed(1)}</div>
+              <div class="kpi-sub">10th–90th: ${Number(ta.p10).toFixed(0)}–${Number(ta.p90).toFixed(0)} (SD ${Number(ta.sd).toFixed(1)})</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-lbl">${escapeHtml(tb.display_name)} (${escapeHtml(tb.record)})</div>
+              <div class="kpi-val">${Number(tb.mean).toFixed(1)}</div>
+              <div class="kpi-sub">10th–90th: ${Number(tb.p10).toFixed(0)}–${Number(tb.p90).toFixed(0)} (SD ${Number(tb.sd).toFixed(1)})</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-lbl">Expected Margin</div>
+              <div class="kpi-val ${mCls}">${marginVal >= 0 ? "+" : ""}${marginVal.toFixed(1)}</div>
+              <div class="kpi-sub">${escapeHtml(ta.display_name)} minus ${escapeHtml(tb.display_name)}</div>
+            </div>
+          </div>`;
+        Charts.renderWinGauge(
+          "#mu-cmp-gauge",
+          wpA,
+          wpLo,
+          wpHi,
+          mSd,
+          `${escapeHtml(ta.display_name)} vs ${escapeHtml(tb.display_name)}`
+        );
+      } else if (sumEl && selectedTeams.length >= 3) {
+        // Compute correlated Group #1 Win Odds across selected teams
+        const minLen = Math.min(...selectedTeams.map((t) => (t.draws_sample || []).length));
+        const topCounts = new Array(selectedTeams.length).fill(0);
+        if (minLen > 0) {
+          for (let s = 0; s < minLen; s++) {
+            let bestVal = -Infinity, bestIdx = 0;
+            for (let k = 0; k < selectedTeams.length; k++) {
+              const v = selectedTeams[k].draws_sample[s];
+              if (v > bestVal) { bestVal = v; bestIdx = k; }
+            }
+            topCounts[bestIdx]++;
+          }
+        }
+        sumEl.innerHTML = `
+          <div class="kpi-grid">
+            ${selectedTeams.map((t, k) => {
+              const grpPct = minLen > 0 ? (topCounts[k] / minLen) * 100 : (100 / selectedTeams.length);
+              return `
+                <div class="kpi-card">
+                  <div class="kpi-lbl">${escapeHtml(t.display_name)} (${escapeHtml(t.record)})</div>
+                  <div class="kpi-val kpi-cyan">${Number(t.mean).toFixed(1)}</div>
+                  <div class="kpi-sub">Group #1 Odds: <b>${grpPct.toFixed(1)}%</b> · P10–90: ${Number(t.p10).toFixed(0)}–${Number(t.p90).toFixed(0)}</div>
+                </div>`;
+            }).join("")}
+          </div>`;
+      }
+
+      Charts.plotMultiTeamDist("mu-cmp-chart", selectedTeams);
+
+      // Per-team roster tables showing every player's EV, Range & full Remaining Schedule
+      const rostersWrap = document.getElementById("mu-cmp-rosters");
+      if (rostersWrap) {
+        rostersWrap.innerHTML = selectedTeams.map((t) => `
+          <div class="compare-roster-card">
+            <div class="section-header" style="margin-bottom:2px;">
+              <div>
+                <div class="section-title">${escapeHtml(t.display_name)} Roster &amp; Per-Game EVs</div>
+                <div class="section-sub">Proj <b>${Number(t.mean).toFixed(1)}</b> (P10–90 ${Number(t.p10).toFixed(0)}–${Number(t.p90).toFixed(0)}) • ${t.locked_count} locked · ${t.rem_games} rem games</div>
+              </div>
+            </div>
+            <div id="mu-roster-tbl-${t.roster_id}"></div>
+          </div>`).join("");
+
+        selectedTeams.forEach((t) => {
+          renderTable({
+            container: `#mu-roster-tbl-${t.roster_id}`,
+            rows: t.roster_rows || [],
+            searchable: false,
+            columns: [
+              { key: "slot", label: "Slot", type: "badge", help: "Optimal weekly lineup slot (or BN/IR)" },
+              { key: "lock_source", label: "State", type: "badge", help: "AUTO / SAVED = locked • OPEN = played & open • UPCOMING = scheduled" },
+              { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Player name & NBA team" },
+              { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Eligible current Sleeper score (or locked points)" },
+              { key: "ev_total", label: "Slot EV", type: "num", decimals: 1, grad: "seq", help: "Projected weekly Lock-In FPTS from this slot" },
+              { key: "ev_range", label: "Range", type: "code", help: "10th–90th percentile weekly outcome range" },
+              { key: "ev_cutoff", label: "EV Cut", type: "num", decimals: 1, optional: true, help: "Skew DP threshold to lock current/next score" },
+              { key: "rem_games", label: "G", type: "rank", grad: "seq", help: "Remaining NBA games left this scoring week" },
+              { key: "rem_schedule", label: "Remaining Schedule (EV / Range / Cut)", type: "text", tooltipKey: "rem_schedule_tooltip", help: "Every remaining game with v6 EV, 68% range & DP cutoff. Hover for minutes & O/U." },
+            ],
+            legend: [
+              ["Slot EV & Range", "Expected weekly Lock-In points and 10th–90th percentile outcome range"],
+              ["Remaining Schedule", "Shows each remaining NBA game this week with projected EV, 68% range, and DP Lock Cut"],
+            ],
+            colorKey: "Blue → Emerald marks higher Cur, Slot EV & remaining games.",
+          });
+        });
+      }
+    }
+
+    renderCompareSection();
+
+    view.querySelectorAll(".inspect-mu-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.compareRosterIds = [String(btn.dataset.ra), String(btn.dataset.rb)];
+        renderCompareSection();
+        const anchor = document.getElementById("mu-compare-anchor");
+        if (anchor) anchor.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    });
+
+    const pMine = document.getElementById("mu-preset-mine");
+    if (pMine) {
+      pMine.addEventListener("click", () => {
+        const def = [];
+        if (data.my_roster_id != null && validIds.has(String(data.my_roster_id))) def.push(String(data.my_roster_id));
+        if (data.opp_roster_id != null && validIds.has(String(data.opp_roster_id)) && !def.includes(String(data.opp_roster_id))) {
+          def.push(String(data.opp_roster_id));
+        }
+        if (def.length >= 2) {
+          state.compareRosterIds = def;
+          renderCompareSection();
+        }
+      });
+    }
+    const pTop4 = document.getElementById("mu-preset-top4");
+    if (pTop4) {
+      pTop4.addEventListener("click", () => {
+        state.compareRosterIds = leaderboard.slice(0, 4).map((r) => String(r.roster_id));
+        renderCompareSection();
+      });
+    }
+    const pAll = document.getElementById("mu-preset-all");
+    if (pAll) {
+      pAll.addEventListener("click", () => {
+        state.compareRosterIds = leaderboard.map((r) => String(r.roster_id));
+        renderCompareSection();
+      });
+    }
+
+    renderTable({
+      container: "#mu-leaderboard-table",
+      rows: leaderboard,
+      searchable: false,
+      defaultSort: { key: "rank", asc: true },
+      columns: [
+        { key: "rank", label: "#", type: "rank", help: "Projected Week rank by expected FPTS" },
+        { key: "display_name", label: "Team", type: "player", pinned: true, help: "League manager & team" },
+        { key: "record", label: "Rec", type: "code", sortType: "record", help: "Season W-L record" },
+        { key: "opp_name", label: "Opponent", type: "text", help: "Week opponent" },
+        { key: "h2h_win_pct", label: "H2H Win%", type: "pct", decimals: 1, grad: "seq", help: "Simulated H2H win probability this week" },
+        { key: "allplay_win_pct", label: "All-Play%", type: "pct", decimals: 1, grad: "seq", help: "Average win% against every other team this week" },
+        { key: "mean", label: "Proj EV", type: "num", decimals: 1, grad: "seq", help: "Projected Week Lock-In FPTS total" },
+        { key: "p10", label: "Floor P10", type: "num", decimals: 1, grad: "seq", help: "10th percentile downside total" },
+        { key: "p90", label: "Ceil P90", type: "num", decimals: 1, grad: "seq", help: "90th percentile upside total" },
+        { key: "sd", label: "SD", type: "num", decimals: 1, grad: "rev", help: "Remaining weekly standard deviation" },
+        { key: "locked_count", label: "Locked", type: "rank", grad: "seq", help: "Number of locked starters" },
+        { key: "rem_games", label: "Rem G", type: "rank", grad: "seq", help: "Total remaining starter games" },
+      ],
+      legend: [
+        ["H2H Win% vs All-Play%", "Matchup win odds against scheduled opponent vs average win% against all 9 other league teams this week"],
+      ],
+      colorKey: "Blue → Emerald highlights higher Win%, Proj EV, Floor & Ceiling; lower remaining SD.",
     });
   }
 

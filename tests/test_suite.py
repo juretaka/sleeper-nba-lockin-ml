@@ -598,6 +598,15 @@ def test_web_api_endpoints_and_static_assets():
     if m_json.get("win_prob") is not None:
         assert "win_prob_low" in m_json and "win_prob_high" in m_json and "margin_sd" in m_json
         assert 0.0 <= m_json["win_prob_low"] <= m_json["win_prob"] <= m_json["win_prob_high"] <= 1.0
+    if m_json["my_lock_rows"]:
+        assert "ev_range" in m_json["my_lock_rows"][0]
+        assert "rem_schedule" in m_json["my_lock_rows"][0]
+
+    r_lmu = client.get("/api/league/matchups", params={"user": user})
+    assert r_lmu.status_code == 200
+    lmu = r_lmu.json()
+    assert "matchups" in lmu and "leaderboard" in lmu and "teams" in lmu and "pairwise_win_prob" in lmu
+    assert len(lmu["leaderboard"]) >= 2
 
     # Test PUT -> GET -> DELETE on /api/locks for my_roster_id
     my_rid = m_json["my_roster_id"]
@@ -1241,3 +1250,71 @@ def test_holistic_lock_plans_resolve_slot_collisions_and_rank_approaches(tmp_pat
         ]
         # Zero duplicate claims on the single C slot!
         assert len(lock_slots_recommended) == len(set(lock_slots_recommended))
+
+
+def test_league_week_analysis_and_per_game_cutoffs():
+    import pytest
+    from sleeper_lockin.config import load_config
+    from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
+    from sleeper_lockin.engine.lockin_dp import analyze_league_week
+    from sleeper_lockin.model import LockInHybridModel
+
+    cfg = load_config()
+    if not cfg.model_path.exists():
+        pytest.skip("model_v6 artifact not present")
+    model = LockInHybridModel.load(cfg.model_path)
+
+    players_db = {
+        "a1": PlayerInfo("a1", "Alpha Guard", "alpha guard", "NYK", ("PG",), None, "ACT"),
+        "b1": PlayerInfo("b1", "Beta Big", "beta big", "BOS", ("C",), None, "ACT"),
+        "c1": PlayerInfo("c1", "Gamma Wing", "gamma wing", "ORL", ("SF",), None, "ACT"),
+        "d1": PlayerInfo("d1", "Delta Guard", "delta guard", "MIA", ("SG",), None, "ACT"),
+    }
+    teams = {
+        1: TeamState(1, "u1", "Alpha", 5, 2, 0, 1000, 900, ["a1"], ["a1"], [], {"a1": 24.0}, 1, 24.0),
+        2: TeamState(2, "u2", "Beta", 4, 3, 0, 950, 920, ["b1"], ["b1"], [], {}, 1, 0.0),
+        3: TeamState(3, "u3", "Gamma", 3, 4, 0, 900, 930, ["c1"], ["c1"], [], {}, 2, 0.0),
+        4: TeamState(4, "u4", "Delta", 2, 5, 0, 880, 960, ["d1"], ["d1"], [], {}, 2, 0.0),
+    }
+    snap = LeagueSnapshot(
+        "L1", "Test", "2026", 8, "2026-10-20", 22, 4, 4,
+        ["PG", "SG", "SF", "C", "UTIL"], {"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5},
+        teams, players_db, set(players_db.keys()), [], {},
+    )
+    hist_df = pd.DataFrame([
+        {"game_id": "gp1", "game_date": "2026-12-08", "season": 2026, "player_id": "a1", "player_name": "Alpha Guard", "player_key": "alpha guard", "team": "NYK", "opponent": "DET", "home": 1.0, "minutes": 32, "pts": 26, "reb": 4, "ast": 6, "stl": 1, "blk": 0, "fg3m": 2, "tov": 2, "fgm": 9, "fga": 18, "ftm": 6, "fta": 7, "pos_bucket": "G", "starter": 1, "vegas_total": 222.0, "team_spread": -3.0},
+        {"game_id": "gp2", "game_date": "2026-12-08", "season": 2026, "player_id": "b1", "player_name": "Beta Big", "player_key": "beta big", "team": "BOS", "opponent": "TOR", "home": 1.0, "minutes": 30, "pts": 22, "reb": 10, "ast": 2, "stl": 0, "blk": 2, "fg3m": 1, "tov": 2, "fgm": 8, "fga": 15, "ftm": 5, "fta": 6, "pos_bucket": "C", "starter": 1, "vegas_total": 220.0, "team_spread": -4.0},
+        {"game_id": "gp3", "game_date": "2026-12-08", "season": 2026, "player_id": "c1", "player_name": "Gamma Wing", "player_key": "gamma wing", "team": "ORL", "opponent": "PHI", "home": 1.0, "minutes": 29, "pts": 18, "reb": 6, "ast": 3, "stl": 1, "blk": 0, "fg3m": 2, "tov": 1, "fgm": 7, "fga": 14, "ftm": 2, "fta": 3, "pos_bucket": "F", "starter": 1, "vegas_total": 216.0, "team_spread": -1.0},
+        {"game_id": "gp4", "game_date": "2026-12-08", "season": 2026, "player_id": "d1", "player_name": "Delta Guard", "player_key": "delta guard", "team": "MIA", "opponent": "CHA", "home": 1.0, "minutes": 28, "pts": 16, "reb": 3, "ast": 5, "stl": 1, "blk": 0, "fg3m": 2, "tov": 2, "fgm": 6, "fga": 14, "ftm": 2, "fta": 2, "pos_bucket": "G", "starter": 1, "vegas_total": 218.0, "team_spread": -2.0},
+    ])
+    wk_sched = pd.DataFrame([
+        # Give Beta 2 upcoming games so game[0] has non-None ev_cutoff and game[1] has None
+        {"game_id": "gf1", "game_date": pd.Timestamp("2026-12-12"), "team": "NYK", "opponent": "MIA", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 222.0, "team_spread": -3.0},
+        {"game_id": "gf2", "game_date": pd.Timestamp("2026-12-12"), "team": "BOS", "opponent": "ORL", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 220.0, "team_spread": -4.0},
+        {"game_id": "gf3", "game_date": pd.Timestamp("2026-12-13"), "team": "BOS", "opponent": "CHA", "home": 0.0, "completed": False, "is_nba_cup": False, "vegas_total": 224.0, "team_spread": -6.0},
+        {"game_id": "gf4", "game_date": pd.Timestamp("2026-12-12"), "team": "ORL", "opponent": "BOS", "home": 0.0, "completed": False, "is_nba_cup": False, "vegas_total": 220.0, "team_spread": 4.0},
+        {"game_id": "gf5", "game_date": pd.Timestamp("2026-12-12"), "team": "MIA", "opponent": "NYK", "home": 0.0, "completed": False, "is_nba_cup": False, "vegas_total": 222.0, "team_spread": 3.0},
+    ])
+
+    lw = analyze_league_week(
+        snap, hist_df, wk_sched, model,
+        locks_by_roster={"1": {"a1": True}},
+        n_sims=2000,
+        seed=42,
+    )
+    assert len(lw["teams"]) == 4
+    assert len(lw["matchups"]) == 2
+    assert lw["teams"][1]["mean"] == 24.0
+    assert lw["teams"][1]["sd"] == 0.0
+
+    # Per-game DP cutoff populated on Beta's 1st upcoming game, None on final game
+    b_rem = lw["teams"][2]["plans"]["b1"].remaining_games
+    assert len(b_rem) == 2
+    assert b_rem[0]["ev_cutoff"] is not None and b_rem[0]["ev_cutoff"] > 0.0
+    assert b_rem[1]["ev_cutoff"] is None
+
+    # Pairwise symmetry and valid All-Play %
+    pw = lw["pairwise_win_prob"]
+    assert abs((pw["1"]["2"] + pw["2"]["1"]) - 1.0) <= 0.02
+    for rid in [1, 2, 3, 4]:
+        assert 0.0 <= lw["allplay_win_pct"][rid] <= 100.0
