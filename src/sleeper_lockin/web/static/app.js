@@ -94,19 +94,208 @@
     return `HTTP ${res.status}: ${rawTxt || res.statusText || "Request failed"}`;
   }
 
+  const ACTION_PROFILES = {
+    matchup: {
+      title: "Simulating Week Matchup",
+      estMs: 3200,
+      stages: [
+        "Loading Sleeper snapshot & NBA schedule...",
+        "Computing v6 Minutes x Efficiency projections...",
+        "Running 40,000 correlated Lock-In trials...",
+        "Solving collision-free holistic lock plans...",
+      ],
+    },
+    lock: {
+      title: "Saving Lock & Re-Simulating",
+      estMs: 2600,
+      stages: [
+        "Persisting lock state & slot assignment...",
+        "Re-optimizing remaining starter slots...",
+        "Updating Win Odds & uncertainty range...",
+      ],
+    },
+    league_matchups: {
+      title: "Simulating All League Matchups",
+      estMs: 5000,
+      stages: [
+        "Predicting remaining games across all rosters...",
+        "Applying saved locks across league teams...",
+        "Computing pairwise H2H & All-Play odds...",
+      ],
+    },
+    guide: {
+      title: "Building Weekly Gameplan",
+      estMs: 4200,
+      stages: [
+        "Scoring positional strength vs league...",
+        "Evaluating day-by-day NBA slate...",
+        "Rendering matchup posture & cutoffs...",
+      ],
+    },
+    waivers: {
+      title: "Evaluating Waiver Swaps",
+      estMs: 5500,
+      stages: [
+        "Filtering top active free agents...",
+        "Solving bipartite roster swap upgrades...",
+        "Simulating H2H Win% & Next-Wk carryover...",
+      ],
+    },
+    trade: {
+      title: "Calculating ROS & Trade Value",
+      estMs: 4000,
+      stages: [
+        "Projecting rest-of-season + Playoff Wks 22-24...",
+        "Backfilling uneven trades at waiver replacement...",
+      ],
+    },
+    rankings: {
+      title: "Simulating Season & Playoffs",
+      estMs: 4500,
+      stages: [
+        "Projecting remaining regular-season weeks...",
+        "Simulating 10,000 playoff brackets & title odds...",
+      ],
+    },
+    history: {
+      title: "Auditing Manager History",
+      estMs: 3800,
+      stages: [
+        "Loading multi-season Sleeper matchups...",
+        "Computing Round-Robin All-Play & Luck...",
+        "Solving Full-Roster Slot Oracle rankings...",
+      ],
+    },
+    draft: {
+      title: "Analyzing Draft & ADP Value",
+      estMs: 3200,
+      stages: [
+        "Fitting isotonic pick value curve...",
+        "Separating Injury Drag vs Healthy Talent...",
+      ],
+    },
+    backtest: {
+      title: "Running Walk-Forward Backtest",
+      estMs: 22000,
+      stages: [
+        "Building causal historical game features...",
+        "Training Stage-1 Minutes & Stage-2 Efficiency...",
+        "Evaluating conformal 68% coverage & DP edge...",
+      ],
+    },
+    refresh: {
+      title: "Syncing Live Sleeper & ESPN Data",
+      estMs: 16000,
+      stages: [
+        "Fetching latest NBA boxscores from ESPN...",
+        "Refreshing Sleeper rosters & transactions...",
+        "Updating Vegas O/U totals & injury statuses...",
+      ],
+    },
+  };
+
+  let _progressSeq = 0;
+  let _progressActiveId = 0;
+  let _progressTimer = null;
+  let _progressHideTimer = null;
+
+  function _profileKeyFromUrl(url) {
+    const u = String(url || "");
+    if (u.includes("/api/refresh")) return "refresh";
+    if (u.includes("/api/backtest/run")) return "backtest";
+    if (u.includes("/api/league/matchups")) return "league_matchups";
+    if (u.includes("/api/matchup")) return "matchup";
+    if (u.includes("/api/locks")) return "lock";
+    if (u.includes("/api/guide")) return "guide";
+    if (u.includes("/api/waivers")) return "waivers";
+    if (u.includes("/api/ros") || u.includes("/api/trade")) return "trade";
+    if (u.includes("/api/rankings")) return "rankings";
+    if (u.includes("/api/history")) return "history";
+    if (u.includes("/api/draft")) return "draft";
+    return null;
+  }
+
+  function startActionProgress(profileKey) {
+    const prof = ACTION_PROFILES[profileKey];
+    if (!prof) return 0;
+    const bar = document.getElementById("global-progress-bar");
+    const titleEl = document.getElementById("ap-title");
+    const stageEl = document.getElementById("ap-stage");
+    const pctEl = document.getElementById("ap-pct");
+    const etaEl = document.getElementById("ap-eta");
+    const fillEl = document.getElementById("ap-fill");
+    if (!bar || !fillEl) return 0;
+
+    if (_progressTimer) { clearInterval(_progressTimer); _progressTimer = null; }
+    if (_progressHideTimer) { clearTimeout(_progressHideTimer); _progressHideTimer = null; }
+
+    const token = ++_progressSeq;
+    _progressActiveId = token;
+    const startMs = performance.now();
+    const estMs = Math.max(1200, prof.estMs || 4000);
+    const stages = prof.stages || ["Working..."];
+
+    bar.classList.remove("hidden");
+    if (titleEl) titleEl.textContent = prof.title;
+
+    const tick = () => {
+      if (_progressActiveId !== token) return;
+      const elapsed = performance.now() - startMs;
+      // Smooth asymptotic progress toward 94% so it never stalls at 99% prematurely
+      const pct = Math.min(94, Math.max(6, Math.round(95 * (1 - Math.exp(-elapsed / (estMs * 0.48))))));
+      const remSec = Math.max(0.2, (estMs - elapsed) / 1000);
+      const stIdx = Math.min(stages.length - 1, Math.floor((pct / 95) * stages.length));
+      if (stageEl) stageEl.textContent = stages[stIdx];
+      if (pctEl) pctEl.textContent = `${pct}%`;
+      if (etaEl) etaEl.textContent = elapsed < estMs ? `~${remSec.toFixed(1)}s left` : `${(elapsed / 1000).toFixed(1)}s elapsed`;
+      fillEl.style.width = `${pct}%`;
+    };
+    tick();
+    _progressTimer = setInterval(tick, 120);
+    return token;
+  }
+
+  function finishActionProgress(token, isErr = false) {
+    if (!token || _progressActiveId !== token) return;
+    if (_progressTimer) { clearInterval(_progressTimer); _progressTimer = null; }
+    const bar = document.getElementById("global-progress-bar");
+    const stageEl = document.getElementById("ap-stage");
+    const pctEl = document.getElementById("ap-pct");
+    const etaEl = document.getElementById("ap-eta");
+    const fillEl = document.getElementById("ap-fill");
+    if (!bar || !fillEl) return;
+
+    fillEl.style.width = "100%";
+    if (pctEl) pctEl.textContent = isErr ? "Error" : "100%";
+    if (stageEl && !isErr) stageEl.textContent = "Complete";
+    if (etaEl) etaEl.textContent = "";
+
+    _progressHideTimer = setTimeout(() => {
+      if (_progressActiveId === token) {
+        bar.classList.add("hidden");
+        fillEl.style.width = "0%";
+      }
+    }, 320);
+  }
+
   async function apiGet(url, opts = {}) {
     const timeoutMs = opts.timeoutMs ?? 25000;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const pKey = opts.progressKey ?? _profileKeyFromUrl(url);
+    const pTok = startActionProgress(pKey);
+    let hadErr = false;
     try {
       const res = await fetch(url, { signal: ctrl.signal });
       if (!res.ok) throw new Error(await _parseFetchError(res));
       clearErrorBanner();
       return await res.json();
     } catch (err) {
+      hadErr = true;
       throw new Error(friendlyErrorMessage(err));
     } finally {
       clearTimeout(timer);
+      finishActionProgress(pTok, hadErr);
     }
   }
 
@@ -114,6 +303,9 @@
     const timeoutMs = opts.timeoutMs ?? 25000;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const pKey = opts.progressKey ?? _profileKeyFromUrl(url);
+    const pTok = startActionProgress(pKey);
+    let hadErr = false;
     try {
       const res = await fetch(url, {
         method: "POST",
@@ -125,9 +317,11 @@
       clearErrorBanner();
       return await res.json();
     } catch (err) {
+      hadErr = true;
       throw new Error(friendlyErrorMessage(err));
     } finally {
       clearTimeout(timer);
+      finishActionProgress(pTok, hadErr);
     }
   }
 
@@ -495,6 +689,8 @@
   async function apiPostOrPutLocks(method, body, endpoint = "/api/locks") {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 25000);
+    const pTok = startActionProgress("lock");
+    let hadErr = false;
     try {
       const res = await fetch(endpoint, {
         method,
@@ -506,9 +702,11 @@
       clearErrorBanner();
       return await res.json();
     } catch (err) {
+      hadErr = true;
       throw new Error(friendlyErrorMessage(err));
     } finally {
       clearTimeout(timer);
+      finishActionProgress(pTok, hadErr);
     }
   }
 
@@ -782,7 +980,7 @@
         { key: "win_opt_cutoff", label: "Win% Cut", type: "num", decimals: 1, help: "Matchup-aware cutoff maximizing H2H win probability" },
         { key: "call_display", label: "Call", type: "badge", tooltipKey: "call_tooltip", help: "LOCK → SLOT, PASS, KEEP (stay in starters), SWAP OUT (bench for better remaining EV), LOCKED, UPCOMING, or OUT." },
         { key: "win_prob_delta_pct", label: "Win% Δ", type: "pct", signed: true, decimals: 1, grad: "div", help: "Win probability change from locking current score vs waiting" },
-        { key: "rem_schedule", label: "Rem Schedule (EV / Range)", type: "text", tooltipKey: "rem_schedule_tooltip", help: "Every remaining game this week with v6 EV, 68% range & DP cutoff. Hover for minutes & Vegas O/U." },
+        { key: "rem_schedule", label: "Remaining Games", type: "schedule", detailKey: "rem_games_detail", tooltipKey: "rem_schedule_tooltip", help: "Every remaining game this week with v6 EV, 68% range & DP cutoff. Hover for minutes & Vegas O/U." },
         { key: "next_game", label: "Next Game", type: "text", optional: true, help: "Next scheduled NBA game & opponent" },
         { key: "next_pred", label: "Next Pred", type: "num", decimals: 1, optional: true, grad: "seq", help: "v6 model projected FPTS for next game" },
         { key: "next_min", label: "Min", type: "num", decimals: 1, optional: true, grad: "seq", help: "v6 Stage-1 predicted minutes" },
@@ -831,7 +1029,7 @@
           { key: "ev_total", label: "Slot EV", type: "num", decimals: 1, grad: "seq", help: "Expected weekly FPTS (equals Cur once locked)" },
           { key: "ev_range", label: "Range", type: "code", help: "10th–90th percentile outcome range (or Locked score)" },
           { key: "rem_games", label: "Rem G", type: "rank", grad: "seq", help: "Remaining NBA games left this scoring week" },
-          { key: "rem_schedule", label: "Rem Schedule (EV / Range)", type: "text", tooltipKey: "rem_schedule_tooltip", help: "Opponent remaining games with EV, 68% range & DP cutoff. Hover for minutes & O/U." },
+          { key: "rem_schedule", label: "Remaining Games", type: "schedule", detailKey: "rem_games_detail", tooltipKey: "rem_schedule_tooltip", help: "Opponent remaining games with EV, 68% range & DP cutoff. Hover for minutes & O/U." },
           { key: "next_game", label: "Next Game", type: "text", optional: true, help: "Opponent player's next scheduled game" },
           { key: "next_pred", label: "Next Pred", type: "num", decimals: 1, optional: true, grad: "seq", help: "v6 projected FPTS in next game" },
         ],
@@ -1133,7 +1331,7 @@
               { key: "ev_range", label: "Range", type: "code", help: "10th–90th percentile weekly outcome range" },
               { key: "ev_cutoff", label: "EV Cut", type: "num", decimals: 1, optional: true, help: "Skew DP threshold to lock current/next score" },
               { key: "rem_games", label: "G", type: "rank", grad: "seq", help: "Remaining NBA games left this scoring week" },
-              { key: "rem_schedule", label: "Remaining Schedule (EV / Range / Cut)", type: "text", tooltipKey: "rem_schedule_tooltip", help: "Every remaining game with v6 EV, 68% range & DP cutoff. Hover for minutes & O/U." },
+              { key: "rem_schedule", label: "Remaining Games", type: "schedule", detailKey: "rem_games_detail", tooltipKey: "rem_schedule_tooltip", help: "Every remaining game with v6 EV, 68% range & DP cutoff. Hover for minutes & O/U." },
             ],
             legend: [
               ["Slot EV & Range", "Expected weekly Lock-In points and 10th–90th percentile outcome range"],

@@ -121,37 +121,88 @@
       </div>`;
   }
 
+  function computeDensityCurve(samples, gMin, gMax, nPts = 92) {
+    const arr = (samples || []).map(Number).filter(Number.isFinite);
+    if (arr.length < 2) {
+      const m = arr[0] || 0;
+      return { x: [m - 5, m, m + 5], y: [0, 10, 0] };
+    }
+    let sum = 0, sum2 = 0;
+    for (let i = 0; i < arr.length; i++) {
+      sum += arr[i];
+      sum2 += arr[i] * arr[i];
+    }
+    const mean = sum / arr.length;
+    const sd = Math.sqrt(Math.max(1.0, sum2 / arr.length - mean * mean));
+    const bw = Math.max(2.2, 1.06 * sd * Math.pow(arr.length, -0.2));
+    const step = (gMax - gMin) / Math.max(10, nPts - 1);
+    const invNorm = 1 / (arr.length * bw * Math.sqrt(2 * Math.PI));
+    const x = [], y = [];
+    for (let k = 0; k < nPts; k++) {
+      const xv = gMin + k * step;
+      let acc = 0;
+      for (let i = 0; i < arr.length; i++) {
+        const z = (xv - arr[i]) / bw;
+        if (z > -4.5 && z < 4.5) acc += Math.exp(-0.5 * z * z);
+      }
+      x.push(Number(xv.toFixed(1)));
+      y.push(Number((acc * invNorm * 100.0).toFixed(3)));
+    }
+    return { x, y };
+  }
+
+  function hexToRgba(hex, alpha) {
+    const h = String(hex || "#38BDF8").replace("#", "");
+    const r = parseInt(h.slice(0, 2), 16) || 56;
+    const g = parseInt(h.slice(2, 4), 16) || 189;
+    const b = parseInt(h.slice(4, 6), 16) || 248;
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
   function plotMatchupDist(elId, matchup) {
     if (!global.Plotly || !matchup.opp) return;
+    const allPts = [...(matchup.my.draws || []), ...(matchup.opp.draws || [])].map(Number).filter(Number.isFinite);
+    const minX = allPts.length ? Math.min(...allPts) - 10 : 120;
+    const maxX = allPts.length ? Math.max(...allPts) + 10 : 280;
+    const cMy = computeDensityCurve(matchup.my.draws, minX, maxX);
+    const cOpp = computeDensityCurve(matchup.opp.draws, minX, maxX);
+    const wpTxt = matchup.win_prob != null ? ` · ${(matchup.win_prob * 100).toFixed(1)}% Win Odds` : "";
+    const mTxt = matchup.margin_mean != null ? ` (${matchup.margin_mean >= 0 ? "+" : ""}${Number(matchup.margin_mean).toFixed(1)} Margin)` : "";
+
     const traces = [
       {
-        x: matchup.my.draws,
-        type: "histogram",
-        name: matchup.my.display_name,
-        opacity: 0.68,
-        marker: { color: "#38BDF8" },
-        nbinsx: 45,
+        x: cMy.x,
+        y: cMy.y,
+        type: "scatter",
+        mode: "lines",
+        fill: "tozeroy",
+        fillcolor: "rgba(56, 189, 248, 0.22)",
+        line: { color: "#38BDF8", width: 2.6, shape: "spline" },
+        name: `${matchup.my.display_name} (${Number(matchup.my.mean).toFixed(1)} · P10–90 ${Number(matchup.my.p10).toFixed(0)}–${Number(matchup.my.p90).toFixed(0)})`,
+        hovertemplate: "%{fullData.name}<br>Score: %{x:.1f} FPTS<br>Density: %{y:.2f}%<extra></extra>",
       },
       {
-        x: matchup.opp.draws,
-        type: "histogram",
-        name: matchup.opp.display_name,
-        opacity: 0.52,
-        marker: { color: "#F97316" },
-        nbinsx: 45,
+        x: cOpp.x,
+        y: cOpp.y,
+        type: "scatter",
+        mode: "lines",
+        fill: "tozeroy",
+        fillcolor: "rgba(249, 115, 22, 0.16)",
+        line: { color: "#F97316", width: 2.4, shape: "spline" },
+        name: `${matchup.opp.display_name} (${Number(matchup.opp.mean).toFixed(1)} · P10–90 ${Number(matchup.opp.p10).toFixed(0)}–${Number(matchup.opp.p90).toFixed(0)})`,
+        hovertemplate: "%{fullData.name}<br>Score: %{x:.1f} FPTS<br>Density: %{y:.2f}%<extra></extra>",
       },
     ];
     const layout = makeLayout({
-      barmode: "overlay",
-      title: { text: "Simulated Weekly Score Distributions (40k Trials)", font: { size: 14, color: "#F1F5F9" }, x: 0.02 },
+      title: { text: `Simulated Score Distributions (40k Trials)${wpTxt}${mTxt}`, font: { size: 14, color: "#F1F5F9" }, x: 0.02 },
       xaxis: { type: "linear", title: "Final Weekly FPTS" },
-      yaxis: { type: "linear", title: "Simulations" },
-      height: 305,
-      margin: { t: 54, b: 42, l: 54, r: 18 },
+      yaxis: { type: "linear", title: "Probability Density (%)" },
+      height: 310,
+      margin: { t: 58, b: 42, l: 54, r: 18 },
       legend: { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
       shapes: [
-        { type: "line", x0: matchup.my.mean, x1: matchup.my.mean, y0: 0, y1: 1, yref: "paper", line: { color: "#38BDF8", width: 2, dash: "dash" } },
-        { type: "line", x0: matchup.opp.mean, x1: matchup.opp.mean, y0: 0, y1: 1, yref: "paper", line: { color: "#F97316", width: 2, dash: "dash" } },
+        { type: "line", x0: matchup.my.mean, x1: matchup.my.mean, y0: 0, y1: 1, yref: "paper", line: { color: "#38BDF8", width: 1.8, dash: "dash" } },
+        { type: "line", x0: matchup.opp.mean, x1: matchup.opp.mean, y0: 0, y1: 1, yref: "paper", line: { color: "#F97316", width: 1.8, dash: "dash" } },
       ],
     });
     global.Plotly.newPlot(elId, traces, layout, PLOTLY_CFG);
@@ -474,18 +525,24 @@
       "#38BDF8", "#F97316", "#10B981", "#A78BFA", "#F43F5E",
       "#FBBF24", "#2DD4BF", "#FB7185", "#60A5FA", "#34D399",
     ];
+    const allPts = teamsList.flatMap((t) => t.draws_sample || []).map(Number).filter(Number.isFinite);
+    const minX = allPts.length ? Math.min(...allPts) - 10 : 120;
+    const maxX = allPts.length ? Math.max(...allPts) + 10 : 280;
     const traces = [];
     const shapes = [];
-    const annots = [];
     teamsList.forEach((t, idx) => {
       const col = palette[idx % palette.length];
+      const curve = computeDensityCurve(t.draws_sample || [], minX, maxX);
       traces.push({
-        x: t.draws_sample || [],
-        type: "histogram",
-        name: `${t.display_name} (${Number(t.mean).toFixed(1)})`,
-        opacity: teamsList.length <= 2 ? 0.62 : 0.44,
-        marker: { color: col },
-        nbinsx: 36,
+        x: curve.x,
+        y: curve.y,
+        type: "scatter",
+        mode: "lines",
+        fill: "tozeroy",
+        fillcolor: hexToRgba(col, teamsList.length <= 2 ? 0.20 : 0.11),
+        line: { color: col, width: teamsList.length <= 2 ? 2.6 : 2.1, shape: "spline" },
+        name: `${t.display_name} (${Number(t.mean).toFixed(1)} · ${Number(t.p10).toFixed(0)}–${Number(t.p90).toFixed(0)})`,
+        hovertemplate: "%{fullData.name}<br>Score: %{x:.1f} FPTS<br>Density: %{y:.2f}%<extra></extra>",
       });
       shapes.push({
         type: "line",
@@ -494,30 +551,20 @@
         y0: 0,
         y1: 1,
         yref: "paper",
-        line: { color: col, width: 1.8, dash: "dash" },
-      });
-      annots.push({
-        x: Number(t.mean),
-        y: 1 - (idx % 3) * 0.08,
-        yref: "paper",
-        text: `${t.display_name}: ${Number(t.mean).toFixed(1)}`,
-        showarrow: false,
-        font: { color: col, size: 10.5, family: "JetBrains Mono, monospace" },
-        yshift: -6,
+        line: { color: col, width: 1.6, dash: "dash" },
       });
     });
     const titleStr = teamsList.length === 2
-      ? `${teamsList[0].display_name} vs ${teamsList[1].display_name} — Correlated Weekly Score Distributions`
-      : `Multi-Team Comparison (${teamsList.length} Teams) — Correlated Score Distributions`;
+      ? `${teamsList[0].display_name} vs ${teamsList[1].display_name} — Correlated Density Curves`
+      : `Multi-Team Comparison (${teamsList.length} Teams) — Correlated Density Curves`;
     global.Plotly.newPlot(elId, traces, makeLayout({
-      barmode: "overlay",
       title: { text: titleStr, font: { size: 14, color: "#F1F5F9" }, x: 0.02 },
       xaxis: { type: "linear", title: "Projected Weekly Fantasy Points" },
-      yaxis: { type: "linear", title: "Simulated Outcomes" },
+      yaxis: { type: "linear", title: "Probability Density (%)" },
       shapes,
-      annotations: annots,
-      height: 310,
-      legend: { orientation: "h", y: 1.04, yanchor: "bottom", x: 1, xanchor: "right" },
+      height: 320,
+      margin: { t: 60, b: 42, l: 54, r: 18 },
+      legend: { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
     }), PLOTLY_CFG);
   }
 

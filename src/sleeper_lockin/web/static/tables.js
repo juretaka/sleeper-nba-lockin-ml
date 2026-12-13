@@ -199,6 +199,9 @@
         const w = Math.max(158, Math.min(250, Math.ceil(Math.max(hdrW, maxValW + 30))));
         return { min: 148, ideal: w, max: 360, flex: 1.0 };
       }
+      if (col.type === "schedule") {
+        return { min: 185, ideal: 235, max: 380, flex: 1.5 };
+      }
       // Flexible context/note column
       const w = Math.max(96, Math.min(260, Math.ceil(Math.max(hdrW, maxValW + 22))));
       return { min: 88, ideal: w, max: 480, flex: 1.35 };
@@ -556,7 +559,7 @@
             const td = document.createElement("td");
             const raw = row[col.key];
             const isNum = col.type === "num" || col.type === "pct" || col.type === "bar" || col.type === "rank";
-            td.className = `st-td${isNum ? " num" : ""}${col.type === "checkbox" || col.type === "badge" || col.type === "select" ? " center" : ""}${col.type === "code" ? " code" : ""}${col.type === "player" ? " player-cell" : ""}${col.pinned ? " st-pinned" : ""}`;
+            td.className = `st-td${isNum ? " num" : ""}${col.type === "checkbox" || col.type === "badge" || col.type === "select" ? " center" : ""}${col.type === "code" ? " code" : ""}${col.type === "player" ? " player-cell" : ""}${col.type === "schedule" ? " sched-cell" : ""}${col.pinned ? " st-pinned" : ""}`;
 
             if (col.grad && raw !== null && raw !== undefined) {
               const css = computeGradientCss(raw, statsMap[col.key] || {}, col.grad);
@@ -635,6 +638,34 @@
                 <div class="micro-bar-track"><div class="micro-bar-fill" style="width:${pct.toFixed(1)}%"></div></div>
                 <span>${escapeHtml(col.suffix ? `${txt}${col.suffix}` : txt)}</span>
               </div>`;
+            } else if (col.type === "schedule") {
+              const games = Array.isArray(col.detailKey ? row[col.detailKey] : null) ? row[col.detailKey] : [];
+              const wrap = document.createElement("div");
+              wrap.className = "sched-pills-wrap";
+              if (games.length === 0) {
+                const sp = document.createElement("span");
+                sp.className = "sched-pill muted";
+                sp.textContent = raw ? String(raw) : "Week Complete";
+                wrap.appendChild(sp);
+              } else {
+                const curScore = row.current_score != null ? Number(row.current_score) : null;
+                games.forEach((g) => {
+                  const chip = document.createElement("span");
+                  const hasUpside = curScore !== null && Number(g.mu) > curScore + 0.5;
+                  const beatsCut = curScore !== null && g.ev_cutoff != null && curScore >= Number(g.ev_cutoff);
+                  chip.className = `sched-pill${hasUpside ? " upside" : (beatsCut ? " locked-tier" : "")}`;
+                  const cutHtml = g.ev_cutoff != null ? `<span class="sched-g-cut">· Cut ${Number(g.ev_cutoff).toFixed(1)}</span>` : "";
+                  chip.innerHTML = `<span class="sched-g-lbl">${escapeHtml(g.label)}</span><span class="sched-g-ev">${Number(g.mu).toFixed(1)}</span><span class="sched-g-rng">(${Number(g.q16).toFixed(0)}–${Number(g.q84).toFixed(0)})</span>${cutHtml}`;
+                  wrap.appendChild(chip);
+                });
+              }
+              const tipTxt = col.tooltipKey && row[col.tooltipKey] ? String(row[col.tooltipKey]) : "";
+              if (tipTxt) {
+                wrap.classList.add("has-tip");
+                td.addEventListener("mouseenter", () => showTooltip(td, tipTxt));
+                td.addEventListener("mouseleave", hideTooltip);
+              }
+              td.appendChild(wrap);
             } else if (col.type === "player") {
               const nameTxt = String(raw ?? "—");
               const teamTxt = col.teamKey && row[col.teamKey] ? String(row[col.teamKey]) : "";
