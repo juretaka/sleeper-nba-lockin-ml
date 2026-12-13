@@ -1318,3 +1318,98 @@ def test_league_week_analysis_and_per_game_cutoffs():
     assert abs((pw["1"]["2"] + pw["2"]["1"]) - 1.0) <= 0.02
     for rid in [1, 2, 3, 4]:
         assert 0.0 <= lw["allplay_win_pct"][rid] <= 100.0
+
+
+def test_week_done_player_is_swappable_not_auto_locked():
+    import pytest
+    from sleeper_lockin.config import load_config
+    from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
+    from sleeper_lockin.engine.lockin_dp import analyze_team_week
+    from sleeper_lockin.model import LockInHybridModel
+
+    cfg = load_config()
+    if not cfg.model_path.exists():
+        pytest.skip("model_v6 artifact not present")
+    model = LockInHybridModel.load(cfg.model_path)
+
+    # Josh Hart finished Saturday with 9.0, Miles Bridges finished Saturday with 25.0,
+    # while Aday Mara (19.0) & Sunday league games are still remaining.
+    players_db = {
+        "hart": PlayerInfo("hart", "Josh Hart", "josh hart", "NYK", ("SF", "PF"), None, "ACT"),
+        "bridges": PlayerInfo("bridges", "Miles Bridges", "miles bridges", "CHA", ("SF", "PF"), None, "ACT"),
+        "mara": PlayerInfo("mara", "Aday Mara", "aday mara", "OKC", ("C", "PF"), None, "ACT"),
+    }
+    team = TeamState(
+        roster_id=2,
+        owner_id="u2",
+        display_name="jiraka",
+        wins=5,
+        losses=2,
+        ties=0,
+        fpts=1200.0,
+        fpts_against=1100.0,
+        players=["hart", "bridges", "mara"],
+        starters=["bridges", "hart"],
+        reserve=[],
+        players_points={"hart": 9.0, "bridges": 25.0, "mara": 19.0},
+        matchup_id=1,
+        points=34.0,
+    )
+    snap = LeagueSnapshot(
+        league_id="L1",
+        league_name="Test",
+        season="2026",
+        week=8,
+        season_start_date="2026-10-20",
+        playoff_week_start=20,
+        playoff_teams=2,
+        num_teams=2,
+        roster_positions=["SF", "UTIL", "BN"],
+        scoring_settings={"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5},
+        teams={2: team},
+        players_db=players_db,
+        rostered_ids={"hart", "bridges", "mara"},
+        free_agent_ids=[],
+        injured_out_keys_by_team={},
+    )
+    hist_df = pd.DataFrame([
+        {"game_id": "g1", "game_date": "2026-12-12", "season": 2026, "player_id": "hart", "player_name": "Josh Hart", "player_key": "josh hart", "team": "NYK", "opponent": "MIA", "home": 1.0, "minutes": 25, "pts": 12, "reb": 3, "ast": 1, "stl": 0, "blk": 0, "fg3m": 0, "tov": 1, "fgm": 5, "fga": 10, "ftm": 2, "fta": 2, "pos_bucket": "F", "starter": 1, "vegas_total": 220.0, "team_spread": -2.0},
+        {"game_id": "g2", "game_date": "2026-12-12", "season": 2026, "player_id": "bridges", "player_name": "Miles Bridges", "player_key": "miles bridges", "team": "CHA", "opponent": "WAS", "home": 1.0, "minutes": 34, "pts": 30, "reb": 7, "ast": 3, "stl": 1, "blk": 0, "fg3m": 2, "tov": 2, "fgm": 11, "fga": 20, "ftm": 6, "fta": 7, "pos_bucket": "F", "starter": 1, "vegas_total": 224.0, "team_spread": -4.0},
+        {"game_id": "g3", "game_date": "2026-12-09", "season": 2026, "player_id": "mara", "player_name": "Aday Mara", "player_key": "aday mara", "team": "OKC", "opponent": "POR", "home": 1.0, "minutes": 26, "pts": 20, "reb": 8, "ast": 1, "stl": 0, "blk": 2, "fg3m": 0, "tov": 1, "fgm": 8, "fga": 13, "ftm": 4, "fta": 5, "pos_bucket": "C", "starter": 1, "vegas_total": 222.0, "team_spread": -5.0},
+    ])
+    wk_sched_with_sun = pd.DataFrame([
+        {"game_id": "g1", "game_date": pd.Timestamp("2026-12-12"), "team": "NYK", "opponent": "MIA", "home": 1.0, "completed": True, "is_nba_cup": False, "vegas_total": 220.0, "team_spread": -2.0},
+        {"game_id": "g2", "game_date": pd.Timestamp("2026-12-12"), "team": "CHA", "opponent": "WAS", "home": 1.0, "completed": True, "is_nba_cup": False, "vegas_total": 224.0, "team_spread": -4.0},
+        {"game_id": "g3", "game_date": pd.Timestamp("2026-12-09"), "team": "OKC", "opponent": "POR", "home": 1.0, "completed": True, "is_nba_cup": False, "vegas_total": 222.0, "team_spread": -5.0},
+        {"game_id": "g4_sun", "game_date": pd.Timestamp("2026-12-13"), "team": "OKC", "opponent": "TOR", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 223.0, "team_spread": -6.0},
+    ])
+
+    res = analyze_team_week(team, snap, hist_df, wk_sched_with_sun, model, n_sims=2000, seed=42)
+    p_hart = res["plans"]["hart"]
+    p_bridges = res["plans"]["bridges"]
+
+    # 1. Both finished Saturday while Sunday games remain -> WEEK_DONE (NOT pinned/auto-locked!)
+    assert p_hart.status == "WEEK_DONE"
+    assert p_bridges.status == "WEEK_DONE"
+    assert "hart" not in res["effective_pinned_slots"]
+    assert "bridges" not in res["effective_pinned_slots"]
+
+    # 2. Optimizer swaps weak Josh Hart (9.0) out for Aday Mara (19.0+) in UTIL -> SWAP OUT vs KEEP
+    assert p_hart.slot == "BN"
+    assert p_hart.recommendation == "SWAP OUT"
+    assert p_bridges.slot == "SF"
+    assert p_bridges.recommendation == "KEEP"
+
+    # 3. Manual lock override still pins Hart if user intentionally locked him
+    res_manual = analyze_team_week(
+        team, snap, hist_df, wk_sched_with_sun, model,
+        locked_overrides={"hart": True}, locked_slots={"hart": "UTIL"}, n_sims=2000, seed=42,
+    )
+    assert res_manual["plans"]["hart"].status == "LOCKED_USER"
+    assert res_manual["plans"]["hart"].slot == "UTIL"
+
+    # 4. Once ALL week games complete, finished players transition to FINAL
+    wk_sched_all_done = wk_sched_with_sun.copy()
+    wk_sched_all_done["completed"] = True
+    res_end = analyze_team_week(team, snap, hist_df, wk_sched_all_done, model, n_sims=2000, seed=42)
+    assert res_end["plans"]["hart"].status == "FINAL"

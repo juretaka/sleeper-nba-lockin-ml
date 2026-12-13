@@ -103,18 +103,18 @@
     ) return "badge-emerald";
     if (
       t === "A-" || t === "B+" || t === "B" ||
-      t === "AUTO" || t === "UPCOMING" || t === "NEW ADD" || t === "WATCH" || t.includes("FAIR")
+      t === "AUTO" || t === "UPCOMING" || t === "NEW ADD" || t === "KEEP" || t === "WATCH" || t.includes("FAIR")
     ) return "badge-cyan";
     if (
       t.includes("PASS") && t.includes("LOCK") ||
-      t === "OPEN" || t === "HOLD" || t === "WAIT" || t === "DTD" || t === "GTD" ||
+      t === "OPEN" || t === "SWAP OUT" || t === "HOLD" || t === "WAIT" || t === "DTD" || t === "GTD" ||
       t === "QUESTIONABLE" || t.startsWith("INJ") || t === "B-" || t === "C+" || t === "C" || t === "PLAYED_OPEN"
     ) return "badge-amber";
     if (
       t.includes("PASS") || t === "OUT" || t === "IR" || t === "FADE" ||
       t.includes("BUST") || t.includes("MISS") || t === "D" || t === "D-" || t === "F"
     ) return "badge-rose";
-    if (t === "BENCH" || t === "INELIGIBLE") return "badge-slate";
+    if (t === "BENCH" || t === "DONE" || t === "INELIGIBLE") return "badge-slate";
     return "badge-slate";
   }
 

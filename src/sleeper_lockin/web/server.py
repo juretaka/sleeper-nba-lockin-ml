@@ -193,8 +193,11 @@ def _format_slot_tooltip(d: dict[str, Any] | None) -> str | None:
 
 def _player_schedule_metrics(p: Any, is_locked: bool) -> dict[str, Any]:
     """Build weekly range (P10-P90) & per-game remaining schedule EV/Range/Cut summary."""
+    status_str = str(getattr(p, "status", "") or "")
     if is_locked:
         ev_range = f"{float(p.sleeper_score):.1f} (Locked)"
+    elif status_str == "WEEK_DONE":
+        ev_range = f"{float(p.sleeper_score):.1f} (Final)"
     elif float(p.ev_total) <= 0.0:
         ev_range = "—"
     else:
@@ -208,7 +211,7 @@ def _player_schedule_metrics(p: Any, is_locked: bool) -> dict[str, Any]:
     if not rem_games:
         return {
             "ev_range": ev_range,
-            "rem_schedule": "Week Complete",
+            "rem_schedule": "Done (Swappable)" if status_str == "WEEK_DONE" else "Week Complete",
             "rem_schedule_tooltip": None,
             "rem_games_detail": [],
         }
@@ -707,6 +710,8 @@ def create_app() -> FastAPI:
                     lock_source = "SAVED"
                 elif not p.can_lock_prior:
                     lock_source = "NEW ADD" if (p.lock_ineligible_reason and "New Pickup" in p.lock_ineligible_reason) else "BENCH"
+                elif p.status == "WEEK_DONE":
+                    lock_source = "DONE"
                 elif p.status == "OUT":
                     lock_source = "OUT"
                 elif p.status == "PLAYED_OPEN":
@@ -718,7 +723,7 @@ def create_app() -> FastAPI:
                 if not p.can_lock_prior and not saved_locked:
                     cur_val = None
                 else:
-                    has_score = (p.sleeper_score > 0) or (p.status in {"PLAYED_OPEN", "LOCKED_USER", "LOCKED_EARLIER", "FINAL"})
+                    has_score = (p.sleeper_score > 0) or (p.status in {"PLAYED_OPEN", "LOCKED_USER", "LOCKED_EARLIER", "WEEK_DONE", "FINAL"})
                     cur_val = round(float(p.sleeper_score), 1) if has_score else None
                 rec_val = (
                     d["recommendation"]
@@ -753,7 +758,7 @@ def create_app() -> FastAPI:
                         "saved_locked": saved_locked,
                         "lock_source": lock_source,
                         "current_score": cur_val,
-                        "next_game": d["next_game"] if d else (next_g0["label"] if next_g0 else "Week Complete"),
+                        "next_game": d["next_game"] if d else (next_g0["label"] if next_g0 else ("Done (Swappable)" if p.status == "WEEK_DONE" else "Week Complete")),
                         "next_pred": round(float(d["next_pred"]), 1) if d else (round(float(next_g0["mu"]), 1) if next_g0 else None),
                         "ev_cutoff": round(float(d["ev_cutoff"]), 1) if d else (round(float(p.ev_cutoff_next), 1) if p.ev_cutoff_next is not None else None),
                         "win_opt_cutoff": round(float(d["win_opt_cutoff"]), 1) if (d and d.get("win_opt_cutoff") is not None) else None,
@@ -943,6 +948,8 @@ def create_app() -> FastAPI:
                     lock_src = "SAVED"
                 elif not p.can_lock_prior:
                     lock_src = "NEW ADD" if (p.lock_ineligible_reason and "New Pickup" in p.lock_ineligible_reason) else "BENCH"
+                elif p.status == "WEEK_DONE":
+                    lock_src = "DONE"
                 elif p.status == "OUT":
                     lock_src = "OUT"
                 elif p.status == "PLAYED_OPEN":
@@ -953,7 +960,7 @@ def create_app() -> FastAPI:
                 if not p.can_lock_prior and not saved_locked:
                     cur_val = None
                 else:
-                    has_score = (p.sleeper_score > 0) or (p.status in {"PLAYED_OPEN", "LOCKED_USER", "LOCKED_EARLIER", "FINAL"})
+                    has_score = (p.sleeper_score > 0) or (p.status in {"PLAYED_OPEN", "LOCKED_USER", "LOCKED_EARLIER", "WEEK_DONE", "FINAL"})
                     cur_val = round(float(p.sleeper_score), 1) if has_score else None
 
                 sched_meta = _player_schedule_metrics(p, is_locked)

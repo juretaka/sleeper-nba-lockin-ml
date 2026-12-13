@@ -407,6 +407,7 @@ def analyze_team_week(
         ].copy()
     else:
         rem_sched = week_schedule_df[~week_schedule_df["completed"]].copy()
+    week_has_rem_games = len(rem_sched) > 0
     today_et = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=5)).tz_localize(None).normalize()
 
     preds_by_key = (
@@ -488,7 +489,7 @@ def analyze_team_week(
         elif user_locked is False and len(rem_games) > 0:
             status = "PLAYED_OPEN" if (sleeper_pts > 0 or played_scores) else "UPCOMING"
         elif len(rem_games) == 0:
-            status = "FINAL"
+            status = "WEEK_DONE" if week_has_rem_games else "FINAL"
         elif len(played_scores) >= 2 and sleeper_pts > 0:
             matches_last = abs(sleeper_pts - played_scores[-1]) <= 0.25
             matches_earlier = any(abs(sleeper_pts - s) <= 0.25 for s in played_scores[:-1])
@@ -505,11 +506,11 @@ def analyze_team_week(
         else:
             status = "UPCOMING"
 
-        if status in {"FINAL", "LOCKED_EARLIER", "LOCKED_USER"}:
+        if status in {"FINAL", "WEEK_DONE", "LOCKED_EARLIER", "LOCKED_USER"}:
             draws = np.full(n_sims, sleeper_pts, dtype=float)
             ev_total = sleeper_pts
             ev_cutoff_next = None
-            rec = "LOCKED"
+            rec = "KEEP" if status == "WEEK_DONE" else "LOCKED"
         elif status == "OUT" or not rem_games:
             eff_pts = sleeper_pts if (can_lock_prior or user_locked is True) else 0.0
             draws = np.full(n_sims, eff_pts, dtype=float)
@@ -608,6 +609,9 @@ def analyze_team_week(
     starter_ids = [pid for _, pid in assignments]
     for slot_name, pid in assignments:
         plans[pid].slot = slot_name
+    for plan in plans.values():
+        if plan.status == "WEEK_DONE":
+            plan.recommendation = "SWAP OUT" if plan.slot in {"BN", "IR"} else "KEEP"
 
     if starter_ids:
         total_draws = np.sum([plans[pid].draws for pid in starter_ids], axis=0)

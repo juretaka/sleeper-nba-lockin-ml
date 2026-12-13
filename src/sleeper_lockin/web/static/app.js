@@ -772,7 +772,7 @@
       searchPlaceholder: "Filter player, slot, call...",
       columns: [
         { key: "locked", label: "Lock?", type: "checkbox", disabledKey: "auto_locked", help: "Check if locked in Sleeper (persists across reloads; AUTO rows locked by Sleeper rules)" },
-        { key: "lock_source", label: "State", type: "badge", help: "AUTO = locked earlier game / week done • SAVED = saved lock • NEW ADD / BENCH = prior score ineligible • OPEN = playable" },
+        { key: "lock_source", label: "State", type: "badge", help: "DONE = finished week (swappable for remaining-game players) • AUTO = entire week ended / earlier game locked • SAVED = locked by you • OPEN = playable" },
         { key: "locked_slot", label: "Lock Slot", type: "select", optionsKey: "eligible_slots", autoLabelKey: "slot", sortable: false, help: "Choose exact starting slot (PG..UTIL) when locking, or leave Auto for optimal assignment" },
         { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Player full name & NBA team" },
         { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Current Sleeper score eligible to lock (or locked FPTS)" },
@@ -780,7 +780,7 @@
         { key: "ev_range", label: "Range", type: "code", help: "10th–90th percentile weekly outcome range (or Locked score)" },
         { key: "ev_cutoff", label: "EV Cut", type: "num", decimals: 1, help: "Minimum score to lock now for maximum expected weekly points" },
         { key: "win_opt_cutoff", label: "Win% Cut", type: "num", decimals: 1, help: "Matchup-aware cutoff maximizing H2H win probability" },
-        { key: "call_display", label: "Call", type: "badge", tooltipKey: "call_tooltip", help: "Recommended action & best simulated lock slot (LOCK → SLOT, PASS, LOCKED, UPCOMING, or OUT). Hover badge to compare all eligible slots." },
+        { key: "call_display", label: "Call", type: "badge", tooltipKey: "call_tooltip", help: "LOCK → SLOT, PASS, KEEP (stay in starters), SWAP OUT (bench for better remaining EV), LOCKED, UPCOMING, or OUT." },
         { key: "win_prob_delta_pct", label: "Win% Δ", type: "pct", signed: true, decimals: 1, grad: "div", help: "Win probability change from locking current score vs waiting" },
         { key: "rem_schedule", label: "Rem Schedule (EV / Range)", type: "text", tooltipKey: "rem_schedule_tooltip", help: "Every remaining game this week with v6 EV, 68% range & DP cutoff. Hover for minutes & Vegas O/U." },
         { key: "next_game", label: "Next Game", type: "text", optional: true, help: "Next scheduled NBA game & opponent" },
@@ -808,7 +808,7 @@
         }
       },
       legend: [
-        ["Lock? / State", "SAVED = persisted on disk • AUTO = final week or locked earlier game • NEW ADD / BENCH = prior score ineligible to lock • OPEN = live decision"],
+        ["Lock? / State", "SAVED = persisted on disk • DONE = player finished week (swappable!) • AUTO = week over or locked earlier game • OPEN = live decision"],
         ["Lock Slot", "Pin a locked player to an exact slot (PG..UTIL) or leave Auto for bipartite optimization"],
         ["Cur", "Current week score eligible to lock (or locked FPTS)"],
         ["EV Cut vs Win% Cut", "Expected-value threshold vs H2H Win%-optimal threshold"],
@@ -824,7 +824,7 @@
         searchPlaceholder: "Filter opponent player...",
         columns: [
           { key: "locked", label: "Lock?", type: "checkbox", disabledKey: "auto_locked", help: "Mark if opponent locked this player in Sleeper (updates Win Odds & Uncertainty Range)" },
-          { key: "lock_source", label: "State", type: "badge", help: "AUTO = auto-detected lock • SAVED = marked by you • NEW ADD / BENCH = prior score ineligible" },
+          { key: "lock_source", label: "State", type: "badge", help: "DONE = finished week (opponent can still swap) • AUTO = detected lock • SAVED = marked by you • OPEN / UPCOMING = unlocked" },
           { key: "locked_slot", label: "Lock Slot", type: "select", optionsKey: "eligible_slots", autoLabelKey: "slot", sortable: false, help: "Select opponent's exact locked slot (PG..UTIL) or leave Auto" },
           { key: "player_name", label: "Opponent Player", type: "player", teamKey: "team", pinned: true, help: "Opponent player & NBA team" },
           { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Opponent player's eligible current Sleeper score" },
