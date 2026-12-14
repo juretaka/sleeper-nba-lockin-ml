@@ -44,6 +44,11 @@ jobs:
           fi
           python -m sleeper_lockin draft-report
           python -m sleeper_lockin manager-history
+          if [ -n "${{ github.event.inputs.week }}" ]; then
+            python -m sleeper_lockin export-pages --week "${{ github.event.inputs.week }}"
+          else
+            python -m sleeper_lockin export-pages
+          fi
 
       - name: Commit updated data and reports
         run: |

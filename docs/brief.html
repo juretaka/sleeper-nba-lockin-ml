@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sleeper Lock-In Brief — Week 9</title>
+<style>
+  :root { --bg:#0b1220; --card:#131c2e; --border:#23314d; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; }
+  * { box-sizing:border-box; }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; line-height:1.45; }
+  .wrap { max-width:760px; margin:0 auto; }
+  h1 { font-size:1.35rem; margin:0 0 4px; }
+  h2 { font-size:1.05rem; margin:20px 0 10px; color:var(--accent); }
+  .muted { color:var(--muted); font-size:0.85rem; }
+  .hero { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; margin-top:12px; }
+  .hero-card, .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px; }
+  .big-num { font-size:1.6rem; font-weight:700; margin:2px 0; }
+  .card-row { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:12px; margin-bottom:8px; }
+  .row-top { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; }
+  .row-meta { display:flex; flex-wrap:wrap; gap:12px; margin-top:6px; font-size:0.86rem; color:#cbd5e1; }
+  .slot-pill { background:#1e293b; border:1px solid #334155; padding:2px 7px; border-radius:6px; font-size:0.75rem; font-weight:600; }
+  .badge { padding:3px 9px; border-radius:999px; font-size:0.76rem; font-weight:700; }
+  .badge-lock { background:#14532d; color:#86efac; }
+  .badge-pass { background:#7c2d12; color:#fdba74; }
+  .badge-up { background:#1e3a8a; color:#93c5fd; }
+  table { width:100%; border-collapse:collapse; font-size:0.88rem; }
+  th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--border); }
+  th { color:var(--muted); font-weight:600; font-size:0.78rem; text-transform:uppercase; }
+  .me-row { background:rgba(56,189,248,0.10); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🏀 FBB League 🏀 — Week 9</h1>
+  <div class="muted">Updated 2026-12-14 18:27 UTC • jiraka (5-3)</div>
+
+  <div class="hero">
+    <div class="hero-card">
+      <div class="muted">Win Probability</div>
+      <div class="big-num" style="color:#ef4444;">19.0%</div>
+      <div class="muted">Range: 11%–30% • Margin: -23.7</div>
+    </div>
+    <div class="hero-card">
+      <div class="muted">jiraka Proj</div>
+      <div class="big-num">230.4</div>
+      <div class="muted">10th–90th: 206–253</div>
+    </div>
+    <div class="hero-card"><div class='vs-box'><div><div class='muted'>Opponent (birdkicker)</div><div class='big-num'>254.1</div><div class='muted'>SD 20.6</div></div></div></div>
+  </div>
+
+  <h2>Lock-In Decisions (EV vs Win%-Optimal)</h2>
+  
+            <div class="card-row">
+              <div class="row-top">
+                <div><span class="slot-pill">PG</span> <b>Stephon Castle</b> <span class="muted">(SAS)</span></div>
+                <span class="badge badge-up">UPCOMING </span>
+              </div>
+              <div class="row-meta">
+                <span>Upcoming</span>
+                <span>Next: 12/15 @ CLE (<b>23.7</b>)</span>
+                <span>EV Cut: <b>27.1</b></span>
+                <span>Win% Cut: <b>29.0</b></span>
+              </div>
+            </div>
+            <div class="card-row">
+              <div class="row-top">
+                <div><span class="slot-pill">SG</span> <b>Immanuel Quickley</b> <span class="muted">(TOR)</span></div>
+                <span class="badge badge-up">UPCOMING </span>
+              </div>
+              <div class="row-meta">
+                <span>Upcoming</span>
+                <span>Next: 12/14 @ CHA (<b>21.9</b>)</span>
+                <span>EV Cut: <b>26.1</b></span>
+                <span>Win% Cut: <b>28.0</b></span>
+              </div>
+            </div>
+            <div class="card-row">
+              <div class="row-top">
+                <div><span class="slot-pill">G</span> <b>LaMelo Ball</b> <span class="muted">(MIN)</span></div>
+                <span class="badge badge-up">UPCOMING </span>
+              </div>
+              <div class="row-meta">
+                <span>Upcoming</span>
+                <span>Next: 12/14 @ UTA (<b>19.6</b>)</span>
+                <span>EV Cut: <b>18.6</b></span>
+                <span>Win% Cut: <b>21.9</b></span>
+              </div>
+            </div>
+            <div class="card-row">
+              <div class="row-top">
+                <div><span class="slot-pill">SF</span> <b>Miles Bridges</b> <span class="muted">(PHX)</span></div>
+                <span class="badge badge-up">UPCOMING </span>
+              </div>
+              <div class="row-meta">
+                <span>Upcoming</span>
+                <span>Next: 12/14 vs ATL (<b>19.3</b>)</span>
+                <span>EV Cut: <b>23.3</b></span>
+                <span>Win% Cut: <b>25.0</b></span>
+              </div>
+            </div>
+            <div class="card-row">
+              <div class="row-top">
+                <div><span class="slot-pill">PF</span> <b>Karl-Anthony Towns</b> <span class="muted">(NYK)</span></div>
+                <span class="badge badge-up">UPCOMING </span>
+              </div>
+              <div class="row-meta">
+                <span>Upcoming</span>
+                <span>Next: 12/14 @ HOU (<b>28.5</b>)</span>
+                <span>EV Cut: <b>32.9</b></span>
+                <span>Win% Cut: <b>35.9</b></span>
+              </div>
+            </div>
+            <div class="card-row">
+              <div class="row-top">
+                <div><span class="slot-pill">F</span> <b>Aday Mara</b> <span class="muted">(OKC)</span></div>
+                <span class="badge badge-up">UPCOMING </span>
+              </div>
+              <div class="row-meta">
+                <span>Upcoming</span>
+                <span>Next: 12/16 vs SAC (<b>19.7</b>)</span>
+                <span>EV Cut: <b>21.0</b></span>
+                <span>Win% Cut: <b>23.5</b></span>
+              </div>
+            </div>
+            <div class="card-row">
+              <div class="row-top">
+                <div><span class="slot-pill">C</span> <b>Wendell Carter Jr.</b> <span class="muted">(ORL)</span></div>
+                <span class="badge badge-up">UPCOMING </span>
+              </div>
+              <div class="row-meta">
+                <span>Upcoming</span>
+                <span>Next: 12/14 vs PHI (<b>19.7</b>)</span>
+                <span>EV Cut: <b>23.6</b></span>
+                <span>Win% Cut: <b>25.2</b></span>
+              </div>
+            </div>
+            <div class="card-row">
+              <div class="row-top">
+                <div><span class="slot-pill">UTIL</span> <b>Isaiah Joe</b> <span class="muted">(DET)</span></div>
+                <span class="badge badge-up">UPCOMING </span>
+              </div>
+              <div class="row-meta">
+                <span>Upcoming</span>
+                <span>Next: 12/14 vs BKN (<b>17.2</b>)</span>
+                <span>EV Cut: <b>21.6</b></span>
+                <span>Win% Cut: <b>23.2</b></span>
+              </div>
+            </div>
+            <div class="card-row">
+              <div class="row-top">
+                <div><span class="slot-pill">UTIL</span> <b>Josh Hart</b> <span class="muted">(NYK)</span></div>
+                <span class="badge badge-up">UPCOMING </span>
+              </div>
+              <div class="row-meta">
+                <span>Upcoming</span>
+                <span>Next: 12/14 @ HOU (<b>16.2</b>)</span>
+                <span>EV Cut: <b>19.7</b></span>
+                <span>Win% Cut: <b>21.7</b></span>
+              </div>
+            </div>
+
+  <h2>Top Waiver &amp; Streaming Targets</h2>
+  <div class="card">
+    <table>
+      <thead><tr><th>Player</th><th>G</th><th>Rem EV</th><th>Win% Δ</th></tr></thead>
+      <tbody><tr><td><b>Fred VanVleet</b> <span class='muted'>(HOU)</span><br><small class='muted'>-</small></td><td>4</td><td><b>22.8</b></td><td>+1.0%</td></tr><tr><td><b>Aaron Wiggins</b> <span class='muted'>(ATL)</span><br><small class='muted'>Vacuum +0.84</small></td><td>4</td><td><b>21.9</b></td><td>+0.0%</td></tr><tr><td><b>Jonathan Kuminga</b> <span class='muted'>(MIN)</span><br><small class='muted'>-</small></td><td>3</td><td><b>21.6</b></td><td>+0.0%</td></tr><tr><td><b>Norman Powell</b> <span class='muted'>(CHI)</span><br><small class='muted'>High O/U 234</small></td><td>4</td><td><b>21.5</b></td><td>+0.0%</td></tr><tr><td><b>Bones Hyland</b> <span class='muted'>(MIN)</span><br><small class='muted'>-</small></td><td>3</td><td><b>21.2</b></td><td>+0.0%</td></tr><tr><td><b>Neemias Queta</b> <span class='muted'>(BOS)</span><br><small class='muted'>Vacuum +0.97</small></td><td>4</td><td><b>21.2</b></td><td>+0.0%</td></tr><tr><td><b>Jaime Jaquez Jr.</b> <span class='muted'>(MIL)</span><br><small class='muted'>High O/U 232</small></td><td>4</td><td><b>21.0</b></td><td>+0.0%</td></tr><tr><td><b>John Collins</b> <span class='muted'>(DET)</span><br><small class='muted'>-</small></td><td>4</td><td><b>20.7</b></td><td>+0.0%</td></tr></tbody>
+    </table>
+  </div>
+
+  <h2>Power Rankings &amp; Playoff Odds</h2>
+  <div class="card">
+    <table>
+      <thead><tr><th>#</th><th>Team</th><th>Wk EV</th><th>PO%</th><th>Champ%</th></tr></thead>
+      <tbody><tr><td>1</td><td><b>birdkicker</b> <small class='muted'>7-1</small></td><td>254.8</td><td>100%</td><td>34.3%</td></tr><tr><td>2</td><td><b>aishika</b> <small class='muted'>3-5</small></td><td>257.4</td><td>94%</td><td>28.1%</td></tr><tr><td>3</td><td><b>wembyatt</b> <small class='muted'>6-2</small></td><td>247.2</td><td>98%</td><td>15.4%</td></tr><tr><td>4</td><td><b>lcworldpeace</b> <small class='muted'>7-1</small></td><td>241.6</td><td>98%</td><td>9.4%</td></tr><tr><td>5</td><td><b>gpillai24</b> <small class='muted'>3-5</small></td><td>243.6</td><td>53%</td><td>4.6%</td></tr><tr><td>6</td><td><b>maksach</b> <small class='muted'>5-3</small></td><td>239.4</td><td>67%</td><td>4.2%</td></tr><tr class='me-row'><td>7</td><td><b>jiraka</b> <small class='muted'>5-3</small></td><td>238.0</td><td>75%</td><td>3.5%</td></tr><tr><td>8</td><td><b>neenahee</b> <small class='muted'>3-5</small></td><td>235.1</td><td>16%</td><td>0.5%</td></tr><tr><td>9</td><td><b>antonzheng</b> <small class='muted'>1-7</small></td><td>230.6</td><td>0%</td><td>0.0%</td></tr><tr><td>10</td><td><b>SkilluminAdi</b> <small class='muted'>0-8</small></td><td>230.5</td><td>0%</td><td>0.0%</td></tr></tbody>
+    </table>
+  </div>
+  <h2>Draft &amp; ADP Grades (Combined / Healthy)</h2>
+  <div class="card">
+    <table>
+      <thead><tr><th>#</th><th>Manager</th><th>Grade</th><th>WAR Surplus</th><th>Avail%</th></tr></thead>
+      <tbody><tr><td>1</td><td><b>birdkicker</b></td><td><b>A+</b> <small class='muted'>(A+)</small></td><td>+261.5</td><td>87%</td></tr><tr><td>2</td><td><b>aishika</b></td><td><b>A</b> <small class='muted'>(B-)</small></td><td>+147.7</td><td>85%</td></tr><tr><td>3</td><td><b>lcworldpeace</b></td><td><b>A-</b> <small class='muted'>(A-)</small></td><td>+88.4</td><td>83%</td></tr><tr><td>4</td><td><b>gpillai24</b></td><td><b>B+</b> <small class='muted'>(A)</small></td><td>+58.6</td><td>84%</td></tr><tr><td>5</td><td><b>maksach</b></td><td><b>B</b> <small class='muted'>(B)</small></td><td>-1.6</td><td>80%</td></tr><tr><td>6</td><td><b>wembyatt</b></td><td><b>B-</b> <small class='muted'>(B-)</small></td><td>-42.6</td><td>91%</td></tr><tr class='me-row'><td>7</td><td><b>jiraka</b></td><td><b>B-</b> <small class='muted'>(B-)</small></td><td>-62.1</td><td>86%</td></tr><tr><td>8</td><td><b>neenahee</b></td><td><b>C+</b> <small class='muted'>(B+)</small></td><td>-97.2</td><td>81%</td></tr><tr><td>9</td><td><b>antonzheng</b></td><td><b>C-</b> <small class='muted'>(C-)</small></td><td>-176.0</td><td>88%</td></tr><tr><td>10</td><td><b>SkilluminAdi</b></td><td><b>C-</b> <small class='muted'>(C-)</small></td><td>-176.8</td><td>95%</td></tr></tbody>
+    </table>
+  </div>
+</div>
+</body>
+</html>

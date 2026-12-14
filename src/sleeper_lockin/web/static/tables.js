@@ -571,10 +571,10 @@
               cb.type = "checkbox";
               cb.className = "st-checkbox";
               cb.checked = Boolean(raw);
-              const isLockedOut = Boolean(col.disabledKey && row[col.disabledKey]);
+              const isLockedOut = Boolean(col.disabledAll) || Boolean(col.disabledKey && row[col.disabledKey]);
               if (isLockedOut) {
                 cb.disabled = true;
-                cb.title = "Auto-locked by Sleeper (week finished or earlier game locked)";
+                cb.title = col.disabledTooltip || "Auto-locked by Sleeper (week finished or earlier game locked)";
               }
               cb.addEventListener("change", () => {
                 if (typeof opts.onCheckboxChange === "function") {
@@ -606,12 +606,13 @@
               const curVal = raw ? String(raw) : "";
               sel.value = curVal;
               if (curVal) sel.classList.add("pinned-slot");
-              if (col.disabledKey && row[col.disabledKey]) {
+              if (Boolean(col.disabledAll) || (col.disabledKey && row[col.disabledKey])) {
                 sel.disabled = true;
               }
-              sel.title = curVal
-                ? `Locked in ${curVal} slot (change or set Auto)`
-                : `Optimal slot: ${row[col.autoLabelKey] || "—"} (pick a slot to lock & pin)`;
+              sel.title = col.disabledTooltip
+                || (curVal
+                  ? `Locked in ${curVal} slot (change or set Auto)`
+                  : `Optimal slot: ${row[col.autoLabelKey] || "—"} (pick a slot to lock & pin)`);
               sel.addEventListener("change", () => {
                 if (typeof opts.onSelectChange === "function") {
                   opts.onSelectChange(row, sel.value, sel);

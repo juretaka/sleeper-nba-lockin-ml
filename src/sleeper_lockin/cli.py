@@ -299,6 +299,11 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--port", type=int, default=8050, help="Bind port (default 8050)")
     p_serve.add_argument("--no-open", action="store_true", help="Do not automatically open the browser")
 
+    p_pages = sub.add_parser("export-pages", help="Export full 9-tab static GitHub Pages dashboard into docs/")
+    p_pages.add_argument("--league", default=None, help="Sleeper league ID")
+    p_pages.add_argument("--user", default=None, help="Sleeper display name")
+    p_pages.add_argument("--week", type=int, default=None, help="Fantasy week override")
+
     p_all = sub.add_parser("all", help="Fetch data, train, backtest, and run daily pipeline")
     p_all.add_argument("--league", default=None, help="Sleeper league ID")
     p_all.add_argument("--user", default=None, help="Sleeper display name")
@@ -381,6 +386,15 @@ def main(argv: list[str] | None = None) -> int:
         if not args.no_open:
             threading.Timer(1.2, lambda: webbrowser.open(url)).start()
         uvicorn.run("sleeper_lockin.web.server:app", host=args.host, port=args.port)
+    elif args.command == "export-pages":
+        from sleeper_lockin.web.static_export import export_static_dashboard
+
+        res = export_static_dashboard(cfg, week=args.week)
+        m = res["manifest"]
+        print(
+            f"Exported static 9-tab dashboard (Wk {m.get('week')} | {len(res['files'])} JSON files | "
+            f"{res['total_bytes'] / 1024:.1f} KB) -> {res['docs_dir']}"
+        )
     elif args.command == "all":
         counts = run_fetch_data(cfg, include_prev_season=True)
         print(f"Synced: {counts}")

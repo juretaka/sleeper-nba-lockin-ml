@@ -1158,6 +1158,15 @@ def create_app() -> FastAPI:
         cfg = _get_cfg(league_id, user)
         snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, week)
         ros_df, _ = _load_ros_and_rankings_cached(cfg, week)
+        val_map = ros_df.set_index("player_id").to_dict(orient="index") if len(ros_df) > 0 else {}
+        if len(ros_df) > 0 and "rostered" in ros_df.columns:
+            fa_df = ros_df[~ros_df["rostered"]]
+        else:
+            fa_df = ros_df
+        rep_wk = float(fa_df["weekly_lockin_ev"].head(15).mean()) if len(fa_df) > 0 else 20.0
+        rep_po = float(fa_df["playoff_weekly_ev"].head(15).mean()) if len(fa_df) > 0 else rep_wk
+        rep_hlth = float(fa_df["healthy_weekly_ev"].head(15).mean()) if len(fa_df) > 0 and "healthy_weekly_ev" in fa_df.columns else rep_wk
+        rep_po_hlth = float(fa_df["playoff_healthy_ev"].head(15).mean()) if len(fa_df) > 0 and "playoff_healthy_ev" in fa_df.columns else rep_po
         team_rosters: dict[str, list[dict[str, Any]]] = {}
         for t in snap.teams.values():
             plist: list[dict[str, Any]] = []
@@ -1165,18 +1174,38 @@ def create_app() -> FastAPI:
                 info = snap.players_db.get(pid)
                 if not info:
                     continue
+                v = val_map.get(pid, {})
                 plist.append(
                     {
                         "player_id": pid,
                         "full_name": info.full_name,
                         "team": info.team,
                         "positions": "/".join(info.fantasy_positions),
+                        "fantasy_positions": list(info.fantasy_positions),
                         "injury_status": info.injury_status or "Healthy",
                         "default_health_pct": int(round(default_ros_health_prob(info.injury_status) * 100)),
+                        "weekly_lockin_ev": round(float(v.get("weekly_lockin_ev", 15.0)), 2),
+                        "healthy_weekly_ev": round(float(v.get("healthy_weekly_ev", 15.0)), 2),
+                        "playoff_weekly_ev": round(float(v.get("playoff_weekly_ev", 15.0)), 2),
+                        "playoff_healthy_ev": round(float(v.get("playoff_healthy_ev", 15.0)), 2),
+                        "ros_health_pct": int(round(float(v.get("ros_health_pct", default_ros_health_prob(info.injury_status) * 100.0)))),
                     }
                 )
             team_rosters[t.display_name] = plist
-        return _sanitize({"rows": ros_df.head(120), "team_rosters": team_rosters})
+        starting_slots = [s for s in snap.roster_positions if s not in {"BN", "IR"}]
+        return _sanitize(
+            {
+                "rows": ros_df.head(120),
+                "team_rosters": team_rosters,
+                "roster_positions": starting_slots,
+                "replacement_ev": {
+                    "weekly": round(rep_wk, 2),
+                    "playoff": round(rep_po, 2),
+                    "healthy_weekly": round(rep_hlth, 2),
+                    "healthy_playoff": round(rep_po_hlth, 2),
+                },
+            }
+        )
 
     @app.post("/api/trade/evaluate")
     def api_trade_evaluate(req: TradeEvaluateRequest):
@@ -1352,6 +1381,18 @@ def create_app() -> FastAPI:
         clear_caches()
         return _sanitize({"status": "ok", "counts": counts})
 
+    app.state.handlers = {
+        "bootstrap": bootstrap,
+        "matchup": api_matchup,
+        "league_matchups": api_league_matchups,
+        "guide": api_guide,
+        "waivers": api_waivers,
+        "ros": api_ros,
+        "rankings": api_rankings,
+        "history": api_history,
+        "draft": api_draft,
+        "backtest": api_backtest_get,
+    }
     return app
 
 

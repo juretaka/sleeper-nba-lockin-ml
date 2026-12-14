@@ -1557,3 +1557,78 @@ def test_refresh_clears_schedule_and_players_caches(monkeypatch, tmp_path):
     assert res.json()["status"] == "ok"
     assert not sched_file.exists()
     assert not players_file.exists()
+
+
+def test_static_pages_export_creates_full_dashboard_bundle(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    import json
+
+    from sleeper_lockin.web import static_export
+
+    fake_handlers = {
+        "bootstrap": lambda league_id=None, week=None, user=None: {
+            "league_id": league_id or "L1",
+            "league_name": "Test League",
+            "season": "2026",
+            "week": 9,
+            "live_week": 9,
+            "week_start": "2026-12-14",
+            "week_end": "2026-12-20",
+            "selected_user": "jiraka",
+        },
+        "matchup": lambda req: {"week": 9, "win_prob": 0.52, "decisions": []},
+        "league_matchups": lambda league_id=None, week=None, user=None: {"week": 9, "matchups": [], "leaderboard": []},
+        "guide": lambda req: {"week": 9, "daily_slate": [], "player_cards": []},
+        "waivers": lambda league_id=None, week=None, user=None: {"week": 9, "rows": []},
+        "ros": lambda league_id=None, week=None, user=None: {"rows": [], "team_rosters": {}, "roster_positions": ["PG"], "replacement_ev": {"weekly": 20.0}},
+        "rankings": lambda league_id=None, week=None, healthy_only=False: {"healthy_only": healthy_only, "rows": []},
+        "history": lambda league_id=None, season="current", include_playoffs=False: {
+            "seasons_available": ["2026", "2025"],
+            "summary": [],
+            "season": season,
+            "include_playoffs": include_playoffs,
+        },
+        "draft": lambda league_id=None: {"summary": {"total_picks": 0}, "picks": []},
+        "backtest": lambda: {"ready": True, "eval_season": "2025-26"},
+    }
+    monkeypatch.setattr(static_export, "create_app", lambda: SimpleNamespace(state=SimpleNamespace(handlers=fake_handlers)))
+
+    cfg = SimpleNamespace(league_id="L1", username="jiraka", docs_dir=tmp_path / "docs")
+    res = static_export.export_static_dashboard(cfg, week=9)
+    out = res["docs_dir"]
+
+    assert (out / ".nojekyll").exists()
+    idx_text = (out / "index.html").read_text(encoding="utf-8")
+    assert "window.LOCKIN_STATIC_MODE = true;" in idx_text
+    assert "./static/app.js" in idx_text
+    assert '"/static/' not in idx_text
+
+    for asset in ("styles.css", "tables.js", "charts.js", "app.js"):
+        assert (out / "static" / asset).exists()
+
+    expected_data = [
+        "bootstrap.json",
+        "matchup.json",
+        "league_matchups.json",
+        "guide.json",
+        "waivers.json",
+        "ros.json",
+        "rankings_adj.json",
+        "rankings_healthy.json",
+        "history_current_reg.json",
+        "history_current_po.json",
+        "history_all_reg.json",
+        "history_all_po.json",
+        "history_2025_reg.json",
+        "history_2025_po.json",
+        "draft.json",
+        "backtest.json",
+        "manifest.json",
+    ]
+    for fname in expected_data:
+        assert (out / "data" / fname).exists(), f"Missing {fname}"
+
+    manifest = json.loads((out / "data" / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["week"] == 9
+    assert "2025_reg" in manifest["history_keys"]
+    assert "2025_po" in manifest["history_keys"]

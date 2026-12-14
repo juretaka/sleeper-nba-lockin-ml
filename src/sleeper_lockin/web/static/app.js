@@ -4,6 +4,9 @@
 
   const { render: renderTable, escapeHtml, badgeClassFor } = window.SmartTables;
   const Charts = window.ProCharts;
+  const IS_STATIC = Boolean(window.LOCKIN_STATIC_MODE);
+  const DEFAULT_ACTIONS_URL = "https://github.com/juretaka/sleeper-nba-lockin-ml/actions/workflows/daily_update.yml";
+  const STATIC_LOCK_TIP = "Static GitHub Pages snapshot — run locally (sleeper-lockin serve) to save locks & re-simulate";
 
   const state = {
     leagueId: null,
@@ -11,6 +14,7 @@
     week: 0,
     liveWeek: null,
     maxWeek: 24,
+    staticManifest: null,
     bootstrap: null,
     activeTab: "gameday",
     myLocks: {},
@@ -281,6 +285,214 @@
     }, 320);
   }
 
+  function resolveStaticDataUrl(url) {
+    const parsed = new URL(String(url || ""), window.location.origin);
+    const path = parsed.pathname;
+    const p = parsed.searchParams;
+    if (path === "/api/bootstrap") return "./data/bootstrap.json";
+    if (path === "/api/matchup") return "./data/matchup.json";
+    if (path === "/api/league/matchups") return "./data/league_matchups.json";
+    if (path === "/api/guide") return "./data/guide.json";
+    if (path === "/api/waivers") return "./data/waivers.json";
+    if (path === "/api/ros") return "./data/ros.json";
+    if (path === "/api/rankings") {
+      return p.get("healthy_only") === "true" ? "./data/rankings_healthy.json" : "./data/rankings_adj.json";
+    }
+    if (path === "/api/history") {
+      const season = (p.get("season") || "current").replace(/[^a-zA-Z0-9_-]/g, "") || "current";
+      const po = p.get("include_playoffs") === "true" ? "po" : "reg";
+      const key = `${season}_${po}`;
+      const allowed = state.staticManifest && Array.isArray(state.staticManifest.history_keys)
+        ? state.staticManifest.history_keys
+        : null;
+      if (allowed && !allowed.includes(key)) {
+        return `./data/history_${allowed[0] || "current_reg"}.json`;
+      }
+      return `./data/history_${key}.json`;
+    }
+    if (path === "/api/draft") return "./data/draft.json";
+    if (path === "/api/backtest") return "./data/backtest.json";
+    return null;
+  }
+
+  function _slotAcceptsPositions(slot, positions) {
+    const posSet = new Set((positions || []).map((x) => String(x).toUpperCase()));
+    const s = String(slot || "").toUpperCase();
+    if (s === "UTIL") return true;
+    if (s === "G") return posSet.has("PG") || posSet.has("SG") || posSet.has("G");
+    if (s === "F") return posSet.has("SF") || posSet.has("PF") || posSet.has("F");
+    return posSet.has(s);
+  }
+
+  function _maxWeightBipartiteMatch(slots, candidates) {
+    // Exact maximum-weight matching (SPFA successive shortest augmenting path)
+    // Nodes: 0 = SRC, 1..S = slots, S+1..S+P = candidates, S+P+1 = SINK
+    const S = slots.length;
+    const P = candidates.length;
+    const SRC = 0;
+    const SINK = S + P + 1;
+    const N = SINK + 1;
+    const adj = Array.from({ length: N }, () => []);
+    const addEdge = (u, v, cap, cost) => {
+      const a = { to: v, rev: adj[v].length, cap, cost };
+      const b = { to: u, rev: adj[u].length, cap: 0, cost: -cost };
+      adj[u].push(a);
+      adj[v].push(b);
+    };
+    for (let i = 0; i < S; i++) {
+      addEdge(SRC, 1 + i, 1, 0);
+      for (let j = 0; j < P; j++) {
+        if (_slotAcceptsPositions(slots[i], candidates[j].positions)) {
+          addEdge(1 + i, 1 + S + j, 1, -candidates[j].wk);
+        }
+      }
+    }
+    for (let j = 0; j < P; j++) {
+      addEdge(1 + S + j, SINK, 1, 0);
+    }
+
+    let totalWk = 0;
+    let totalPo = 0;
+    const matched = [];
+    for (let flow = 0; flow < S; flow++) {
+      const dist = new Float64Array(N).fill(Infinity);
+      const inQ = new Uint8Array(N);
+      const prevN = new Int32Array(N).fill(-1);
+      const prevE = new Int32Array(N).fill(-1);
+      dist[SRC] = 0;
+      const q = [SRC];
+      inQ[SRC] = 1;
+      for (let head = 0; head < q.length; head++) {
+        const u = q[head];
+        inQ[u] = 0;
+        for (let ei = 0; ei < adj[u].length; ei++) {
+          const e = adj[u][ei];
+          if (e.cap <= 0) continue;
+          const nd = dist[u] + e.cost;
+          if (nd + 1e-9 < dist[e.to]) {
+            dist[e.to] = nd;
+            prevN[e.to] = u;
+            prevE[e.to] = ei;
+            if (!inQ[e.to]) {
+              q.push(e.to);
+              inQ[e.to] = 1;
+            }
+          }
+        }
+      }
+      if (!Number.isFinite(dist[SINK]) || dist[SINK] >= 0) break;
+      let cur = SINK;
+      while (cur !== SRC) {
+        const p = prevN[cur];
+        const ei = prevE[cur];
+        const e = adj[p][ei];
+        e.cap -= 1;
+        adj[cur][e.rev].cap += 1;
+        cur = p;
+      }
+    }
+    for (let i = 0; i < S; i++) {
+      for (const e of adj[1 + i]) {
+        if (e.to >= 1 + S && e.to < 1 + S + P && e.cap === 0) {
+          const cand = candidates[e.to - (1 + S)];
+          matched.push(cand);
+          totalWk += cand.wk;
+          totalPo += cand.po;
+          break;
+        }
+      }
+    }
+    return { wk: totalWk, po: totalPo };
+  }
+
+  function evaluateTradeStatic(reqBody, rosData) {
+    const rosters = (rosData && rosData.team_rosters) || {};
+    const slots = (rosData && Array.isArray(rosData.roster_positions) && rosData.roster_positions.length)
+      ? rosData.roster_positions
+      : ["PG", "SG", "G", "SF", "PF", "F", "C", "UTIL", "UTIL"];
+    const repObj = (rosData && rosData.replacement_ev) || {};
+    const useHlth = Boolean(reqBody && reqBody.use_healthy_only);
+    const repWk = Number(useHlth ? (repObj.healthy_weekly ?? repObj.weekly ?? 20.0) : (repObj.weekly ?? 20.0));
+    const repPo = Number(useHlth ? (repObj.healthy_playoff ?? repObj.playoff ?? repWk) : (repObj.playoff ?? repWk));
+    const ov = (reqBody && reqBody.health_overrides) || {};
+
+    const teamAName = String(reqBody.user || state.user || "");
+    const teamBName = String(reqBody.partner || state.tradePartner || "");
+    const listA = rosters[teamAName] || [];
+    const listB = rosters[teamBName] || [];
+    const byId = new Map();
+    [...listA, ...listB].forEach((p) => byId.set(String(p.player_id), p));
+
+    const playerVals = (p) => {
+      const pid = String(p.player_id);
+      const pos = Array.isArray(p.fantasy_positions) && p.fantasy_positions.length
+        ? p.fantasy_positions
+        : String(p.positions || "UTIL").split("/").filter(Boolean);
+      if (useHlth) {
+        return { wk: Number(p.healthy_weekly_ev ?? p.weekly_lockin_ev ?? 15.0), po: Number(p.playoff_healthy_ev ?? p.playoff_weekly_ev ?? 15.0), positions: pos };
+      }
+      const baseWk = Number(p.weekly_lockin_ev ?? 15.0);
+      const basePo = Number(p.playoff_weekly_ev ?? 15.0);
+      const hlthWk = Number(p.healthy_weekly_ev ?? baseWk);
+      const hlthPo = Number(p.playoff_healthy_ev ?? basePo);
+      const defProb = Number(p.default_health_pct ?? 100) / 100;
+      if (Object.prototype.hasOwnProperty.call(ov, pid)) {
+        const tgtProb = Math.max(0, Math.min(1, Number(ov[pid])));
+        if (Math.abs(tgtProb - defProb) >= 0.005) {
+          if (defProb > 0.01) {
+            const scale = tgtProb / defProb;
+            return {
+              wk: Math.max(0, Math.min(hlthWk, baseWk * scale)),
+              po: Math.max(0, Math.min(hlthPo, basePo * scale)),
+              positions: pos,
+            };
+          }
+          return { wk: hlthWk * tgtProb, po: hlthPo * tgtProb, positions: pos };
+        }
+      }
+      return { wk: baseWk, po: basePo, positions: pos };
+    };
+
+    const teamLineupVal = (pids, extraSpots = 0) => {
+      const cands = [];
+      pids.forEach((pid) => {
+        const p = byId.get(String(pid));
+        if (p) cands.push(playerVals(p));
+      });
+      for (let k = 0; k < Math.max(0, extraSpots); k++) {
+        cands.push({ wk: repWk, po: repPo, positions: ["PG", "SG", "SF", "PF", "C"] });
+      }
+      return _maxWeightBipartiteMatch(slots, cands);
+    };
+
+    const giveA = new Set((reqBody.give_a_ids || []).map(String));
+    const giveB = new Set((reqBody.give_b_ids || []).map(String));
+    const aPids = listA.map((p) => String(p.player_id));
+    const bPids = listB.map((p) => String(p.player_id));
+
+    const aBefore = teamLineupVal(aPids);
+    const bBefore = teamLineupVal(bPids);
+    const aAfterPids = aPids.filter((id) => !giveA.has(id)).concat([...giveB]);
+    const bAfterPids = bPids.filter((id) => !giveB.has(id)).concat([...giveA]);
+    const aAfter = teamLineupVal(aAfterPids, Math.max(0, giveA.size - giveB.size));
+    const bAfter = teamLineupVal(bAfterPids, Math.max(0, giveB.size - giveA.size));
+
+    return {
+      team_a: teamAName,
+      team_b: teamBName,
+      mode: useHlth ? "Healthy Only (No Injury)" : "Injury-Adjusted ROS",
+      a_before_weekly_ev: aBefore.wk,
+      a_after_weekly_ev: aAfter.wk,
+      a_delta_weekly_ev: aAfter.wk - aBefore.wk,
+      a_delta_playoff_ev: aAfter.po - aBefore.po,
+      b_before_weekly_ev: bBefore.wk,
+      b_after_weekly_ev: bAfter.wk,
+      b_delta_weekly_ev: bAfter.wk - bBefore.wk,
+      b_delta_playoff_ev: bAfter.po - bBefore.po,
+      replacement_weekly_ev: repWk,
+    };
+  }
+
   async function apiGet(url, opts = {}) {
     const timeoutMs = opts.timeoutMs ?? 25000;
     const ctrl = new AbortController();
@@ -289,7 +501,8 @@
     const pTok = startActionProgress(pKey);
     let hadErr = false;
     try {
-      const res = await fetch(url, { signal: ctrl.signal });
+      const targetUrl = IS_STATIC ? (resolveStaticDataUrl(url) || url) : url;
+      const res = await fetch(targetUrl, { signal: ctrl.signal });
       if (!res.ok) throw new Error(await _parseFetchError(res));
       clearErrorBanner();
       return await res.json();
@@ -303,6 +516,16 @@
   }
 
   async function apiPost(url, body, opts = {}) {
+    if (IS_STATIC && String(url || "").includes("/api/trade/evaluate")) {
+      const rosKey = `ros:${state.leagueId}:${state.week}:${state.user}`;
+      let rosData = state.cache[rosKey];
+      if (!rosData) {
+        rosData = await apiGet("/api/ros");
+        state.cache[rosKey] = rosData;
+      }
+      clearErrorBanner();
+      return evaluateTradeStatic(body || {}, rosData);
+    }
     const timeoutMs = opts.timeoutMs ?? 25000;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -310,6 +533,14 @@
     const pTok = startActionProgress(pKey);
     let hadErr = false;
     try {
+      if (IS_STATIC) {
+        const staticUrl = resolveStaticDataUrl(url);
+        if (!staticUrl) throw new Error("This action requires the live local server (`sleeper-lockin serve`).");
+        const res = await fetch(staticUrl, { signal: ctrl.signal });
+        if (!res.ok) throw new Error(await _parseFetchError(res));
+        clearErrorBanner();
+        return await res.json();
+      }
       const res = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -497,8 +728,15 @@
     }
     const prevBtn = document.getElementById("week-prev-btn");
     const nextBtn = document.getElementById("week-next-btn");
-    if (prevBtn) prevBtn.disabled = Number(boot.week) <= 1;
-    if (nextBtn) nextBtn.disabled = Number(boot.week) >= state.maxWeek;
+    if (prevBtn) prevBtn.disabled = IS_STATIC || Number(boot.week) <= 1;
+    if (nextBtn) nextBtn.disabled = IS_STATIC || Number(boot.week) >= state.maxWeek;
+    if (IS_STATIC) {
+      const staticTip = "Static snapshot — use League Matchups to inspect all teams or run locally (`sleeper-lockin serve`) for live switching";
+      if (sel) { sel.disabled = true; sel.title = staticTip; }
+      if (weekSel) { weekSel.disabled = true; weekSel.title = staticTip; }
+      if (prevBtn) prevBtn.title = staticTip;
+      if (nextBtn) nextBtn.title = staticTip;
+    }
   }
 
   async function initBootstrap() {
@@ -629,7 +867,12 @@
         state.simBusy = false;
         if (view) {
           view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => {
-            if (!el.title || !el.title.includes("Auto-locked")) el.disabled = false;
+            if (IS_STATIC) {
+              el.disabled = true;
+              el.title = STATIC_LOCK_TIP;
+            } else if (!el.title || !el.title.includes("Auto-locked")) {
+              el.disabled = false;
+            }
           });
         }
       }
@@ -1025,15 +1268,21 @@
     if (clearOppBtn) {
       clearOppBtn.addEventListener("click", () => clearSavedLocks(state.oppRosterId, data.opp.display_name));
     }
+    if (IS_STATIC) {
+      view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .lock-clear-btn").forEach((el) => {
+        el.disabled = true;
+        el.title = STATIC_LOCK_TIP;
+      });
+    }
 
     renderTable({
       container: "#gd-matrix-table",
       rows: data.my_lock_rows || data.decisions || [],
       searchPlaceholder: "Filter player, slot, call...",
       columns: [
-        { key: "locked", label: "Lock?", type: "checkbox", disabledKey: "auto_locked", help: "Check if locked in Sleeper (persists across reloads; AUTO rows locked by Sleeper rules)" },
+        { key: "locked", label: "Lock?", type: "checkbox", disabledKey: "auto_locked", disabledAll: IS_STATIC, disabledTooltip: IS_STATIC ? STATIC_LOCK_TIP : null, help: "Check if locked in Sleeper (persists across reloads; AUTO rows locked by Sleeper rules)" },
         { key: "lock_source", label: "State", type: "badge", help: "DONE = finished week (swappable for remaining-game players) • AUTO = entire week ended / earlier game locked • SAVED = locked by you • OPEN = playable" },
-        { key: "locked_slot", label: "Lock Slot", type: "select", optionsKey: "eligible_slots", autoLabelKey: "slot", sortable: false, help: "Choose exact starting slot (PG..UTIL) when locking, or leave Auto for optimal assignment" },
+        { key: "locked_slot", label: "Lock Slot", type: "select", optionsKey: "eligible_slots", autoLabelKey: "slot", disabledKey: "auto_locked", disabledAll: IS_STATIC, disabledTooltip: IS_STATIC ? STATIC_LOCK_TIP : null, sortable: false, help: "Choose exact starting slot (PG..UTIL) when locking, or leave Auto for optimal assignment" },
         { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Player full name & NBA team" },
         { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Current Sleeper score eligible to lock (or locked FPTS)" },
         { key: "ev_total", label: "Slot EV", type: "num", decimals: 1, grad: "seq", help: "Expected weekly FPTS from this lineup slot" },
@@ -1083,9 +1332,9 @@
         rows: data.opp_lock_rows || [],
         searchPlaceholder: "Filter opponent player...",
         columns: [
-          { key: "locked", label: "Lock?", type: "checkbox", disabledKey: "auto_locked", help: "Mark if opponent locked this player in Sleeper (updates Win Odds & Uncertainty Range)" },
+          { key: "locked", label: "Lock?", type: "checkbox", disabledKey: "auto_locked", disabledAll: IS_STATIC, disabledTooltip: IS_STATIC ? STATIC_LOCK_TIP : null, help: "Mark if opponent locked this player in Sleeper (updates Win Odds & Uncertainty Range)" },
           { key: "lock_source", label: "State", type: "badge", help: "DONE = finished week (opponent can still swap) • AUTO = detected lock • SAVED = marked by you • OPEN / UPCOMING = unlocked" },
-          { key: "locked_slot", label: "Lock Slot", type: "select", optionsKey: "eligible_slots", autoLabelKey: "slot", sortable: false, help: "Select opponent's exact locked slot (PG..UTIL) or leave Auto" },
+          { key: "locked_slot", label: "Lock Slot", type: "select", optionsKey: "eligible_slots", autoLabelKey: "slot", disabledKey: "auto_locked", disabledAll: IS_STATIC, disabledTooltip: IS_STATIC ? STATIC_LOCK_TIP : null, sortable: false, help: "Select opponent's exact locked slot (PG..UTIL) or leave Auto" },
           { key: "player_name", label: "Opponent Player", type: "player", teamKey: "team", pinned: true, help: "Opponent player & NBA team" },
           { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Opponent player's eligible current Sleeper score" },
           { key: "ev_total", label: "Slot EV", type: "num", decimals: 1, grad: "seq", help: "Expected weekly FPTS (equals Cur once locked)" },
@@ -2703,7 +2952,15 @@
           <div class="section-title" style="margin-bottom:8px;">Walk-Forward Backtest Report Not Generated Yet</div>
           <button class="btn btn-primary" id="run-bt-btn">🔄 Run Walk-Forward Backtest</button>
         </div>`;
-      document.getElementById("run-bt-btn").addEventListener("click", triggerBacktestRun);
+      const btBtn = document.getElementById("run-bt-btn");
+    if (btBtn) {
+      if (IS_STATIC) {
+        btBtn.disabled = true;
+        btBtn.title = "Re-running walk-forward backtest requires local Python runtime (`sleeper-lockin backtest`)";
+      } else {
+        btBtn.addEventListener("click", triggerBacktestRun);
+      }
+    }
       return;
     }
     const m = rep.metrics || {};
@@ -2759,7 +3016,15 @@
       ${renderMethodologyHtml("backtest")}
     `;
 
-    document.getElementById("run-bt-btn").addEventListener("click", triggerBacktestRun);
+    const btBtn = document.getElementById("run-bt-btn");
+    if (btBtn) {
+      if (IS_STATIC) {
+        btBtn.disabled = true;
+        btBtn.title = "Re-running walk-forward backtest requires local Python runtime (`sleeper-lockin backtest`)";
+      } else {
+        btBtn.addEventListener("click", triggerBacktestRun);
+      }
+    }
 
     renderTable({
       container: "#bt-tier-table",
@@ -2906,7 +3171,48 @@
         });
     });
 
+    if (IS_STATIC) {
+      try {
+        const mRes = await fetch("./data/manifest.json");
+        if (mRes.ok) state.staticManifest = await mRes.json();
+      } catch (_) {
+        // ignore optional manifest failure
+      }
+      const m = state.staticManifest || {};
+      const actionsUrl = m.actions_url || DEFAULT_ACTIONS_URL;
+      const bannerEl = document.getElementById("static-mode-banner");
+      if (bannerEl) {
+        const wkTxt = m.week ? `Week ${m.week}` : "Latest Snapshot";
+        const tsTxt = m.generated_at_utc ? `Updated ${m.generated_at_utc}` : "Automated GitHub Pages snapshot";
+        bannerEl.innerHTML = `
+          <div class="static-banner-left">
+            <span class="static-banner-badge">📡 Static Snapshot Mode</span>
+            <span><b>${escapeHtml(wkTxt)}</b> · ${escapeHtml(tsTxt)} · All 9 tabs &amp; Trade Machine active · Lock toggles require local server</span>
+          </div>
+          <div class="static-banner-actions">
+            <a class="btn btn-sm btn-ghost" href="./brief.html">📄 1-Page Brief</a>
+            <a class="btn btn-sm btn-primary" href="${escapeHtml(actionsUrl)}" target="_blank" rel="noopener">⚡ Trigger Refresh</a>
+          </div>`;
+        bannerEl.classList.remove("hidden");
+      }
+      const settingsBtn = document.getElementById("settings-btn");
+      if (settingsBtn) {
+        settingsBtn.disabled = true;
+        settingsBtn.title = "Static snapshot — run locally (`sleeper-lockin serve`) to switch League ID";
+      }
+      const refreshBtn = document.getElementById("refresh-btn");
+      if (refreshBtn) {
+        refreshBtn.innerHTML = `<span class="btn-ic">⚡</span><span>Trigger Update</span>`;
+        refreshBtn.title = "Open GitHub Actions to run a fresh snapshot on your phone";
+      }
+    }
+
     document.getElementById("refresh-btn").addEventListener("click", async () => {
+      if (IS_STATIC) {
+        const actionsUrl = (state.staticManifest && state.staticManifest.actions_url) || DEFAULT_ACTIONS_URL;
+        window.open(actionsUrl, "_blank", "noopener");
+        return;
+      }
       const btn = document.getElementById("refresh-btn");
       btn.disabled = true;
       btn.textContent = "⏳ Syncing...";

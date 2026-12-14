@@ -35,7 +35,7 @@ def generate_daily_outputs(
     docs_dir: Path,
     draft_analysis: dict[str, Any] | None = None,
 ) -> dict[str, Path]:
-    """Write reports/daily_brief.md, reports/daily_brief.json, and docs/index.html."""
+    """Write reports/daily_brief.md, reports/daily_brief.json, and docs/brief.html."""
     reports_dir.mkdir(parents=True, exist_ok=True)
     docs_dir.mkdir(parents=True, exist_ok=True)
 
@@ -347,7 +347,7 @@ def generate_daily_outputs(
 </body>
 </html>"""
 
-    html_path = docs_dir / "index.html"
+    html_path = docs_dir / "brief.html"
     html_path.write_text(html_doc, encoding="utf-8")
 
     return {"json": json_path, "md": md_path, "html": html_path}
