@@ -64,6 +64,7 @@ class LeagueSnapshot:
     free_agent_ids: list[str]
     injured_out_keys_by_team: dict[str, set[str]]
     added_at_by_roster: dict[int, dict[str, int]] = field(default_factory=dict)
+    live_week: int = 1
 
     def find_team_by_username(self, username: str) -> TeamState:
         target = username.strip().lower()
@@ -241,7 +242,8 @@ class SleeperClient:
         league = self.get_league(league_id)
         users = self.get_users(league_id)
         rosters = self.get_rosters(league_id)
-        active_week = int(week or state.get("week") or league.get("settings", {}).get("leg") or 1)
+        live_week = int(state.get("week") or league.get("settings", {}).get("leg") or 1)
+        active_week = int(week or live_week)
         matchups = self.get_matchups(league_id, active_week)
         players_db = self.get_players(cache_ttl_hours=cache_ttl_hours)
 
@@ -342,6 +344,7 @@ class SleeperClient:
             free_agent_ids=free_agent_ids,
             injured_out_keys_by_team=injured_out_keys_by_team,
             added_at_by_roster=added_at_by_roster,
+            live_week=live_week,
         )
 
     def get_league_weekly_history(

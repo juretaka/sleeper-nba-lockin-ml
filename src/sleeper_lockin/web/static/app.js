@@ -9,6 +9,8 @@
     leagueId: null,
     user: null,
     week: 0,
+    liveWeek: null,
+    maxWeek: 24,
     bootstrap: null,
     activeTab: "gameday",
     myLocks: {},
@@ -16,6 +18,7 @@
     myRosterId: null,
     oppRosterId: null,
     simBusy: false,
+    gamedaySeq: 0,
     cache: {},
     // Tab-specific UI states
     guideDayIdx: 0,
@@ -418,21 +421,54 @@
     }
   }
 
+  const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+  function formatShortDateRange(startIso, endIso) {
+    if (!startIso || !endIso) return "";
+    const p1 = String(startIso).split("-");
+    const p2 = String(endIso).split("-");
+    if (p1.length !== 3 || p2.length !== 3) return `${startIso}–${endIso}`;
+    const m1 = SHORT_MONTHS[Number(p1[1]) - 1];
+    const d1 = Number(p1[2]);
+    const m2 = SHORT_MONTHS[Number(p2[1]) - 1];
+    const d2 = Number(p2[2]);
+    if (!m1 || !m2 || !d1 || !d2) return `${startIso}–${endIso}`;
+    return m1 === m2 ? `${m1} ${d1}–${d2}` : `${m1} ${d1}–${m2} ${d2}`;
+  }
+
   function applyBootstrapUI(boot) {
     state.bootstrap = boot;
     state.leagueId = boot.league_id;
     state.user = boot.selected_user;
+    state.liveWeek = Number(boot.live_week || boot.week || 1);
+
+    const weeksList = Array.isArray(boot.weeks) && boot.weeks.length
+      ? boot.weeks
+      : Array.from({ length: Math.max(24, Number(boot.playoff_week_start || 22) + 2, Number(boot.week || 1)) }, (_, i) => ({
+          week: i + 1,
+          start: null,
+          end: null,
+          is_live: (i + 1) === state.liveWeek,
+          is_playoff: (i + 1) >= Number(boot.playoff_week_start || 22),
+        }));
+    state.maxWeek = weeksList.reduce((acc, item) => Math.max(acc, Number(item.week || 0)), 24);
+
+    const dateRangeTxt = formatShortDateRange(boot.week_start, boot.week_end);
+    const weekStatusTag = boot.week === state.liveWeek
+      ? "Live"
+      : (boot.week < state.liveWeek ? "Archive" : "Preview");
 
     document.getElementById("league-id-input").value = boot.league_id;
-    document.getElementById("topbar-league-title").textContent = `${boot.league_name} — Week ${boot.week}`;
+    document.getElementById("topbar-league-title").textContent =
+      `${boot.league_name} — Week ${boot.week}${dateRangeTxt ? ` (${dateRangeTxt})` : ""}`;
     const oppTxt = boot.opponent
       ? `vs ${boot.opponent.display_name} (${boot.opponent.wins}-${boot.opponent.losses})`
       : "Bye Week";
     document.getElementById("topbar-matchup-sub").textContent =
-      `${boot.my_team.display_name} (${boot.my_team.wins}-${boot.my_team.losses}) ${oppTxt} • v6 Minutes × Efficiency + Skew DP`;
+      `${boot.my_team.display_name} (${boot.my_team.wins}-${boot.my_team.losses}) ${oppTxt} • ${weekStatusTag} • v6 Minutes × Efficiency + Skew DP`;
 
     document.getElementById("rail-meta-text").innerHTML =
-      `<b>${escapeHtml(boot.league_name)}</b><br>Season ${escapeHtml(boot.season)} • Wk ${boot.week}<br>${boot.num_teams} Teams • PO Wk ${boot.playoff_week_start} (${boot.playoff_teams} teams)`;
+      `<b>${escapeHtml(boot.league_name)}</b><br>Season ${escapeHtml(boot.season)} • Wk ${boot.week} (${weekStatusTag})${dateRangeTxt ? `<br>${escapeHtml(dateRangeTxt)}` : ""}<br>${boot.num_teams} Teams • PO Wk ${boot.playoff_week_start} (${boot.playoff_teams} teams)`;
 
     const sel = document.getElementById("user-select");
     sel.innerHTML = "";
@@ -443,6 +479,26 @@
       if (t.display_name === boot.selected_user) o.selected = true;
       sel.appendChild(o);
     });
+
+    const weekSel = document.getElementById("week-select");
+    if (weekSel) {
+      weekSel.innerHTML = "";
+      weeksList.forEach((w) => {
+        const wn = Number(w.week);
+        const o = document.createElement("option");
+        o.value = String(wn);
+        const range = formatShortDateRange(w.start, w.end);
+        const tag = w.is_live ? " · Live" : (w.is_playoff ? " · PO" : "");
+        o.textContent = `Wk ${wn}${tag}${range ? ` (${range})` : ""}`;
+        if (wn === Number(boot.week)) o.selected = true;
+        weekSel.appendChild(o);
+      });
+      weekSel.value = String(boot.week);
+    }
+    const prevBtn = document.getElementById("week-prev-btn");
+    const nextBtn = document.getElementById("week-next-btn");
+    if (prevBtn) prevBtn.disabled = Number(boot.week) <= 1;
+    if (nextBtn) nextBtn.disabled = Number(boot.week) >= state.maxWeek;
   }
 
   async function initBootstrap() {
@@ -515,7 +571,8 @@
       renderGameDay(state.cache[key]);
       return;
     }
-    if (state.simBusy) return;
+    if (!force && state.simBusy) return;
+    const seq = ++state.gamedaySeq;
     state.simBusy = true;
 
     const view = document.getElementById("view-gameday");
@@ -524,13 +581,14 @@
     const prevPillText = pill ? pill.textContent : "";
     const prevPillClass = pill ? pill.className : "win-pill hidden";
 
-    if (!hasExisting) {
+    if (!hasExisting || force) {
       setSkeleton("gameday");
+      if (pill) pill.textContent = "⏳ Loading...";
     } else {
       if (pill) pill.textContent = "⏳ Updating...";
       view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => { el.disabled = true; });
     }
-    const openStates = hasExisting
+    const openStates = hasExisting && !force
       ? [...view.querySelectorAll("details")].map((d) => d.open)
       : [];
 
@@ -540,6 +598,7 @@
         week: state.week || null,
         user: state.user,
       });
+      if (seq !== state.gamedaySeq) return;
       state.cache[key] = data;
       renderGameDay(data);
       if (openStates.length) {
@@ -548,6 +607,7 @@
         });
       }
     } catch (err) {
+      if (seq !== state.gamedaySeq) return;
       if (pill) {
         pill.textContent = prevPillText || "WIN —";
         pill.className = prevPillClass;
@@ -565,11 +625,13 @@
       showErrorBanner(err.message, () => loadGameDay(true));
       showToast(err.message, true);
     } finally {
-      state.simBusy = false;
-      if (view) {
-        view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => {
-          if (!el.title || !el.title.includes("Auto-locked")) el.disabled = false;
-        });
+      if (seq === state.gamedaySeq) {
+        state.simBusy = false;
+        if (view) {
+          view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => {
+            if (!el.title || !el.title.includes("Auto-locked")) el.disabled = false;
+          });
+        }
       }
     }
   }
@@ -2773,16 +2835,51 @@
         });
     });
 
-    document.getElementById("week-input").addEventListener("change", (e) => {
-      state.week = Math.max(0, Number(e.target.value) || 0);
+    async function selectWeek(targetWeek) {
+      const clamped = Math.max(1, Math.min(state.maxWeek || 26, Math.round(Number(targetWeek) || state.liveWeek || 1)));
+      state.week = (state.liveWeek && clamped === state.liveWeek) ? 0 : clamped;
       state.cache = {};
-      initBootstrap()
-        .then(() => loadTab(state.activeTab, true))
-        .catch((err) => {
-          showErrorBanner(err.message, () => initBootstrap().then(() => loadTab(state.activeTab, true)));
-          showToast(err.message, true);
-        });
-    });
+      state.guideDayIdx = 0;
+      state.compareRosterIds = [];
+
+      const weekSel = document.getElementById("week-select");
+      const prevBtn = document.getElementById("week-prev-btn");
+      const nextBtn = document.getElementById("week-next-btn");
+      if (weekSel) weekSel.disabled = true;
+      if (prevBtn) prevBtn.disabled = true;
+      if (nextBtn) nextBtn.disabled = true;
+      try {
+        await initBootstrap();
+        await loadTab(state.activeTab, true);
+      } catch (err) {
+        showErrorBanner(err.message, () => selectWeek(clamped));
+        showToast(err.message, true);
+      } finally {
+        const curW = Number(state.bootstrap?.week || clamped);
+        if (weekSel) weekSel.disabled = false;
+        if (prevBtn) prevBtn.disabled = curW <= 1;
+        if (nextBtn) nextBtn.disabled = curW >= state.maxWeek;
+      }
+    }
+
+    const weekSelEl = document.getElementById("week-select");
+    if (weekSelEl) {
+      weekSelEl.addEventListener("change", (e) => selectWeek(e.target.value));
+    }
+    const weekPrevEl = document.getElementById("week-prev-btn");
+    if (weekPrevEl) {
+      weekPrevEl.addEventListener("click", () => {
+        const curW = Number(state.bootstrap?.week || state.week || state.liveWeek || 1);
+        if (curW > 1) selectWeek(curW - 1);
+      });
+    }
+    const weekNextEl = document.getElementById("week-next-btn");
+    if (weekNextEl) {
+      weekNextEl.addEventListener("click", () => {
+        const curW = Number(state.bootstrap?.week || state.week || state.liveWeek || 1);
+        if (curW < state.maxWeek) selectWeek(curW + 1);
+      });
+    }
 
     const settingsPop = document.getElementById("settings-popover");
     document.getElementById("settings-btn").addEventListener("click", (e) => {

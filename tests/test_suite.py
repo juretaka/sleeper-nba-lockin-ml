@@ -582,6 +582,10 @@ def test_web_api_endpoints_and_static_assets():
     assert r_boot.status_code == 200
     boot = r_boot.json()
     assert len(boot["teams"]) >= 2
+    assert boot["live_week"] >= 1
+    assert boot["week_start"] and boot["week_end"]
+    assert boot["is_live_week"] is True
+    assert len(boot["weeks"]) >= 24
     user = boot["selected_user"]
     partner = next(t["display_name"] for t in boot["teams"] if t["display_name"] != user)
 
@@ -1413,3 +1417,143 @@ def test_week_done_player_is_swappable_not_auto_locked():
     wk_sched_all_done["completed"] = True
     res_end = analyze_team_week(team, snap, hist_df, wk_sched_all_done, model, n_sims=2000, seed=42)
     assert res_end["plans"]["hart"].status == "FINAL"
+
+
+def test_bootstrap_week_override_preserves_live_week_and_metadata(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from sleeper_lockin.data.sleeper import LeagueSnapshot, TeamState
+    from sleeper_lockin.web import server
+
+    def _fake_bundles(cfg, week):
+        wk = int(week or 9)
+        t1 = TeamState(1, "u1", "Alpha", 5, 3, 0, 1200.0, 1100.0, [], [], [], {}, 1, 0.0)
+        t2 = TeamState(2, "u2", "Beta", 4, 4, 0, 1150.0, 1140.0, [], [], [], {}, 1, 0.0)
+        snap = LeagueSnapshot(
+            league_id="L1",
+            league_name="Test League",
+            season="2026",
+            week=wk,
+            season_start_date="2026-10-20",
+            playoff_week_start=22,
+            playoff_teams=6,
+            num_teams=2,
+            roster_positions=["PG", "SG", "UTIL", "BN"],
+            scoring_settings={"pts": 0.5},
+            teams={1: t1, 2: t2},
+            players_db={},
+            rostered_ids=set(),
+            free_agent_ids=[],
+            injured_out_keys_by_team={},
+            live_week=9,
+        )
+        return snap, pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), "2027-03-15", "2027-04-04"
+
+    monkeypatch.setattr(server, "_load_snapshot_bundles", _fake_bundles)
+    client = TestClient(server.app)
+
+    r9 = client.get("/api/bootstrap")
+    assert r9.status_code == 200
+    b9 = r9.json()
+    assert b9["week"] == 9
+    assert b9["live_week"] == 9
+    assert b9["is_live_week"] is True
+    assert b9["week_start"] == "2026-12-14"
+    assert b9["week_end"] == "2026-12-20"
+    assert len(b9["weeks"]) == 24
+    assert b9["weeks"][8]["is_live"] is True
+    assert b9["weeks"][21]["is_playoff"] is True
+
+    r8 = client.get("/api/bootstrap", params={"week": 8})
+    assert r8.status_code == 200
+    b8 = r8.json()
+    assert b8["week"] == 8
+    assert b8["live_week"] == 9
+    assert b8["is_live_week"] is False
+    assert b8["week_start"] == "2026-12-07"
+    assert b8["week_end"] == "2026-12-13"
+
+
+def test_fresh_week_zero_points_matchup_pipeline():
+    import pytest
+
+    from sleeper_lockin.config import load_config
+    from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
+    from sleeper_lockin.engine.lockin_dp import analyze_matchup
+    from sleeper_lockin.model import LockInHybridModel
+
+    cfg = load_config()
+    if not cfg.model_path.exists():
+        pytest.skip("model_v6 artifact not present")
+    model = LockInHybridModel.load(cfg.model_path)
+
+    players_db = {
+        "a1": PlayerInfo("a1", "Alpha Guard", "alpha guard", "NYK", ("PG", "SG"), None, "ACT"),
+        "b1": PlayerInfo("b1", "Beta Wing", "beta wing", "BOS", ("SF", "PF"), None, "ACT"),
+    }
+    team_a = TeamState(1, "u1", "Alpha", 5, 3, 0, 1200.0, 1100.0, ["a1"], ["a1"], [], {}, 1, 0.0)
+    team_b = TeamState(2, "u2", "Beta", 4, 4, 0, 1150.0, 1160.0, ["b1"], ["b1"], [], {}, 1, 0.0)
+    snap = LeagueSnapshot(
+        league_id="L1",
+        league_name="Test",
+        season="2026",
+        week=9,
+        season_start_date="2026-10-20",
+        playoff_week_start=22,
+        playoff_teams=6,
+        num_teams=2,
+        roster_positions=["PG", "SF", "UTIL", "BN"],
+        scoring_settings={"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5},
+        teams={1: team_a, 2: team_b},
+        players_db=players_db,
+        rostered_ids={"a1", "b1"},
+        free_agent_ids=[],
+        injured_out_keys_by_team={},
+        live_week=9,
+    )
+    hist_df = pd.DataFrame([
+        {"game_id": "h1", "game_date": "2026-12-10", "season": 2026, "player_id": "a1", "player_name": "Alpha Guard", "player_key": "alpha guard", "team": "NYK", "opponent": "MIA", "home": 1.0, "minutes": 32, "pts": 22, "reb": 4, "ast": 7, "stl": 1, "blk": 0, "fg3m": 2, "tov": 2, "fgm": 8, "fga": 17, "ftm": 4, "fta": 5, "pos_bucket": "G", "starter": 1, "vegas_total": 222.0, "team_spread": -3.0},
+        {"game_id": "h2", "game_date": "2026-12-10", "season": 2026, "player_id": "b1", "player_name": "Beta Wing", "player_key": "beta wing", "team": "BOS", "opponent": "ORL", "home": 1.0, "minutes": 33, "pts": 20, "reb": 6, "ast": 4, "stl": 1, "blk": 1, "fg3m": 2, "tov": 2, "fgm": 7, "fga": 16, "ftm": 4, "fta": 5, "pos_bucket": "F", "starter": 1, "vegas_total": 220.0, "team_spread": -4.0},
+    ])
+    wk_sched = pd.DataFrame([
+        {"game_id": "w9_1", "game_date": pd.Timestamp("2026-12-14"), "team": "NYK", "opponent": "HOU", "home": 0.0, "completed": False, "is_nba_cup": False, "vegas_total": 221.0, "team_spread": 2.0},
+        {"game_id": "w9_2", "game_date": pd.Timestamp("2026-12-16"), "team": "NYK", "opponent": "NOP", "home": 0.0, "completed": False, "is_nba_cup": False, "vegas_total": 225.0, "team_spread": -4.0},
+        {"game_id": "w9_3", "game_date": pd.Timestamp("2026-12-14"), "team": "BOS", "opponent": "WAS", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 223.0, "team_spread": -8.0},
+        {"game_id": "w9_4", "game_date": pd.Timestamp("2026-12-17"), "team": "BOS", "opponent": "CLE", "home": 0.0, "completed": False, "is_nba_cup": False, "vegas_total": 219.0, "team_spread": 1.0},
+    ])
+
+    mu = analyze_matchup(team_a, team_b, snap, hist_df, wk_sched, model, n_sims=2000, seed=42)
+    assert 0.0 <= mu["win_prob"] <= 1.0
+    assert len(mu["decisions"]) == 1
+    assert mu["decisions"][0]["recommendation"] == "UPCOMING"
+    assert mu["holistic_plans"] == []
+    pa = mu["my"]["plans"]["a1"]
+    assert pa.status == "UPCOMING"
+    assert len(pa.remaining_games) == 2
+    assert pa.ev_cutoff_next is not None and pa.ev_cutoff_next > 0.0
+
+
+def test_refresh_clears_schedule_and_players_caches(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from fastapi.testclient import TestClient
+
+    from sleeper_lockin.web import server
+
+    sched_file = tmp_path / "sched_wk_9.parquet"
+    players_file = tmp_path / "players_nba.json"
+    sched_file.write_bytes(b"dummy")
+    players_file.write_text("{}", encoding="utf-8")
+
+    fake_cfg = SimpleNamespace(
+        cache_dir=tmp_path,
+        game_logs_25_26_path=tmp_path / "missing_25_26.parquet",
+    )
+    monkeypatch.setattr(server, "_get_cfg", lambda league_id=None, user=None: fake_cfg)
+    monkeypatch.setattr(server, "run_fetch_data", lambda cfg, include_prev_season=True: {"2026-27": 10})
+
+    client = TestClient(server.app)
+    res = client.post("/api/refresh")
+    assert res.status_code == 200
+    assert res.json()["status"] == "ok"
+    assert not sched_file.exists()
+    assert not players_file.exists()

@@ -260,6 +260,44 @@ html, body {
 
 .ctrl-num { width: 44px; font-family: var(--font-mono); text-align: center; }
 
+.week-ctrl { gap: 4px; padding: 3px 6px; }
+.week-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.55);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.week-step-btn:hover:not(:disabled) {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #E0F2FE;
+}
+.week-step-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.week-select {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  max-width: 252px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.week-select:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
 .field-input {
   width: 100%;
   background: var(--bg-canvas);
@@ -1418,5 +1456,7 @@ html, body {
   .hero-grid { grid-template-columns: 1fr; }
   .two-col, .two-col-wide { grid-template-columns: 1fr; }
   .topbar { padding: 10px 14px; }
+  .topbar-controls { gap: 6px; }
+  .week-select { max-width: 160px; }
   .main-content { padding: 14px 12px 36px; }
 }

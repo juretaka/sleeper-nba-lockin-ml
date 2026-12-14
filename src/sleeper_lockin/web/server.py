@@ -513,12 +513,32 @@ def create_app() -> FastAPI:
         except Exception:
             my_team = teams_sorted[0]
         opp_team = snap.find_opponent(my_team.roster_id)
+        live_wk = int(getattr(snap, "live_week", snap.week) or snap.week)
+        wk_start, wk_end = get_week_date_bounds(snap.season_start_date, snap.week)
+        max_week = max(24, int(snap.playoff_week_start) + 2, live_wk, int(snap.week))
+        weeks = []
+        for w in range(1, max_week + 1):
+            ws, we = get_week_date_bounds(snap.season_start_date, w)
+            weeks.append(
+                {
+                    "week": w,
+                    "start": ws,
+                    "end": we,
+                    "is_live": w == live_wk,
+                    "is_playoff": w >= snap.playoff_week_start,
+                }
+            )
         return _sanitize(
             {
                 "league_id": snap.league_id,
                 "league_name": snap.league_name,
                 "season": snap.season,
                 "week": snap.week,
+                "live_week": live_wk,
+                "week_start": wk_start,
+                "week_end": wk_end,
+                "is_live_week": snap.week == live_wk,
+                "weeks": weeks,
                 "num_teams": snap.num_teams,
                 "playoff_week_start": snap.playoff_week_start,
                 "playoff_teams": snap.playoff_teams,
@@ -1328,6 +1348,7 @@ def create_app() -> FastAPI:
         if cfg.cache_dir.exists():
             for p in cfg.cache_dir.glob("sched_wk_*.parquet"):
                 p.unlink(missing_ok=True)
+            (cfg.cache_dir / "players_nba.json").unlink(missing_ok=True)
         clear_caches()
         return _sanitize({"status": "ok", "counts": counts})
 
