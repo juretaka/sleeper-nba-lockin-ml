@@ -1,13 +1,13 @@
 {
   "version": "v6",
-  "trained_at_utc": "2026-12-11T20:06:14.499224+00:00",
-  "n_training_rows": 32338,
+  "trained_at_utc": "2026-12-15T09:16:06.686472+00:00",
+  "n_training_rows": 32895,
   "seasons": [
     2025,
     2026
   ],
   "date_min": "2025-10-24",
-  "date_max": "2026-12-10",
+  "date_max": "2026-12-14",
   "features": [
     "season_avg_fpts",
     "star_hinge_24",
@@ -39,9 +39,9 @@
     "opp_rim_protector_out"
   ],
   "tier_scales": {
-    "0": 1.0302,
-    "1": 1.0209,
-    "2": 1.0451,
-    "3": 1.1444
+    "0": 1.0225,
+    "1": 1.0077,
+    "2": 1.0373,
+    "3": 1.1618
   }
 }
