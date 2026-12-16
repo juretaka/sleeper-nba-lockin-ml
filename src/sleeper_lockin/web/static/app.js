@@ -494,7 +494,7 @@
   }
 
   async function apiGet(url, opts = {}) {
-    const timeoutMs = opts.timeoutMs ?? 25000;
+    const timeoutMs = opts.timeoutMs ?? 90000;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     const pKey = opts.progressKey ?? _profileKeyFromUrl(url);
@@ -526,7 +526,7 @@
       clearErrorBanner();
       return evaluateTradeStatic(body || {}, rosData);
     }
-    const timeoutMs = opts.timeoutMs ?? 25000;
+    const timeoutMs = opts.timeoutMs ?? 90000;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     const pKey = opts.progressKey ?? _profileKeyFromUrl(url);
@@ -1235,6 +1235,10 @@
         </div>
         <div id="gd-opp-table"></div>
         <div class="chart-card"><div id="gd-dist-chart" class="chart-box"></div></div>
+        <div class="chart-card" style="margin-top:14px;">
+          <div id="gd-traj-chart" class="chart-box"></div>
+          <div id="gd-traj-breakdown"></div>
+        </div>
       ` : ""}
 
       <details class="pro-details">
@@ -1245,7 +1249,13 @@
     `;
 
     Charts.renderWinGauge("#gd-gauge", data.win_prob, data.win_prob_low, data.win_prob_high, data.margin_sd);
-    if (data.opp) Charts.plotMatchupDist("gd-dist-chart", data);
+    if (data.opp) {
+      Charts.plotMatchupDist("gd-dist-chart", data);
+      if (data.win_trajectory) {
+        Charts.plotWinTrajectory("gd-traj-chart", data.win_trajectory);
+        renderTrajectoryBreakdown("gd-traj-breakdown", data.win_trajectory);
+      }
+    }
 
     view.querySelectorAll(".sim-lock-btn, .slot-chip-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1405,6 +1415,37 @@
     renderMatchups(data);
   }
 
+  function renderTrajectoryBreakdown(containerId, traj) {
+    const el = document.getElementById(containerId);
+    if (!el || !traj || !Array.isArray(traj.points)) return;
+    const dayCols = traj.points
+      .filter((p) => p.phase === "past" || p.phase === "future")
+      .map((p) => {
+        const wpPct = (Number(p.win_prob || 0) * 100).toFixed(1);
+        const dTxt = p.phase === "past"
+          ? `<span class="${p.day_delta_pct >= 0 ? "kpi-pos" : "kpi-neg"}">${p.day_delta_pct >= 0 ? "+" : ""}${p.day_delta_pct}%</span>`
+          : `<span class="muted">±${Number(p.remaining_sd || 0).toFixed(1)} SD</span>`;
+        const contribs = (p.contributors || []).slice(0, 4).map((c) => {
+          const rowStyle = 'style="display:flex;justify-content:space-between;align-items:center;gap:6px;"';
+          if (c.is_past) {
+            const cls = c.win_pct_delta >= 0 ? "kpi-pos" : "kpi-neg";
+            const sgn = c.win_pct_delta >= 0 ? "+" : "";
+            return `<div class="traj-contrib" ${rowStyle}><span>${escapeHtml(c.player_name)} <span class="muted">(${c.actual})</span></span><b class="${cls}">${sgn}${c.win_pct_delta.toFixed(1)}%</b></div>`;
+          }
+          return `<div class="traj-contrib" ${rowStyle}><span>${escapeHtml(c.player_name)} <span class="muted">(${c.proj})</span></span><span class="badge badge-slate">±${c.win_pct_swing.toFixed(1)}%</span></div>`;
+        }).join("");
+        return `
+          <div class="glass-card" style="padding:10px 12px;min-width:170px;flex:1 1 180px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+              <b>${escapeHtml(p.label)}</b>
+              <span>${wpPct}% · ${dTxt}</span>
+            </div>
+            <div style="font-size:11px;display:flex;flex-direction:column;gap:3px;">${contribs || `<span class="muted">No games</span>`}</div>
+          </div>`;
+      }).join("");
+    el.innerHTML = `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;">${dayCols}</div>`;
+  }
+
   function renderMatchups(data) {
     const view = document.getElementById("view-matchups");
     const teamsMap = data.teams || {};
@@ -1454,10 +1495,14 @@
           <div class="mu-prob-bar"><div class="mu-prob-fill" style="width:${wpA.toFixed(1)}%"></div></div>
           <div class="mu-card-foot">
             <span>Proj Margin: <b class="mono">${mSign}${Number(m.margin_mean).toFixed(1)}</b> (SD ±${Number(m.margin_sd).toFixed(1)})</span>
-            <button class="btn btn-sm inspect-mu-btn" data-ra="${m.team_a.roster_id}" data-rb="${m.team_b.roster_id}">🔍 Compare Matchup</button>
+            <button class="btn btn-sm inspect-mu-btn" data-mid="${m.matchup_id}" data-ra="${m.team_a.roster_id}" data-rb="${m.team_b.roster_id}">🔍 Compare Matchup</button>
           </div>
         </div>`;
     }).join("");
+
+    const muSelectOpts = matchups.map((m, idx) =>
+      `<option value="${idx}">${m.is_my_matchup ? "★ " : ""}${escapeHtml(m.team_a.display_name)} vs ${escapeHtml(m.team_b.display_name)} (${(Number(m.win_prob_a || 0.5) * 100).toFixed(1)}%)</option>`
+    ).join("");
 
     view.innerHTML = `
       <div class="section-header">
@@ -1467,6 +1512,20 @@
         </div>
       </div>
       <div class="matchups-grid">${muCardsHtml || `<div class="glass-card muted">No H2H pairings found for this week.</div>`}</div>
+
+      ${matchups.length ? `
+        <div class="section-header" style="margin-top:16px;">
+          <div>
+            <div class="section-title">Weekly Win% Trajectory &amp; Player Impact</div>
+            <div class="section-sub">Day-by-day Win% swings, remaining variability decay (±SD), and top player contributors for any matchup</div>
+          </div>
+          <select id="mu-traj-select" class="input-select" style="max-width:340px;">${muSelectOpts}</select>
+        </div>
+        <div class="chart-card">
+          <div id="mu-traj-chart" class="chart-box"></div>
+          <div id="mu-traj-breakdown"></div>
+        </div>
+      ` : ""}
 
       <div id="mu-compare-anchor" class="section-header">
         <div>
@@ -1495,6 +1554,19 @@
       <div id="mu-leaderboard-table"></div>
       ${renderMethodologyHtml("matchups")}
     `;
+
+    const trajSel = document.getElementById("mu-traj-select");
+    function renderSelectedTraj(idx) {
+      const m = matchups[idx];
+      if (m && m.win_trajectory) {
+        Charts.plotWinTrajectory("mu-traj-chart", m.win_trajectory);
+        renderTrajectoryBreakdown("mu-traj-breakdown", m.win_trajectory);
+      }
+    }
+    if (trajSel && matchups.length) {
+      renderSelectedTraj(0);
+      trajSel.addEventListener("change", () => renderSelectedTraj(Number(trajSel.value)));
+    }
 
     function renderCompareSection() {
       const selectedIds = state.compareRosterIds.filter((id) => validIds.has(id));

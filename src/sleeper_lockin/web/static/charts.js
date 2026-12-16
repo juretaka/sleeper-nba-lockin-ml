@@ -159,8 +159,53 @@
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
   }
 
+  function _renderDistSvg(el, matchup, cMy, cOpp, minX, maxX, titleText) {
+    if (!el) return;
+    const W = 900, H = 280, ml = 54, mr = 24, mt = 48, mb = 38;
+    const pw = W - ml - mr, ph = H - mt - mb;
+    const maxY = Math.max(0.5, ...cMy.y, ...cOpp.y) * 1.12;
+    const sx = (v) => ml + ((v - minX) / Math.max(1, maxX - minX)) * pw;
+    const sy = (v) => mt + ph - (v / maxY) * ph;
+    const poly = (c) => {
+      const pts = c.x.map((xv, i) => `${sx(xv).toFixed(1)},${sy(c.y[i]).toFixed(1)}`).join(" ");
+      const area = `${sx(c.x[0]).toFixed(1)},${(mt + ph).toFixed(1)} ${pts} ${sx(c.x[c.x.length - 1]).toFixed(1)},${(mt + ph).toFixed(1)}`;
+      return { pts, area };
+    };
+    const pMy = poly(cMy), pOpp = poly(cOpp);
+    const xTicks = 5;
+    let gridHtml = "";
+    for (let i = 0; i <= xTicks; i++) {
+      const xv = minX + (i / xTicks) * (maxX - minX);
+      const px = sx(xv);
+      gridHtml += `<line x1="${px.toFixed(1)}" y1="${mt}" x2="${px.toFixed(1)}" y2="${mt + ph}" stroke="rgba(148,163,184,0.10)" />`;
+      gridHtml += `<text x="${px.toFixed(1)}" y="${H - 14}" text-anchor="middle" fill="#94A3B8" font-size="11">${xv.toFixed(0)}</text>`;
+    }
+    const myMx = sx(Number(matchup.my.mean || 0)), oppMx = sx(Number(matchup.opp.mean || 0));
+    el.innerHTML = `
+      <div style="width:100%;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+          <b style="font-size:13.5px;color:#F1F5F9;">${titleText}</b>
+          <div style="display:flex;gap:14px;font-size:11.5px;color:#CBD5E1;">
+            <span><span style="color:#38BDF8;">●</span> ${matchup.my.display_name} (${Number(matchup.my.mean).toFixed(1)} · P10–90 ${Number(matchup.my.p10).toFixed(0)}–${Number(matchup.my.p90).toFixed(0)})</span>
+            <span><span style="color:#F97316;">●</span> ${matchup.opp.display_name} (${Number(matchup.opp.mean).toFixed(1)} · P10–90 ${Number(matchup.opp.p10).toFixed(0)}–${Number(matchup.opp.p90).toFixed(0)})</span>
+          </div>
+        </div>
+        <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:rgba(11,17,32,0.48);border-radius:8px;">
+          ${gridHtml}
+          <polygon points="${pOpp.area}" fill="rgba(249,115,22,0.16)" />
+          <polyline points="${pOpp.pts}" fill="none" stroke="#F97316" stroke-width="2.4" />
+          <polygon points="${pMy.area}" fill="rgba(56,189,248,0.22)" />
+          <polyline points="${pMy.pts}" fill="none" stroke="#38BDF8" stroke-width="2.6" />
+          <line x1="${myMx.toFixed(1)}" y1="${mt}" x2="${myMx.toFixed(1)}" y2="${mt + ph}" stroke="#38BDF8" stroke-width="1.6" stroke-dasharray="5,4" />
+          <line x1="${oppMx.toFixed(1)}" y1="${mt}" x2="${oppMx.toFixed(1)}" y2="${mt + ph}" stroke="#F97316" stroke-width="1.6" stroke-dasharray="5,4" />
+          <text x="${W / 2}" y="${H - 2}" text-anchor="middle" fill="#94A3B8" font-size="11">Final Weekly FPTS</text>
+        </svg>
+      </div>`;
+  }
+
   function plotMatchupDist(elId, matchup) {
-    if (!global.Plotly || !matchup.opp) return;
+    const el = document.getElementById(elId);
+    if (!el || !matchup.opp) return;
     const allPts = [...(matchup.my.draws || []), ...(matchup.opp.draws || [])].map(Number).filter(Number.isFinite);
     const minX = allPts.length ? Math.min(...allPts) - 10 : 120;
     const maxX = allPts.length ? Math.max(...allPts) + 10 : 280;
@@ -168,6 +213,11 @@
     const cOpp = computeDensityCurve(matchup.opp.draws, minX, maxX);
     const wpTxt = matchup.win_prob != null ? ` · ${(matchup.win_prob * 100).toFixed(1)}% Win Odds` : "";
     const mTxt = matchup.margin_mean != null ? ` (${matchup.margin_mean >= 0 ? "+" : ""}${Number(matchup.margin_mean).toFixed(1)} Margin)` : "";
+    const titleText = `Simulated Score Distributions (40k Trials)${wpTxt}${mTxt}`;
+    if (!global.Plotly) {
+      _renderDistSvg(el, matchup, cMy, cOpp, minX, maxX, titleText);
+      return;
+    }
 
     const traces = [
       {
@@ -194,7 +244,7 @@
       },
     ];
     const layout = makeLayout({
-      title: { text: `Simulated Score Distributions (40k Trials)${wpTxt}${mTxt}`, font: { size: 14, color: "#F1F5F9" }, x: 0.02 },
+      title: { text: titleText, font: { size: 14, color: "#F1F5F9" }, x: 0.02 },
       xaxis: { type: "linear", title: "Final Weekly FPTS" },
       yaxis: { type: "linear", title: "Probability Density (%)" },
       height: 310,
@@ -568,10 +618,254 @@
     }), PLOTLY_CFG);
   }
 
+  function _renderTrajectorySvg(el, traj) {
+    const pts = traj.points;
+    const W = 900, H = 310, ml = 48, mr = 54, mt = 36, mb = 36;
+    const pw = W - ml - mr, ph = H - mt - mb;
+    const n = pts.length;
+    const sx = (i) => ml + (n <= 1 ? pw / 2 : (i / (n - 1)) * pw);
+    const sy = (pct) => mt + ph - (Math.max(0, Math.min(100, pct)) / 100) * ph;
+    const maxSd = Math.max(5, ...pts.map((p) => Number(p.remaining_sd || 0))) * 1.15;
+    const sySd = (sd) => mt + ph - (Math.max(0, sd) / maxSd) * ph;
+
+    let topFutIdx = -1, topFutSwing = 0;
+    pts.forEach((p, idx) => {
+      if (p.phase === "future" && p.highlight && p.highlight.win_pct_swing > topFutSwing) {
+        topFutSwing = p.highlight.win_pct_swing;
+        topFutIdx = idx;
+      }
+    });
+
+    const p10Poly = [
+      ...pts.map((p, i) => `${sx(i).toFixed(1)},${sy(Number(p.win_prob_p90 ?? p.win_prob) * 100).toFixed(1)}`),
+      ...[...pts].reverse().map((p, i) => `${sx(n - 1 - i).toFixed(1)},${sy(Number(p.win_prob_p10 ?? p.win_prob) * 100).toFixed(1)}`),
+    ].join(" ");
+    const p25Poly = [
+      ...pts.map((p, i) => `${sx(i).toFixed(1)},${sy(Number(p.win_prob_p75 ?? p.win_prob) * 100).toFixed(1)}`),
+      ...[...pts].reverse().map((p, i) => `${sx(n - 1 - i).toFixed(1)},${sy(Number(p.win_prob_p25 ?? p.win_prob) * 100).toFixed(1)}`),
+    ].join(" ");
+    const linePts = pts.map((p, i) => `${sx(i).toFixed(1)},${sy(Number(p.win_prob) * 100).toFixed(1)}`).join(" ");
+
+    const barW = Math.max(14, Math.min(34, (pw / Math.max(1, n)) * 0.45));
+    const bars = pts.map((p, i) => {
+      const sd = Number(p.remaining_sd || 0);
+      const yTop = sySd(sd);
+      const bh = Math.max(0, mt + ph - yTop);
+      return `<rect x="${(sx(i) - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" fill="rgba(168,85,247,0.22)" stroke="rgba(168,85,247,0.55)" rx="2" />`;
+    }).join("");
+
+    const nowIdx = pts.findIndex((p) => p.phase === "now");
+    const nowLine = nowIdx >= 0
+      ? `<line x1="${sx(nowIdx).toFixed(1)}" y1="${mt}" x2="${sx(nowIdx).toFixed(1)}" y2="${mt + ph}" stroke="rgba(248,250,252,0.4)" stroke-width="1.5" stroke-dasharray="5,4" />`
+      : "";
+
+    const dots = pts.map((p, i) => {
+      const cx = sx(i), cy = sy(Number(p.win_prob) * 100);
+      let col = "#38BDF8", r = 4.5;
+      if (p.phase === "now") { col = "#F8FAFC"; r = 5.5; }
+      else if (p.highlight && p.highlight.is_past) { col = p.highlight.win_pct_delta >= 0 ? "#10B981" : "#F43F5E"; r = 6; }
+      else if (p.highlight && i === topFutIdx) { col = "#F59E0B"; r = 6; }
+      let ann = "";
+      if (p.highlight && (p.phase !== "future" || i === topFutIdx)) {
+        const h = p.highlight;
+        const txt = h.is_past
+          ? `${h.player_name.split(" ").slice(-1)[0]} ${h.actual} (${h.win_pct_delta >= 0 ? "+" : ""}${h.win_pct_delta.toFixed(1)}%)`
+          : `Peak: ${h.player_name.split(" ").slice(-1)[0]} (±${h.win_pct_swing.toFixed(1)}%)`;
+        const ty = cy > mt + ph * 0.6 ? cy - 14 : cy + 18;
+        ann = `<text x="${cx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="middle" fill="#F1F5F9" font-size="10.5" font-weight="600">${txt}</text>`;
+      }
+      return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r}" fill="${col}" stroke="#0F172A" stroke-width="1.5"><title>${p.label}: ${(Number(p.win_prob) * 100).toFixed(1)}% Win% | ±${Number(p.remaining_sd || 0).toFixed(1)} SD</title></circle>${ann}`;
+    }).join("");
+
+    const xLbls = pts.map((p, i) => `<text x="${sx(i).toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="#94A3B8" font-size="10.5">${p.label}</text>`).join("");
+    const yLbls = [0, 25, 50, 75, 100].map((v) => {
+      const yy = sy(v);
+      return `<line x1="${ml}" y1="${yy.toFixed(1)}" x2="${W - mr}" y2="${yy.toFixed(1)}" stroke="rgba(148,163,184,${v === 50 ? 0.32 : 0.09})" ${v === 50 ? 'stroke-dasharray="4,4"' : ""} /><text x="${ml - 8}" y="${(yy + 3).toFixed(1)}" text-anchor="end" fill="#94A3B8" font-size="10">${v}%</text>`;
+    }).join("");
+
+    el.innerHTML = `
+      <div style="width:100%;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+          <b style="font-size:13.5px;color:#F1F5F9;">${traj.team_a} vs ${traj.team_b} — Weekly Win% Trajectory &amp; Variability Decay</b>
+          <div style="display:flex;gap:12px;font-size:11px;color:#CBD5E1;">
+            <span><span style="color:#38BDF8;">●</span> Win%</span>
+            <span><span style="color:rgba(56,189,248,0.6);">■</span> P10–90 / P25–75</span>
+            <span><span style="color:#C084FC;">■</span> Remaining ±SD</span>
+          </div>
+        </div>
+        <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:rgba(11,17,32,0.48);border-radius:8px;">
+          ${yLbls}
+          <polygon points="${p10Poly}" fill="rgba(56,189,248,0.09)" />
+          <polygon points="${p25Poly}" fill="rgba(56,189,248,0.22)" />
+          ${bars}
+          ${nowLine}
+          <polyline points="${linePts}" fill="none" stroke="#38BDF8" stroke-width="2.8" />
+          ${dots}
+          ${xLbls}
+        </svg>
+      </div>`;
+  }
+
+  function plotWinTrajectory(elId, traj) {
+    const el = document.getElementById(elId);
+    if (!el || !traj || !Array.isArray(traj.points) || !traj.points.length) return;
+    if (!global.Plotly) {
+      _renderTrajectorySvg(el, traj);
+      return;
+    }
+    const pts = traj.points;
+    const x = pts.map((p) => p.label);
+    const wp = pts.map((p) => Number(p.win_prob || 0) * 100);
+    const p10 = pts.map((p) => Number(p.win_prob_p10 ?? p.win_prob ?? 0) * 100);
+    const p25 = pts.map((p) => Number(p.win_prob_p25 ?? p.win_prob ?? 0) * 100);
+    const p75 = pts.map((p) => Number(p.win_prob_p75 ?? p.win_prob ?? 0) * 100);
+    const p90 = pts.map((p) => Number(p.win_prob_p90 ?? p.win_prob ?? 0) * 100);
+    const remSd = pts.map((p) => Number(p.remaining_sd ?? 0));
+
+    const hoverText = pts.map((p) => {
+      const lines = [
+        `<b>${p.label}</b> (${p.phase === "past" ? "Resolved" : (p.phase === "future" ? "Projected" : p.phase.toUpperCase())})`,
+        `Win%: <b>${(Number(p.win_prob || 0) * 100).toFixed(1)}%</b>` + (p.phase === "past" ? ` (Day Δ: ${p.day_delta_pct >= 0 ? "+" : ""}${p.day_delta_pct}%)` : ""),
+        `Remaining Variability: <b>±${Number(p.remaining_sd || 0).toFixed(1)} pts</b>`,
+      ];
+      if (Array.isArray(p.contributors) && p.contributors.length) {
+        lines.push("<br><b>Top Player Impacts:</b>");
+        p.contributors.slice(0, 4).forEach((c) => {
+          if (c.is_past) {
+            const sgn = c.win_pct_delta >= 0 ? "+" : "";
+            lines.push(`• ${c.player_name} (${c.side}): ${c.actual} pts → <b>${sgn}${c.win_pct_delta.toFixed(1)}%</b>`);
+          } else {
+            lines.push(`• ${c.player_name} (${c.side}): proj ${c.proj} (±${c.win_pct_swing.toFixed(1)}% swing)`);
+          }
+        });
+      }
+      return lines.join("<br>");
+    });
+
+    const traces = [
+      {
+        x, y: p90, type: "scatter", mode: "lines", line: { width: 0 },
+        showlegend: false, hoverinfo: "skip",
+      },
+      {
+        x, y: p10, type: "scatter", mode: "lines", fill: "tonexty",
+        fillcolor: "rgba(56, 189, 248, 0.09)", line: { width: 0 },
+        name: "P10–P90 Win% Band", hoverinfo: "skip",
+      },
+      {
+        x, y: p75, type: "scatter", mode: "lines", line: { width: 0 },
+        showlegend: false, hoverinfo: "skip",
+      },
+      {
+        x, y: p25, type: "scatter", mode: "lines", fill: "tonexty",
+        fillcolor: "rgba(56, 189, 248, 0.22)", line: { width: 0 },
+        name: "P25–P75 Win% Band", hoverinfo: "skip",
+      },
+      {
+        x, y: remSd, type: "bar", yaxis: "y2",
+        name: "Remaining Variability (±SD pts)",
+        marker: { color: "rgba(168, 85, 247, 0.24)", line: { color: "rgba(168, 85, 247, 0.55)", width: 1 } },
+        hovertemplate: "%{x}<br>Remaining SD: ±%{y:.1f} pts<extra></extra>",
+      },
+      {
+        x, y: wp, type: "scatter", mode: "lines+markers",
+        name: `${traj.team_a} Win%`,
+        line: { color: "#38BDF8", width: 3 },
+        marker: {
+          size: pts.map((p) => (p.highlight ? 11 : (p.phase === "now" ? 10 : 7))),
+          color: pts.map((p) => {
+            if (p.phase === "now") return "#F8FAFC";
+            if (p.highlight && p.highlight.is_past) return p.highlight.win_pct_delta >= 0 ? "#10B981" : "#F43F5E";
+            if (p.highlight) return "#F59E0B";
+            return "#38BDF8";
+          }),
+          line: { color: "#0F172A", width: 1.5 },
+        },
+        text: hoverText,
+        hoverinfo: "text",
+      },
+    ];
+
+    const annotations = [];
+    // Find the single highest-swing future day so we don't crowd every future day with overlapping labels
+    let topFutIdx = -1;
+    let topFutSwing = 0;
+    pts.forEach((p, idx) => {
+      if (p.phase === "future" && p.highlight && p.highlight.win_pct_swing > topFutSwing) {
+        topFutSwing = p.highlight.win_pct_swing;
+        topFutIdx = idx;
+      }
+    });
+    pts.forEach((p, idx) => {
+      if (!p.highlight) return;
+      if (p.phase === "future" && idx !== topFutIdx) return;
+      const h = p.highlight;
+      const lbl = h.is_past
+        ? `${h.player_name.split(" ").slice(-1)[0]} ${h.actual} (${h.win_pct_delta >= 0 ? "+" : ""}${h.win_pct_delta.toFixed(1)}%)`
+        : `Peak Swing: ${h.player_name.split(" ").slice(-1)[0]} (±${h.win_pct_swing.toFixed(1)}%)`;
+      annotations.push({
+        x: p.label,
+        y: wp[idx],
+        text: lbl,
+        showarrow: true,
+        arrowhead: 2,
+        arrowsize: 0.8,
+        arrowcolor: h.is_past ? (h.win_pct_delta >= 0 ? "#10B981" : "#F43F5E") : "#F59E0B",
+        ax: 0,
+        ay: wp[idx] > 65 ? 30 : -32,
+        font: { size: 10, color: "#F1F5F9" },
+        bgcolor: "rgba(15, 23, 42, 0.88)",
+        bordercolor: "rgba(148, 163, 184, 0.3)",
+        borderwidth: 1,
+        borderpad: 3,
+      });
+    });
+
+    const shapes = [
+      {
+        type: "line", xref: "paper", x0: 0, x1: 1, yref: "y", y0: 50, y1: 50,
+        line: { color: "rgba(148, 163, 184, 0.35)", width: 1.2, dash: "dot" },
+      },
+    ];
+    const nowIdx = pts.findIndex((p) => p.phase === "now");
+    if (nowIdx >= 0) {
+      shapes.push({
+        type: "line", xref: "x", x0: pts[nowIdx].label, x1: pts[nowIdx].label,
+        yref: "paper", y0: 0, y1: 1,
+        line: { color: "rgba(248, 250, 252, 0.35)", width: 1.5, dash: "dash" },
+      });
+    }
+
+    global.Plotly.newPlot(elId, traces, makeLayout({
+      title: {
+        text: `${traj.team_a} vs ${traj.team_b} — Weekly Win% Trajectory & Variability Decay`,
+        font: { size: 14, color: "#F1F5F9" },
+        x: 0.02,
+      },
+      xaxis: { type: "category", title: "" },
+      yaxis: { type: "linear", title: "Win Probability (%)", range: [0, 102] },
+      yaxis2: {
+        title: "Remaining Variability (±SD pts)",
+        overlaying: "y",
+        side: "right",
+        rangemode: "tozero",
+        showgrid: false,
+        automargin: true,
+        font: { color: "#C084FC" },
+      },
+      shapes,
+      annotations,
+      height: 350,
+      margin: { t: 74, b: 42, l: 52, r: 58 },
+      legend: { orientation: "h", y: 1.02, yanchor: "bottom", x: 1, xanchor: "right" },
+    }), PLOTLY_CFG);
+  }
+
   global.ProCharts = {
     renderWinGauge,
     plotMatchupDist,
     plotMultiTeamDist,
+    plotWinTrajectory,
     plotPosComparison,
     plotPowerOdds,
     plotHistoryTrajectory,

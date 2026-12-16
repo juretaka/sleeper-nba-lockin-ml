@@ -197,6 +197,7 @@ def fetch_scoreboard(date_str: str) -> list[dict[str, Any]]:
             {
                 "game_id": str(ev["id"]),
                 "game_date": date_str,
+                "tipoff_utc": str(ev.get("date") or ""),
                 "home_team": home_team,
                 "away_team": away_team,
                 "completed": bool(status_type.get("completed", False)),
@@ -409,7 +410,7 @@ def fetch_schedule_range(
         age_hours = (time.time() - cache_path.stat().st_mtime) / 3600.0
         if age_hours < cache_ttl_hours:
             df_cached = pd.read_parquet(cache_path)
-            if {"vegas_total", "team_spread"}.issubset(set(df_cached.columns)):
+            if {"vegas_total", "team_spread", "tipoff_utc"}.issubset(set(df_cached.columns)):
                 df_cached["game_date"] = pd.to_datetime(df_cached["game_date"])
                 return df_cached
 
@@ -424,10 +425,12 @@ def fetch_schedule_range(
     for g in games:
         vt = float(g.get("vegas_total", 226.0))
         hsp = float(g.get("home_spread", 0.0))
+        tip_utc = str(g.get("tipoff_utc") or "")
         team_rows.append(
             {
                 "game_id": g["game_id"],
                 "game_date": g["game_date"],
+                "tipoff_utc": tip_utc,
                 "team": g["home_team"],
                 "opponent": g["away_team"],
                 "home": 1.0,
@@ -442,6 +445,7 @@ def fetch_schedule_range(
             {
                 "game_id": g["game_id"],
                 "game_date": g["game_date"],
+                "tipoff_utc": tip_utc,
                 "team": g["away_team"],
                 "opponent": g["home_team"],
                 "home": 0.0,

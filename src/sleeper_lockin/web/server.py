@@ -26,6 +26,7 @@ from sleeper_lockin.engine.draft_analyzer import analyze_draft
 from sleeper_lockin.engine.lockin_dp import (
     analyze_league_week,
     analyze_matchup,
+    compute_weekly_win_trajectory,
     eligible_slots_for_player,
 )
 from sleeper_lockin.engine.manager_history import analyze_manager_history
@@ -290,7 +291,7 @@ def _load_snapshot_bundles(cfg: SuiteConfig, week: int | None):
         )
         return snap, wk_sched, nxt_sched, fut_sched, po_start, po_end
 
-    return _cached(("snapshot_bundle", cfg.league_id, wk_key), 90.0, _fetch)
+    return _cached(("snapshot_bundle", cfg.league_id, wk_key), 600.0, _fetch)
 
 
 def _load_ros_and_rankings_cached(cfg: SuiteConfig, week: int | None):
@@ -445,25 +446,49 @@ def _compute_matchup_object(
         )
     )
 
-    matchup = analyze_matchup(
-        my_team=my_team,
-        opp_team=opp_team,
-        snapshot=snap,
-        history_df=raw_df,
-        week_schedule_df=wk_sched,
-        model=model,
-        locked_overrides=my_locks,
-        opp_locked_overrides=opp_locks,
-        locked_slots=my_slots,
-        opp_locked_slots=opp_slots,
-        n_sims=cfg.n_sims,
-        seed=cfg.seed,
+    lock_fp = (
+        tuple(sorted((str(k), bool(v)) for k, v in my_locks.items())),
+        tuple(sorted((str(k), bool(v)) for k, v in opp_locks.items())),
+        tuple(sorted((str(k), str(v)) for k, v in my_slots.items())),
+        tuple(sorted((str(k), str(v)) for k, v in opp_slots.items())),
+    )
+    matchup = _cached(
+        ("matchup_obj", snap.league_id, snap.week, my_team.roster_id, opp_team.roster_id if opp_team else None, lock_fp),
+        600.0,
+        lambda: analyze_matchup(
+            my_team=my_team,
+            opp_team=opp_team,
+            snapshot=snap,
+            history_df=raw_df,
+            week_schedule_df=wk_sched,
+            model=model,
+            locked_overrides=my_locks,
+            opp_locked_overrides=opp_locks,
+            locked_slots=my_slots,
+            opp_locked_slots=opp_slots,
+            n_sims=cfg.n_sims,
+            seed=cfg.seed,
+        ),
     )
     return snap, wk_sched, my_team, opp_team, matchup, my_locks, opp_locks, my_slots, opp_slots
 
 
 def create_app() -> FastAPI:
+    from starlette.middleware.gzip import GZipMiddleware
+
     app = FastAPI(title="Sleeper NBA Lock-In Pro Suite", version="0.6.0")
+    app.add_middleware(GZipMiddleware, minimum_size=1000)
+
+    @app.get("/static/plotly.min.js")
+    def serve_plotly_js():
+        try:
+            import plotly
+            p = Path(plotly.__file__).resolve().parent / "package_data" / "plotly.min.js"
+            if p.exists():
+                return FileResponse(p, media_type="application/javascript")
+        except Exception:
+            pass
+        raise HTTPException(status_code=404, detail="plotly.min.js not found")
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -849,6 +874,7 @@ def create_app() -> FastAPI:
                 "win_prob_high": wp_high,
                 "margin_mean": matchup["margin_mean"],
                 "margin_sd": margin_sd,
+                "win_trajectory": matchup.get("win_trajectory"),
                 "my": {
                     "roster_id": my_team.roster_id,
                     "display_name": my_team.display_name,
@@ -918,7 +944,7 @@ def create_app() -> FastAPI:
                 seed=cfg.seed,
             )
 
-        lw = _cached(("league_matchups", snap.league_id, snap.week, lock_fp), 90.0, _compute_all)
+        lw = _cached(("league_matchups", snap.league_id, snap.week, lock_fp), 600.0, _compute_all)
         team_res_map = lw["teams"]
         pw_probs = lw["pairwise_win_prob"]
         allplay_map = lw["allplay_win_pct"]
@@ -1047,6 +1073,15 @@ def create_app() -> FastAPI:
                 wp_lo = float(mu["win_prob_low_a"])
                 wp_hi = float(mu["win_prob_high_a"])
                 m_mean = float(mu["margin_mean"])
+            traj = compute_weekly_win_trajectory(
+                my_res=lw["teams"][ta],
+                opp_res=lw["teams"][tb],
+                history_df=raw_df,
+                week_schedule_df=wk_sched,
+                scoring=snap.scoring_settings,
+                team_a_name=snap.teams[ta].display_name,
+                team_b_name=snap.teams[tb].display_name,
+            )
             matchups_out.append(
                 {
                     "matchup_id": mu["matchup_id"],
@@ -1058,6 +1093,7 @@ def create_app() -> FastAPI:
                     "win_prob_high_a": round(wp_hi, 4),
                     "margin_mean": round(m_mean, 1),
                     "margin_sd": float(mu["margin_sd"]),
+                    "win_trajectory": traj,
                 }
             )
         matchups_out.sort(key=lambda m: (0 if m["is_my_matchup"] else 1, m["matchup_id"]))

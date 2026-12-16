@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
+from datetime import datetime
 import itertools
+from math import erf, exp, pi, sqrt
 from typing import Iterable, Mapping
 
 import numpy as np
@@ -240,6 +243,356 @@ def optimize_lineup(
     return assignments, bench
 
 
+def _norm_e_max(mu: float, sd: float, floor: float) -> float:
+    """Closed-form E[max(N(mu, sd^2), floor)]."""
+    if sd < 0.25:
+        return max(mu, floor)
+    z = (mu - floor) / sd
+    phi = 0.5 * (1.0 + erf(z / sqrt(2.0)))
+    pdf = exp(-0.5 * z * z) / sqrt(2.0 * pi)
+    return mu * phi + floor * (1.0 - phi) + sd * pdf
+
+
+def _can_play_slot(positions: tuple[str, ...], slot: str) -> bool:
+    if slot == "UTIL":
+        return True
+    allowed = SLOT_ELIGIBILITY.get(slot, SLOT_ELIGIBILITY["UTIL"])
+    return bool({str(p).upper() for p in positions} & allowed)
+
+
+def _parse_tipoff_ts(g: dict) -> float:
+    raw = str(g.get("tipoff_utc") or "").strip()
+    if raw:
+        try:
+            return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            pass
+    d = str(g.get("date") or "2099-01-01")
+    try:
+        return datetime.fromisoformat(d).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def build_slot_sharing_context(
+    plans: Mapping[str, "PlayerWeekPlan"],
+    game_shock_map: Mapping[str, np.ndarray] | None,
+    n_sims: int,
+    seed: int = 2026,
+    rho: float = 0.20,
+) -> dict | None:
+    """Pre-simulate correlated per-game draws & causal observation noise for slot-sharing rollout."""
+    days_set: set[str] = set()
+    has_dated_games = False
+    for pl in plans.values():
+        if pl.status in {"OUT", "LOCKED_USER", "LOCKED_EARLIER", "FINAL"}:
+            continue
+        for g in pl.remaining_games:
+            if "date" in g and "game_id" in g and "mu" in g:
+                has_dated_games = True
+                days_set.add(str(g["date"]))
+    if not has_dated_games or not days_set:
+        return None
+
+    days_order = sorted(days_set)
+    games_by_day: dict[str, list[tuple[float, str, dict]]] = {d: [] for d in days_order}
+    player_positions: dict[str, tuple[str, ...]] = {}
+    for pid, pl in plans.items():
+        player_positions[pid] = pl.positions
+        if pl.status in {"OUT", "LOCKED_USER", "LOCKED_EARLIER", "FINAL"}:
+            continue
+        for g in pl.remaining_games:
+            d = str(g.get("date") or "")
+            if d in games_by_day:
+                games_by_day[d].append((_parse_tipoff_ts(g), pid, g))
+
+    for d in days_order:
+        games_by_day[d].sort(key=lambda x: (x[0], x[1]))
+
+    rng = np.random.default_rng(seed + 7711)
+    sim_scores: dict[tuple[str, str], np.ndarray] = {}
+    sim_z: dict[tuple[str, str], np.ndarray] = {}
+    sim_plays: dict[tuple[str, str], np.ndarray] = {}
+    obs_eta: dict[tuple[str, str], np.ndarray] = {}
+    game_meta: dict[tuple[str, str], dict] = {}
+    local_shocks: dict[str, np.ndarray] = {}
+
+    for d in days_order:
+        for ts, pid, g in games_by_day[d]:
+            gid = str(g["game_id"])
+            key = (pid, gid)
+            if key in sim_scores:
+                continue
+            shock = None
+            if game_shock_map is not None and gid in game_shock_map:
+                shock = game_shock_map[gid]
+            else:
+                if gid not in local_shocks:
+                    local_shocks[gid] = rng.standard_normal(n_sims)
+                shock = local_shocks[gid]
+
+            p_play = _p_play_from_injury(plans[pid].injury_status)
+            mu_safe = max(1.0, float(g["mu"]))
+            d_sd = max(1.5, float(g.get("down_sd", g.get("sd", 6.5))))
+            u_sd = max(1.5, float(g.get("up_sd", g.get("sd", 6.5))))
+            eps = rng.standard_normal(n_sims)
+            z = np.sqrt(rho) * shock[:n_sims] + np.sqrt(1.0 - rho) * eps
+            raw = np.maximum(0.0, np.where(z >= 0.0, mu_safe + u_sd * z, mu_safe + d_sd * z))
+            raw_mean = float(np.mean(raw))
+            if raw_mean > 0.5:
+                raw = raw * (mu_safe / raw_mean)
+            plays = rng.random(n_sims) < p_play
+            sim_scores[key] = np.where(plays, raw, 0.0)
+            sim_z[key] = z
+            sim_plays[key] = plays
+            obs_eta[key] = rng.standard_normal(n_sims)
+            game_meta[key] = {
+                "ts": ts,
+                "mu": mu_safe,
+                "sd": 0.5 * (d_sd + u_sd),
+                "p_play": p_play,
+            }
+
+    # Precompute per-player remaining EV from each day index onward
+    rem_ev_cache: dict[tuple[str, int], float] = {}
+    for pid in plans:
+        for d_idx in range(len(days_order) + 1):
+            evs = [
+                float(g["mu"]) * _p_play_from_injury(plans[pid].injury_status)
+                for j in range(d_idx, len(days_order))
+                for _, p, g in games_by_day[days_order[j]]
+                if p == pid
+            ]
+            if not evs:
+                rem_ev_cache[(pid, d_idx)] = 0.0
+            else:
+                v = evs[-1]
+                for mu in reversed(evs[:-1]):
+                    v = _norm_e_max(mu, 7.2, v)
+                rem_ev_cache[(pid, d_idx)] = v
+
+    return {
+        "n_sims": n_sims,
+        "days_order": days_order,
+        "games_by_day": games_by_day,
+        "player_positions": player_positions,
+        "sim_scores": sim_scores,
+        "sim_z": sim_z,
+        "sim_plays": sim_plays,
+        "obs_eta": obs_eta,
+        "game_meta": game_meta,
+        "rem_ev_cache": rem_ev_cache,
+    }
+
+
+def simulate_optimal_slot_sharing(
+    ctx: dict | None,
+    open_slots: list[str],
+    locked_sum: float,
+    locked_pids: set[str],
+    idx_sub: np.ndarray | None = None,
+    cutoff_shift: float = 0.0,
+) -> np.ndarray | None:
+    """Simulate full-week optimal slot sharing (multi-day + staggered-tipoff swaps) for open_slots."""
+    if ctx is None:
+        return None
+    n_tot = int(ctx["n_sims"])
+    indices = idx_sub if idx_sub is not None else np.arange(n_tot, dtype=int)
+    m = len(indices)
+    if not open_slots:
+        return np.full(m, float(locked_sum), dtype=float)
+
+    days_order: list[str] = ctx["days_order"]
+    games_by_day = ctx["games_by_day"]
+    player_positions: dict[str, tuple[str, ...]] = ctx["player_positions"]
+    sim_scores = ctx["sim_scores"]
+    sim_z = ctx["sim_z"]
+    sim_plays = ctx["sim_plays"]
+    obs_eta = ctx["obs_eta"]
+    game_meta = ctx["game_meta"]
+    rem_ev_cache = ctx["rem_ev_cache"]
+
+    # Build day waves & dynamic marginal slot continuation floors
+    day_waves: list[list[tuple[float, list[tuple[str, str]]]]] = []
+    day_all_games: list[dict[str, str]] = []
+    eligible_pids = [p for p in player_positions if p not in locked_pids]
+
+    for d in days_order:
+        by_ts: dict[float, list[tuple[str, str]]] = defaultdict(list)
+        all_g: dict[str, str] = {}
+        for ts, pid, g in games_by_day[d]:
+            if pid in locked_pids:
+                continue
+            gid = str(g["game_id"])
+            by_ts[ts].append((pid, gid))
+            all_g[pid] = gid
+        day_waves.append(sorted(by_ts.items(), key=lambda x: x[0]))
+        day_all_games.append(all_g)
+
+    n_open = len(open_slots)
+    day_floors: list[float] = []
+    for d_idx in range(len(days_order)):
+        if d_idx == len(days_order) - 1:
+            day_floors.append(0.0)
+            continue
+        future_evs = sorted(
+            [rem_ev_cache.get((pid, d_idx + 1), 0.0) for pid in eligible_pids],
+            reverse=True,
+        )
+        future_evs = [v for v in future_evs if v > 0.0]
+        if not future_evs:
+            day_floors.append(0.0)
+        else:
+            marg_idx = min(n_open - 1, len(future_evs) - 1)
+            # Marginal slot continuation floor + modest slot-sharing lift + matchup Win% shift
+            bench_bonus = 1.0 if len(future_evs) > n_open else 0.0
+            day_floors.append(max(0.0, float(future_evs[marg_idx]) + bench_bonus + float(cutoff_shift)))
+
+    totals = np.empty(m, dtype=float)
+    n_days = len(day_waves)
+    assign_cache: dict[tuple, list[tuple[int, str]]] = {}
+
+    def _cached_assign(slot_indices: list[int], cand_scores: dict[str, float]) -> list[tuple[int, str]]:
+        if not slot_indices or not cand_scores:
+            return []
+        sl_key = tuple(open_slots[i] for i in slot_indices)
+        # Order candidates deterministically by score descending
+        ordered = tuple(sorted(cand_scores.keys(), key=lambda p: (-cand_scores[p], p)))
+        ckey = (sl_key, tuple((p, round(cand_scores[p] * 0.5)) for p in ordered))
+        cached = assign_cache.get(ckey)
+        if cached is None:
+            cost = np.full((len(slot_indices), len(ordered)), 1e6, dtype=float)
+            for ri, sl_name in enumerate(sl_key):
+                for ci, pid in enumerate(ordered):
+                    if _can_play_slot(player_positions[pid], sl_name):
+                        cost[ri, ci] = -cand_scores[pid]
+            r_ind, c_ind = linear_sum_assignment(cost)
+            cached = [
+                (int(ri), ordered[int(ci)])
+                for ri, ci in zip(r_ind, c_ind)
+                if cost[ri, ci] < 5e5
+            ]
+            assign_cache[ckey] = cached
+        return [(slot_indices[ri], pid) for ri, pid in cached]
+
+    for out_i, s in enumerate(indices):
+        s_idx = int(s)
+        slot_locked = [-1.0] * n_open
+
+        for d_idx, waves in enumerate(day_waves):
+            open_indices = [i for i, v in enumerate(slot_locked) if v < 0]
+            if not open_indices:
+                break
+            floor = day_floors[d_idx]
+
+            # If only 1 wave today, no intra-day staggered swaps needed
+            if len(waves) <= 1:
+                all_g = day_all_games[d_idx]
+                if not all_g:
+                    continue
+                c_vals = {
+                    pid: game_meta[(pid, gid)]["mu"] * game_meta[(pid, gid)]["p_play"]
+                    for pid, gid in all_g.items()
+                    if sim_plays[(pid, gid)][s_idx]
+                }
+                for sl_i, pid in _cached_assign(open_indices, c_vals):
+                    sc = float(sim_scores[(pid, all_g[pid])][s_idx])
+                    if d_idx == n_days - 1:
+                        slot_locked[sl_i] = sc
+                    else:
+                        cutoff = max(floor, rem_ev_cache.get((pid, d_idx + 1), 0.0))
+                        if sc >= cutoff:
+                            slot_locked[sl_i] = sc
+                continue
+
+            # Multiple tipoff waves today: model staggered-tipoff swaps + starter slot shuffling
+            # occ maps pid -> (gid, tipoff_ts) for players currently in active starter slots today
+            occ: dict[str, tuple[str, float]] = {}
+            occ_slots: dict[str, int] = {}  # pid -> current open_slots index
+            started_today: set[str] = set()
+
+            for wave_ts, wave_games in waves:
+                avail_now = [(pid, gid) for pid, gid in wave_games if pid not in started_today]
+                if not occ and not avail_now:
+                    continue
+
+                pool_vals: dict[str, float] = {}
+                pool_meta: dict[str, tuple[str, float]] = {}
+
+                for pid_c, (gid_c, ts_c) in occ.items():
+                    elapsed_min = (wave_ts - ts_c) / 60.0
+                    f = min(1.0, max(0.0, elapsed_min / 135.0))
+                    if f >= 0.99:
+                        sc_c = float(sim_scores[(pid_c, gid_c)][s_idx])
+                        val_keep = max(sc_c, floor)
+                    elif not sim_plays[(pid_c, gid_c)][s_idx]:
+                        val_keep = floor
+                    else:
+                        z_actual = float(sim_z[(pid_c, gid_c)][s_idx])
+                        eta = float(obs_eta[(pid_c, gid_c)][s_idx])
+                        z_obs = sqrt(f) * z_actual + sqrt(1.0 - f) * eta
+                        meta_c = game_meta[(pid_c, gid_c)]
+                        cond_mu = meta_c["mu"] + meta_c["sd"] * sqrt(f) * z_obs
+                        rem_sd = meta_c["sd"] * sqrt(1.0 - f)
+                        val_keep = _norm_e_max(cond_mu, rem_sd, floor)
+                    pool_vals[pid_c] = val_keep
+                    pool_meta[pid_c] = (gid_c, ts_c)
+
+                for pid_n, gid_n in avail_now:
+                    if not sim_plays[(pid_n, gid_n)][s_idx]:
+                        continue
+                    meta_n = game_meta[(pid_n, gid_n)]
+                    pool_vals[pid_n] = _norm_e_max(meta_n["mu"], meta_n["sd"], floor)
+                    pool_meta[pid_n] = (gid_n, wave_ts)
+
+                if pool_vals:
+                    new_assign = _cached_assign(open_indices, pool_vals)
+                    new_occ: dict[str, tuple[str, float]] = {}
+                    new_occ_slots: dict[str, int] = {}
+                    for sl_i, pid in new_assign:
+                        new_occ[pid] = pool_meta[pid]
+                        new_occ_slots[pid] = sl_i
+                        started_today.add(pid)
+                    occ = new_occ
+                    occ_slots = new_occ_slots
+
+            # End of day: decide which occupied starters to LOCK, and place locks in tightest slots
+            to_lock: list[tuple[str, float]] = []
+            for pid, (gid, _) in occ.items():
+                sc = float(sim_scores[(pid, gid)][s_idx])
+                if d_idx == n_days - 1:
+                    to_lock.append((pid, sc))
+                else:
+                    cutoff = max(floor, rem_ev_cache.get((pid, d_idx + 1), 0.0) + float(cutoff_shift))
+                    if sc >= cutoff:
+                        to_lock.append((pid, sc))
+
+            if to_lock:
+                # Assign locked players to tightest eligible open_indices to preserve UTIL/flex slots
+                to_lock.sort(
+                    key=lambda item: sum(
+                        1 for sl_i in open_indices if _can_play_slot(player_positions[item[0]], open_slots[sl_i])
+                    )
+                )
+                rem_open = list(open_indices)
+                for pid, sc in to_lock:
+                    elig_i = [
+                        sl_i for sl_i in rem_open if _can_play_slot(player_positions[pid], open_slots[sl_i])
+                    ]
+                    if elig_i:
+                        # Pick the tightest slot (fewest eligible players overall / smallest SLOT_ELIGIBILITY)
+                        best_sl_i = min(
+                            elig_i,
+                            key=lambda sl_i: len(SLOT_ELIGIBILITY.get(open_slots[sl_i], SLOT_ELIGIBILITY["UTIL"])),
+                        )
+                        slot_locked[best_sl_i] = sc
+                        rem_open.remove(best_sl_i)
+
+        totals[out_i] = float(locked_sum) + sum(max(0.0, v) for v in slot_locked)
+
+    return totals
+
+
 @dataclass
 class PlayerWeekPlan:
     player_id: str
@@ -312,6 +665,11 @@ def _predict_player_games(
     )
 
     preds_by_key: dict[str, list[dict]] = {}
+    tipoff_by_gid: dict[str, str] = {}
+    if len(rem_sched) > 0 and "tipoff_utc" in rem_sched.columns:
+        tipoff_by_gid = dict(
+            zip(rem_sched["game_id"].astype(str), rem_sched["tipoff_utc"].fillna("").astype(str))
+        )
     if len(feat_df) > 0:
         preds = model.predict(feat_df[V6_FEATURES].to_numpy(dtype=float))
         feat_df = feat_df.copy()
@@ -327,6 +685,7 @@ def _predict_player_games(
                 {
                     "game_id": str(r.game_id),
                     "date": str(r.game_date.date()),
+                    "tipoff_utc": tipoff_by_gid.get(str(r.game_id), ""),
                     "label": f"{r.game_date.strftime('%m/%d')} {'vs' if r.home else '@'} {r.opponent}"
                     + (" [Cup]" if r.is_nba_cup else ""),
                     "mu": float(r.pred_mu),
@@ -360,6 +719,7 @@ def analyze_team_week(
     seed: int = 2026,
     game_shock_map: Mapping[str, np.ndarray] | None = None,
     precomputed_preds_by_key: Mapping[str, list[dict]] | None = None,
+    include_auto_open_locks: bool = False,
 ) -> dict:
     """Project all rostered players using v6 skew-matched correlated DP & optimal lineup."""
     rng = np.random.default_rng(seed + team.roster_id)
@@ -618,6 +978,67 @@ def analyze_team_week(
     else:
         total_draws = np.zeros(n_sims, dtype=float)
 
+    slot_sharing_ctx = build_slot_sharing_context(
+        plans=plans,
+        game_shock_map=game_shock_map,
+        n_sims=n_sims,
+        seed=seed,
+    )
+    if slot_sharing_ctx is not None:
+        active_slots_all = [s for s in snapshot.roster_positions if s not in {"BN", "IR", "TAXI"}]
+        open_slots_now = list(active_slots_all)
+        locked_sum_now = 0.0
+        locked_pids_now: set[str] = set()
+        for pid, sl in effective_pinned_slots.items():
+            if sl in open_slots_now:
+                open_slots_now.remove(sl)
+            locked_sum_now += float(plans[pid].sleeper_score)
+            locked_pids_now.add(pid)
+        for pid in must_start_pids:
+            if pid not in locked_pids_now and plans[pid].status in {"LOCKED_USER", "LOCKED_EARLIER", "FINAL"}:
+                if open_slots_now:
+                    open_slots_now.pop()
+                locked_sum_now += float(plans[pid].sleeper_score)
+                locked_pids_now.add(pid)
+        if include_auto_open_locks:
+            auto_cands = [
+                pid
+                for pid, pl in plans.items()
+                if pid not in locked_pids_now
+                and pl.status == "PLAYED_OPEN"
+                and pl.can_lock_prior
+                and pl.ev_cutoff_next is not None
+                and pl.sleeper_score >= pl.ev_cutoff_next
+            ]
+            if auto_cands and open_slots_now:
+                chosen_auto, rem_after_auto = _assign_tightest_collision_free_slots(
+                    auto_cands, open_slots_now, plans
+                )
+                if chosen_auto is not None and rem_after_auto is not None:
+                    open_slots_now = rem_after_auto
+                    for _, apid in chosen_auto:
+                        locked_sum_now += float(plans[apid].sleeper_score)
+                        locked_pids_now.add(apid)
+        m_shared = min(150, n_sims)
+        idx_shared = (
+            np.linspace(0, n_sims - 1, num=m_shared, dtype=int)
+            if n_sims > m_shared
+            else np.arange(n_sims, dtype=int)
+        )
+        shared_sub = simulate_optimal_slot_sharing(
+            slot_sharing_ctx,
+            open_slots_now,
+            locked_sum_now,
+            locked_pids_now,
+            idx_sub=idx_shared,
+        )
+        if shared_sub is not None and len(shared_sub) == m_shared:
+            if n_sims > m_shared:
+                map_idx = np.round(np.linspace(0, m_shared - 1, num=n_sims)).astype(int)
+                total_draws = shared_sub[map_idx]
+            else:
+                total_draws = shared_sub
+
     return {
         "team": team,
         "plans": plans,
@@ -628,6 +1049,8 @@ def analyze_team_week(
         "must_start_pids": sorted(must_start_pids),
         "open_pass_draws": open_pass_draws,
         "open_pass_ev": open_pass_ev,
+        "slot_sharing_ctx": slot_sharing_ctx,
+        "win_cutoff_shift": 0.0,
         "total_draws": total_draws,
         "mean": float(np.mean(total_draws)),
         "sd": float(np.std(total_draws)),
@@ -818,11 +1241,37 @@ def evaluate_lock_slot_options(
             dyn_tot = pinned_sum.copy()
             bench_rescue_pct = 0.0
 
-        flex_ev = float(np.mean(dyn_tot))
-        flex_p10 = float(np.percentile(dyn_tot, 10))
-        flex_p90 = float(np.percentile(dyn_tot, 90))
-        flex_sd = float(np.std(dyn_tot))
-        flex_wp = float(np.mean(dyn_tot > opp_sub)) if opp_sub is not None else None
+        slot_ctx = my_res.get("slot_sharing_ctx")
+        cutoff_shift = float(my_res.get("win_cutoff_shift", 0.0))
+        m_slot = min(80, len(idx_sub))
+        if slot_ctx is not None and m_slot > 0:
+            sel_slot = np.linspace(0, len(idx_sub) - 1, num=m_slot, dtype=int) if len(idx_sub) > m_slot else np.arange(len(idx_sub), dtype=int)
+            idx_slot = idx_sub[sel_slot]
+            opp_slot = opp_sub[sel_slot] if opp_sub is not None else None
+            shared_dyn = simulate_optimal_slot_sharing(
+                slot_ctx,
+                avail,
+                float(np.mean(pinned_sum)),
+                pinned_pids,
+                idx_sub=idx_slot,
+                cutoff_shift=cutoff_shift,
+            )
+        else:
+            opp_slot = opp_sub
+            shared_dyn = None
+
+        if shared_dyn is not None:
+            flex_ev = float(np.mean(shared_dyn))
+            flex_p10 = float(np.percentile(shared_dyn, 10))
+            flex_p90 = float(np.percentile(shared_dyn, 90))
+            flex_sd = float(np.std(shared_dyn))
+            flex_wp = float(np.mean(shared_dyn > opp_slot)) if opp_slot is not None else None
+        else:
+            flex_ev = float(np.mean(dyn_tot))
+            flex_p10 = float(np.percentile(dyn_tot, 10))
+            flex_p90 = float(np.percentile(dyn_tot, 90))
+            flex_sd = float(np.std(dyn_tot))
+            flex_wp = float(np.mean(dyn_tot > opp_sub)) if opp_sub is not None else None
 
         scarcity = len(SLOT_ELIGIBILITY.get(slot_cand, SLOT_ELIGIBILITY["UTIL"]))
         if opp_sub is not None and static_wp is not None and flex_wp is not None:
@@ -1057,6 +1506,36 @@ def evaluate_holistic_lock_plans(
     def _win_rank_key(c: dict):
         return (round(c["wp"], 4) if c["wp"] is not None else 0.0, c["ev"], -c["scarcity_sum"])
 
+    slot_ctx = my_res.get("slot_sharing_ctx")
+    cutoff_shift = float(my_res.get("win_cutoff_shift", 0.0))
+    if slot_ctx is not None and screened:
+        m_fast = min(80, n_tot)
+        idx_fast = np.linspace(0, n_tot - 1, num=m_fast, dtype=int) if n_tot > m_fast else np.arange(n_tot, dtype=int)
+        opp_fast = opp_full[idx_fast] if opp_full is not None else None
+        base_sum_all = sum(float(plans[ppid].sleeper_score) for ppid in base_pinned)
+        ranked_idx = sorted(
+            range(len(screened)),
+            key=lambda i: (screened[i]["wp"] if screened[i]["wp"] is not None else 0.0, screened[i]["ev"]),
+            reverse=True,
+        )
+        top_set = set(ranked_idx[:6])
+        for i, c in enumerate(screened):
+            if c["n_locks"] == 0:
+                top_set.add(i)
+        for i in top_set:
+            c = screened[i]
+            lock_pids_c = set(base_pinned.keys()) | {pid for _, pid in c["chosen"]}
+            lock_sum_c = base_sum_all + sum(float(plans[pid].sleeper_score) for _, pid in c["chosen"])
+            sh_draws = simulate_optimal_slot_sharing(
+                slot_ctx, c["rem_slots"], lock_sum_c, lock_pids_c, idx_sub=idx_fast, cutoff_shift=cutoff_shift
+            )
+            if sh_draws is not None:
+                c["wp"] = float(np.mean(sh_draws > opp_fast)) if opp_fast is not None else None
+                c["ev"] = float(np.mean(sh_draws))
+                c["p10"] = float(np.percentile(sh_draws, 10))
+                c["p90"] = float(np.percentile(sh_draws, 90))
+                c["sd"] = float(np.std(sh_draws))
+
     best_c = max(screened, key=_win_rank_key)
     pass_all_c = next((c for c in screened if c["n_locks"] == 0), screened[0])
     picked: list[tuple[str, str, str, dict]] = []  # (id, label, tone, candidate)
@@ -1106,29 +1585,24 @@ def evaluate_holistic_lock_plans(
     if len(picked) < 5 and pass_all_c["key"] not in used_keys:
         _add_pick("pass_all", "⏭️ Pass All · Wait", "neutral", pass_all_c)
 
-    # Stage 2: Re-evaluate Pass All + all curated plans on FULL n_sims draws for exact precision
-    pass_full_draws, _ = _eval_joint_plan_draws(
-        pass_all_c["chosen"],
-        pass_all_c["rem_slots"],
-        base_pinned,
-        other_must_start,
-        non_ir_pids,
-        plans,
-        open_pass_ev,
-        open_pass_draws,
-        idx_sub=None,
-    )
-    pass_full_wp = float(np.mean(pass_full_draws > opp_full)) if opp_full is not None else None
-    pass_full_ev = float(np.mean(pass_full_draws))
-
-    out_plans: list[dict] = []
-    rec_slot_by_pid: dict[str, str] = {pid: sl for sl, pid in best_c["chosen"]}
-    rec_lock_pids = set(rec_slot_by_pid.keys())
-
-    for plan_id, label, tone, cand in picked:
-        full_draws, _ = _eval_joint_plan_draws(
-            cand["chosen"],
-            cand["rem_slots"],
+    # Stage 2: Re-evaluate Pass All + all curated plans on FULL n_sims draws (or slot-shared draws)
+    if slot_ctx is not None:
+        m_s2 = min(150, n_tot)
+        idx_s2 = np.linspace(0, n_tot - 1, num=m_s2, dtype=int) if n_tot > m_s2 else np.arange(n_tot, dtype=int)
+        opp_s2 = opp_full[idx_s2] if opp_full is not None else None
+        base_sum_all = sum(float(plans[ppid].sleeper_score) for ppid in base_pinned)
+        pass_full_draws = simulate_optimal_slot_sharing(
+            slot_ctx, pass_all_c["rem_slots"], base_sum_all, set(base_pinned.keys()), idx_sub=idx_s2, cutoff_shift=cutoff_shift
+        )
+        assert pass_full_draws is not None
+        pass_full_wp = float(np.mean(pass_full_draws > opp_s2)) if opp_s2 is not None else None
+        pass_full_ev = float(np.mean(pass_full_draws))
+    else:
+        idx_s2 = None
+        opp_s2 = opp_full
+        pass_full_draws, _ = _eval_joint_plan_draws(
+            pass_all_c["chosen"],
+            pass_all_c["rem_slots"],
             base_pinned,
             other_must_start,
             non_ir_pids,
@@ -1137,7 +1611,35 @@ def evaluate_holistic_lock_plans(
             open_pass_draws,
             idx_sub=None,
         )
-        wp_full = float(np.mean(full_draws > opp_full)) if opp_full is not None else None
+        pass_full_wp = float(np.mean(pass_full_draws > opp_full)) if opp_full is not None else None
+        pass_full_ev = float(np.mean(pass_full_draws))
+
+    out_plans: list[dict] = []
+    rec_slot_by_pid: dict[str, str] = {pid: sl for sl, pid in best_c["chosen"]}
+    rec_lock_pids = set(rec_slot_by_pid.keys())
+
+    for plan_id, label, tone, cand in picked:
+        if slot_ctx is not None:
+            lock_pids_c = set(base_pinned.keys()) | {pid for _, pid in cand["chosen"]}
+            lock_sum_c = base_sum_all + sum(float(plans[pid].sleeper_score) for _, pid in cand["chosen"])
+            full_draws = simulate_optimal_slot_sharing(
+                slot_ctx, cand["rem_slots"], lock_sum_c, lock_pids_c, idx_sub=idx_s2, cutoff_shift=cutoff_shift
+            )
+            assert full_draws is not None
+            wp_full = float(np.mean(full_draws > opp_s2)) if opp_s2 is not None else None
+        else:
+            full_draws, _ = _eval_joint_plan_draws(
+                cand["chosen"],
+                cand["rem_slots"],
+                base_pinned,
+                other_must_start,
+                non_ir_pids,
+                plans,
+                open_pass_ev,
+                open_pass_draws,
+                idx_sub=None,
+            )
+            wp_full = float(np.mean(full_draws > opp_full)) if opp_full is not None else None
         ev_full = float(np.mean(full_draws))
         p10_full = float(np.percentile(full_draws, 10))
         p90_full = float(np.percentile(full_draws, 90))
@@ -1258,10 +1760,54 @@ def analyze_matchup(
         n_sims=n_sims,
         seed=seed + 100,
         game_shock_map=game_shock_map,
+        include_auto_open_locks=True,
     )
 
-    my_tot = my_res["total_draws"]
     opp_tot = opp_res["total_draws"]
+    if my_res.get("slot_sharing_ctx") is not None:
+        active_slots_my = [s for s in snapshot.roster_positions if s not in {"BN", "IR", "TAXI"}]
+        open_slots_my = list(active_slots_my)
+        locked_sum_my = 0.0
+        locked_pids_my: set[str] = set()
+        for pid, sl in (my_res.get("effective_pinned_slots") or {}).items():
+            if sl in open_slots_my:
+                open_slots_my.remove(sl)
+            locked_sum_my += float(my_res["plans"][pid].sleeper_score)
+            locked_pids_my.add(pid)
+        for pid in (my_res.get("must_start_pids") or []):
+            if pid not in locked_pids_my and my_res["plans"][pid].status in {"LOCKED_USER", "LOCKED_EARLIER", "FINAL"}:
+                if open_slots_my:
+                    open_slots_my.pop()
+                locked_sum_my += float(my_res["plans"][pid].sleeper_score)
+                locked_pids_my.add(pid)
+        win_cutoff_shift = float(
+            np.clip((opp_res["mean"] - my_res["mean"]) / max(1.0, len(open_slots_my)) * 0.75, -3.5, 4.5)
+        )
+        my_res["win_cutoff_shift"] = win_cutoff_shift
+        if abs(win_cutoff_shift) >= 0.25 and open_slots_my:
+            m_shared = min(600, n_sims)
+            idx_shared = (
+                np.linspace(0, n_sims - 1, num=m_shared, dtype=int)
+                if n_sims > m_shared
+                else np.arange(n_sims, dtype=int)
+            )
+            sh_my = simulate_optimal_slot_sharing(
+                my_res["slot_sharing_ctx"],
+                open_slots_my,
+                locked_sum_my,
+                locked_pids_my,
+                idx_sub=idx_shared,
+                cutoff_shift=win_cutoff_shift,
+            )
+            if sh_my is not None and len(sh_my) == m_shared:
+                tot_my_full = sh_my[np.round(np.linspace(0, m_shared - 1, num=n_sims)).astype(int)] if n_sims > m_shared else sh_my
+                my_res["total_draws"] = tot_my_full
+                my_res["mean"] = float(np.mean(tot_my_full))
+                my_res["sd"] = float(np.std(tot_my_full))
+                my_res["p10"] = float(np.percentile(tot_my_full, 10))
+                my_res["p90"] = float(np.percentile(tot_my_full, 90))
+
+    my_tot = my_res["total_draws"]
     win_prob = float(np.mean(my_tot > opp_tot))
 
     holistic = evaluate_holistic_lock_plans(
@@ -1306,6 +1852,18 @@ def analyze_matchup(
             )
             best_lock_slot = slot_eval["best_slot"]
             slot_reason = slot_eval["reason"]
+            if my_res.get("slot_sharing_ctx") is not None and best_lock_slot:
+                best_opt = next(
+                    (o for o in slot_eval["options"] if o.get("available") and o.get("slot") == best_lock_slot),
+                    None,
+                )
+                if best_opt and best_opt.get("flex_win_prob") is not None:
+                    plan.p_win_lock = float(best_opt["flex_win_prob"])
+                    plan.p_win_pass = float(win_prob)
+                    plan.win_prob_delta = plan.p_win_lock - plan.p_win_pass
+                    ma["p_win_lock"] = plan.p_win_lock
+                    ma["p_win_pass"] = plan.p_win_pass
+                    ma["win_prob_delta"] = plan.win_prob_delta
             if rec_slot_by_pid or holistic["total_feasible_combos"] > 0:
                 if pid in rec_lock_pids:
                     holistic_action = "LOCK"
@@ -1373,11 +1931,22 @@ def analyze_matchup(
             }
         )
 
+    win_trajectory = compute_weekly_win_trajectory(
+        my_res=my_res,
+        opp_res=opp_res,
+        history_df=history_df,
+        week_schedule_df=week_schedule_df,
+        scoring=snapshot.scoring_settings,
+        team_a_name=my_team.display_name,
+        team_b_name=opp_team.display_name,
+    )
+
     return {
         "my": my_res,
         "opp": opp_res,
         "win_prob": win_prob,
         "margin_mean": float(my_res["mean"] - opp_res["mean"]),
+        "win_trajectory": win_trajectory,
         "decisions": decisions,
         "holistic_plans": holistic["plans"],
         "holistic_meta": {
@@ -1505,3 +2074,255 @@ def analyze_league_week(
         "pairwise_win_prob": pairwise_win_prob,
         "allplay_win_pct": allplay_win_pct,
     }
+
+
+def compute_weekly_win_trajectory(
+    my_res: dict,
+    opp_res: dict,
+    history_df: pd.DataFrame,
+    week_schedule_df: pd.DataFrame,
+    scoring: Mapping[str, float],
+    team_a_name: str = "You",
+    team_b_name: str = "Opponent",
+) -> dict:
+    """Build day-by-day Win% trajectory, variability decay, and player impact attribution."""
+    my_tot = np.asarray(my_res["total_draws"], dtype=float)
+    opp_tot = np.asarray(opp_res["total_draws"], dtype=float)
+    diff_now = my_tot - opp_tot
+    wp_now = float(np.mean(diff_now > 0.0))
+    sd_now = float(np.std(diff_now))
+    margin_now = float(np.mean(diff_now))
+
+    if len(week_schedule_df) > 0:
+        sched_dates = pd.to_datetime(week_schedule_df["game_date"]).dt.normalize()
+        week_start = sched_dates.min()
+        week_end = sched_dates.max()
+    else:
+        today_norm = pd.Timestamp.today().normalize()
+        week_start = today_norm
+        week_end = today_norm
+
+    all_days = [
+        d.strftime("%Y-%m-%d")
+        for d in pd.date_range(week_start, week_end, freq="D")
+    ]
+
+    # Build pre-week player baseline (mean fpts in last 10 games before week_start)
+    pre_mu_by_key: dict[str, float] = {}
+    past_games_by_key_day: dict[tuple[str, str], float] = {}
+    if len(history_df) > 0:
+        hdf = history_df.copy()
+        hdf["_dt"] = pd.to_datetime(hdf["game_date"]).dt.normalize()
+        hdf["_fpts"] = calc_fpts_vec(hdf, scoring=scoring)
+        pre_df = hdf[hdf["_dt"] < week_start].sort_values("_dt")
+        if len(pre_df) > 0:
+            for pk, grp in pre_df.groupby("player_key"):
+                pre_mu_by_key[str(pk)] = float(grp["_fpts"].tail(10).mean())
+        wk_df = hdf[(hdf["_dt"] >= week_start) & (hdf["_dt"] <= week_end)]
+        if len(wk_df) > 0:
+            for (pk, dt), grp in wk_df.groupby(["player_key", "_dt"]):
+                past_games_by_key_day[(str(pk), dt.strftime("%Y-%m-%d"))] = float(grp["_fpts"].iloc[-1])
+
+    my_plans: dict[str, PlayerWeekPlan] = my_res.get("plans") or {}
+    opp_plans: dict[str, PlayerWeekPlan] = opp_res.get("plans") or {}
+
+    def _side_day_events(plans: Mapping[str, PlayerWeekPlan], side_label: str, sign: float):
+        # Returns (past_by_day, future_by_day)
+        past_by_day: dict[str, list[dict]] = defaultdict(list)
+        future_by_day: dict[str, list[dict]] = defaultdict(list)
+        for pid, pl in plans.items():
+            if pl.status == "OUT":
+                continue
+            weight = 1.0 if (pl.slot not in {"BN", "IR"} or pl.status in {"LOCKED_USER", "LOCKED_EARLIER", "PLAYED_OPEN"}) else 0.35
+            base_mu = pre_mu_by_key.get(pl.player_key, float(pl.ev_total or 18.0))
+            for d_str in all_days:
+                act = past_games_by_key_day.get((pl.player_key, d_str))
+                if act is not None:
+                    delta_pts = (act - base_mu) * weight
+                    wp_without = float(np.mean((diff_now - sign * delta_pts) > 0.0))
+                    wp_contrib = (wp_now - wp_without) * 100.0
+                    past_by_day[d_str].append(
+                        {
+                            "player_id": pid,
+                            "player_name": pl.player_name,
+                            "side": side_label,
+                            "sign": sign,
+                            "actual": round(act, 1),
+                            "baseline": round(base_mu, 1),
+                            "pts_delta": round(delta_pts, 1),
+                            "win_pct_delta": round(wp_contrib, 2),
+                            "status": pl.status,
+                            "is_past": True,
+                        }
+                    )
+            for g in pl.remaining_games:
+                d_str = str(g.get("date") or "")
+                if not d_str:
+                    continue
+                g_sd = float(0.5 * (g.get("down_sd", g.get("sd", 6.5)) + g.get("up_sd", g.get("sd", 6.5))))
+                g_mu = float(g.get("mu", 18.0))
+                p_play = _p_play_from_injury(pl.injury_status)
+                eff_sd = g_sd * sqrt(p_play) * (1.0 if pl.slot not in {"BN", "IR"} else 0.45)
+                wp_up = float(np.mean((diff_now + sign * eff_sd) > 0.0))
+                wp_dn = float(np.mean((diff_now - sign * eff_sd) > 0.0))
+                swing_pct = abs(wp_up - wp_dn) * 50.0
+                future_by_day[d_str].append(
+                    {
+                        "player_id": pid,
+                        "player_name": pl.player_name,
+                        "side": side_label,
+                        "sign": sign,
+                        "proj": round(g_mu, 1),
+                        "sd": round(eff_sd, 1),
+                        "var": eff_sd * eff_sd,
+                        "win_pct_swing": round(swing_pct, 2),
+                        "label": g.get("label", d_str),
+                        "is_past": False,
+                    }
+                )
+        return past_by_day, future_by_day
+
+    my_past, my_fut = _side_day_events(my_plans, team_a_name, +1.0)
+    opp_past, opp_fut = _side_day_events(opp_plans, team_b_name, -1.0)
+
+    past_days = sorted(set(my_past.keys()) | set(opp_past.keys()))
+    fut_days = sorted(set(my_fut.keys()) | set(opp_fut.keys()))
+
+    points: list[dict] = []
+
+    # 1. Reconstruct past days backward from Now -> Start
+    cum_past_pts = 0.0
+    cum_past_var = 0.0
+    past_points_rev: list[dict] = []
+    for d_str in reversed(past_days):
+        events = my_past.get(d_str, []) + opp_past.get(d_str, [])
+        events.sort(key=lambda e: abs(e["win_pct_delta"]), reverse=True)
+        day_pts = sum(e["sign"] * e["pts_delta"] for e in events)
+        # Approximate variance resolved on that day (~7.0^2 per starter game)
+        day_var = sum((7.0 if abs(e["pts_delta"]) > 0 else 5.0) ** 2 for e in events[:12]) * 0.55
+        wp_after = float(np.mean((diff_now - cum_past_pts) > 0.0))
+        wp_before = float(np.mean((diff_now - cum_past_pts - day_pts) > 0.0))
+        sd_after = float(sqrt(sd_now * sd_now + cum_past_var))
+        cum_past_pts += day_pts
+        cum_past_var += day_var
+        day_dt = pd.Timestamp(d_str)
+        past_points_rev.append(
+            {
+                "key": d_str,
+                "label": day_dt.strftime("%a %m/%d"),
+                "phase": "past",
+                "win_prob": round(wp_after, 4),
+                "win_prob_p10": round(wp_after, 4),
+                "win_prob_p25": round(wp_after, 4),
+                "win_prob_p75": round(wp_after, 4),
+                "win_prob_p90": round(wp_after, 4),
+                "day_delta_pct": round((wp_after - wp_before) * 100.0, 1),
+                "remaining_sd": round(sd_after, 1),
+                "contributors": events[:8],
+                "highlight": events[0] if events and abs(events[0]["win_pct_delta"]) >= 1.5 else None,
+            }
+        )
+
+    wp_start = float(np.mean((diff_now - cum_past_pts) > 0.0))
+    sd_start = float(sqrt(sd_now * sd_now + cum_past_var))
+    points.append(
+        {
+            "key": "start",
+            "label": "Start",
+            "phase": "start",
+            "win_prob": round(wp_start, 4),
+            "win_prob_p10": round(wp_start, 4),
+            "win_prob_p25": round(wp_start, 4),
+            "win_prob_p75": round(wp_start, 4),
+            "win_prob_p90": round(wp_start, 4),
+            "day_delta_pct": 0.0,
+            "remaining_sd": round(sd_start, 1),
+            "contributors": [],
+            "highlight": None,
+        }
+    )
+    points.extend(reversed(past_points_rev))
+
+    # 2. Now anchor (if no past days, Start == Now)
+    if past_days:
+        points.append(
+            {
+                "key": "now",
+                "label": "Now",
+                "phase": "now",
+                "win_prob": round(wp_now, 4),
+                "win_prob_p10": round(wp_now, 4),
+                "win_prob_p25": round(wp_now, 4),
+                "win_prob_p75": round(wp_now, 4),
+                "win_prob_p90": round(wp_now, 4),
+                "day_delta_pct": 0.0,
+                "remaining_sd": round(sd_now, 1),
+                "contributors": [],
+                "highlight": None,
+            }
+        )
+
+    # 3. Future days forward from Now -> Week End (variability decays to 0.0)
+    fut_var_by_day = {
+        d_str: sum(e["var"] for e in (my_fut.get(d_str, []) + opp_fut.get(d_str, [])))
+        for d_str in fut_days
+    }
+    tot_fut_var = sum(fut_var_by_day.values())
+    cum_resolved_var = 0.0
+    rng_fan = np.random.default_rng(202699)
+    z_fan = rng_fan.standard_normal(800)
+
+    for idx_f, d_str in enumerate(fut_days):
+        events = my_fut.get(d_str, []) + opp_fut.get(d_str, [])
+        events.sort(key=lambda e: e["win_pct_swing"], reverse=True)
+        cum_resolved_var += fut_var_by_day[d_str]
+        if idx_f == len(fut_days) - 1 or tot_fut_var <= 1e-6:
+            rem_frac = 0.0
+        else:
+            rem_frac = max(0.0, 1.0 - cum_resolved_var / tot_fut_var)
+        # Remaining variability shrinks as games complete and slots lock
+        rem_sd = float(sd_now * sqrt(rem_frac))
+        resolved_sd = float(sqrt(max(0.0, sd_now * sd_now - rem_sd * rem_sd)))
+
+        if rem_sd < 0.4:
+            # Final day resolves to 0 or 1 across realizations; expected Win% = wp_now
+            end_wps = np.where((margin_now + resolved_sd * z_fan) > 0.0, 1.0, 0.0)
+            wp_med = wp_now
+            p10, p25, p75, p90 = 0.0 if wp_now < 0.90 else 1.0, float(np.percentile(end_wps, 25)), float(np.percentile(end_wps, 75)), 1.0 if wp_now > 0.10 else 0.0
+        else:
+            # Normal approximation for conditional Win% at end of day d_str
+            # Phi((margin_now + resolved_sd * z) / rem_sd)
+            from scipy.special import ndtr
+            cond_wps = ndtr((margin_now + resolved_sd * z_fan) / rem_sd)
+            wp_med = float(np.mean(cond_wps))
+            p10 = float(np.percentile(cond_wps, 10))
+            p25 = float(np.percentile(cond_wps, 25))
+            p75 = float(np.percentile(cond_wps, 75))
+            p90 = float(np.percentile(cond_wps, 90))
+
+        day_dt = pd.Timestamp(d_str)
+        points.append(
+            {
+                "key": d_str,
+                "label": day_dt.strftime("%a %m/%d"),
+                "phase": "future",
+                "win_prob": round(wp_med, 4),
+                "win_prob_p10": round(p10, 4),
+                "win_prob_p25": round(p25, 4),
+                "win_prob_p75": round(p75, 4),
+                "win_prob_p90": round(p90, 4),
+                "day_delta_pct": 0.0,
+                "remaining_sd": round(rem_sd, 1),
+                "contributors": events[:8],
+                "highlight": events[0] if events and events[0]["win_pct_swing"] >= 2.5 else None,
+            }
+        )
+
+    return {
+        "team_a": team_a_name,
+        "team_b": team_b_name,
+        "current_win_prob": round(wp_now, 4),
+        "current_sd": round(sd_now, 1),
+        "points": points,
+    }
+

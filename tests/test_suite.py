@@ -1632,3 +1632,74 @@ def test_static_pages_export_creates_full_dashboard_bundle(monkeypatch, tmp_path
     assert manifest["week"] == 9
     assert "2025_reg" in manifest["history_keys"]
     assert "2025_po" in manifest["history_keys"]
+
+
+def test_optimal_slot_sharing_staggered_tipoffs_and_slot_closing_cost():
+    from sleeper_lockin.engine.lockin_dp import (
+        PlayerWeekPlan,
+        build_slot_sharing_context,
+        simulate_optimal_slot_sharing,
+    )
+
+    n_sims = 600
+    # 1 open PG slot, 2 PG players: early (16:00 PT = 00:00Z) and late (18:30 PT = 02:30Z)
+    # Staggered-tipoff slot sharing lets you start early_pg and swap to late_pg if early_pg underperforms!
+    plans = {
+        "early_pg": PlayerWeekPlan(
+            "early_pg", "Early PG", "early pg", "BOS", ("PG",), None, "PG", "UPCOMING", 0.0,
+            [{"game_id": "g1", "date": "2026-12-16", "tipoff_utc": "2026-12-17T00:00:00Z", "mu": 20.0, "down_sd": 7.0, "up_sd": 7.0}],
+            20.0, None, None, None, None, None, "UPCOMING", np.full(n_sims, 20.0),
+        ),
+        "late_pg": PlayerWeekPlan(
+            "late_pg", "Late PG", "late pg", "LAL", ("PG",), None, "BN", "UPCOMING", 0.0,
+            [{"game_id": "g2", "date": "2026-12-16", "tipoff_utc": "2026-12-17T02:30:00Z", "mu": 19.5, "down_sd": 7.0, "up_sd": 7.0}],
+            19.5, None, None, None, None, None, "UPCOMING", np.full(n_sims, 19.5),
+        ),
+        "big_star": PlayerWeekPlan(
+            "big_star", "Big Star", "big star", "NYK", ("C",), None, "BN", "UPCOMING", 0.0,
+            [{"game_id": "g3", "date": "2026-12-16", "tipoff_utc": "2026-12-17T00:00:00Z", "mu": 28.0, "down_sd": 7.0, "up_sd": 7.0}],
+            28.0, None, None, None, None, None, "UPCOMING", np.full(n_sims, 28.0),
+        ),
+    }
+    ctx = build_slot_sharing_context(plans, game_shock_map=None, n_sims=n_sims, seed=123)
+    assert ctx is not None
+
+    # Staggered swap in 1 PG slot must beat single-player EV (20.0) because late_pg rescues duds
+    shared_pg = simulate_optimal_slot_sharing(ctx, ["PG"], 0.0, set())
+    assert shared_pg is not None
+    assert float(np.mean(shared_pg)) > 21.5
+
+    # Closing UTIL vs closing PG when big_star (C-only) needs UTIL: keeping UTIL open is strictly better
+    lock_pg_open_util = simulate_optimal_slot_sharing(ctx, ["UTIL"], 25.0, {"early_pg"})
+    lock_util_open_pg = simulate_optimal_slot_sharing(ctx, ["PG"], 25.0, {"early_pg"})
+    assert lock_pg_open_util is not None and lock_util_open_pg is not None
+    assert float(np.mean(lock_pg_open_util)) > float(np.mean(lock_util_open_pg)) + 5.0
+
+    # Starter-to-starter slot shuffling:
+    # Slots ['SG', 'SF']. At 16:00, wing (SG/SF, mu=22) starts in SG, sf_dud (SF, mu=12) starts in SF.
+    # At 18:30, bench_sg (SG, mu=21) tips off: even if wing is kept, wing slides SG->SF to replace sf_dud!
+    plans_shuf = {
+        "wing": PlayerWeekPlan(
+            "wing", "Wing Flex", "wing flex", "BOS", ("SG", "SF"), None, "SG", "UPCOMING", 0.0,
+            [{"game_id": "s1", "date": "2026-12-16", "tipoff_utc": "2026-12-17T00:00:00Z", "mu": 22.0, "down_sd": 4.0, "up_sd": 4.0}],
+            22.0, None, None, None, None, None, "UPCOMING", np.full(n_sims, 22.0),
+        ),
+        "sf_dud": PlayerWeekPlan(
+            "sf_dud", "SF Dud", "sf dud", "ORL", ("SF",), None, "SF", "UPCOMING", 0.0,
+            [{"game_id": "s2", "date": "2026-12-16", "tipoff_utc": "2026-12-17T00:00:00Z", "mu": 12.0, "down_sd": 4.0, "up_sd": 4.0}],
+            12.0, None, None, None, None, None, "UPCOMING", np.full(n_sims, 12.0),
+        ),
+        "bench_sg": PlayerWeekPlan(
+            "bench_sg", "Bench SG", "bench sg", "LAL", ("SG",), None, "BN", "UPCOMING", 0.0,
+            [{"game_id": "s3", "date": "2026-12-16", "tipoff_utc": "2026-12-17T02:30:00Z", "mu": 21.0, "down_sd": 4.0, "up_sd": 4.0}],
+            21.0, None, None, None, None, None, "UPCOMING", np.full(n_sims, 21.0),
+        ),
+    }
+    ctx_shuf = build_slot_sharing_context(plans_shuf, game_shock_map=None, n_sims=n_sims, seed=456)
+    assert ctx_shuf is not None
+    shuf_res = simulate_optimal_slot_sharing(ctx_shuf, ["SG", "SF"], 0.0, set())
+    assert shuf_res is not None
+    # Static best without shuffling would be 22 + 12 = 34; with wing sliding SG->SF + bench_sg in SG -> ~43+
+    assert float(np.mean(shuf_res)) > 40.0
+
+
