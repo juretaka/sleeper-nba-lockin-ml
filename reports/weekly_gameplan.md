@@ -4,7 +4,7 @@
 ## 1. Weekly Posture & Matchup Outlook
 - **Strategy Mode:** **Chase Ceiling (Underdog Mode)**
 - **Guidance:** Trailing by -2.7 projected pts (44.4% win odds). Raise your bar: pass mediocre scores when games remain and hunt 84th-percentile ceiling spikes.
-- **Matchup Projection:** **jiraka** `254.2` (10th–90th: `230–277`) vs **birdkicker** `257.0`
+- **Matchup Projection:** **jiraka** `254.3` (10th–90th: `230–277`) vs **birdkicker** `257.0`
 - **Remaining Open Starter Games:** `25` yours vs `23` opponent
 
 ## 2. Team Profile vs. League Average
@@ -12,7 +12,7 @@
 - **Star Concentration (Top-3 Share):** 39.9% (League Avg 38.9%)
 - **Strengths:** Forwards (SF/PF) (+5.2 vs lg)
 - **Watch / Upgrade Areas:** Guards (PG/SG) (-1.4 vs lg), Bench Depth (-0.8 vs lg)
-- **Injury List:** Jalen Duren (DTD), Cameron Boozer (Out)
+- **Injury List:** Cameron Boozer (Out)
 
 | Unit | Your Avg EV | League Avg | Diff |
 |---|---:|---:|---:|
@@ -99,7 +99,7 @@
 | 12/18 @ WAS | 29.3 | 21.1 | 37.9 | 32 | 226.0 | 113.0 | 1.18 | Final Game | Smash DvP |
 
 ### [SG] LaMelo Ball (MIN) — PLAYED_OPEN | Cur: 26.0 | Slot EV: 26.0
-> PASS 26.0 (+3.1% Win%). Target 23.4+ (EV bar 23.2) in 12/16 vs LAL (proj 21.0, ceiling 27.3).
+> PASS 26.0 (+1.8% Win%). Target 23.3+ (EV bar 23.2) in 12/16 vs LAL (proj 21.0, ceiling 27.3).
 | Game | Pred | 16% Floor | 84% Ceiling | Min | Vegas O/U | Imp Team | DvP | Lock Cutoff | Tags |
 |---|---:|---:|---:|---:|---:|---:|---:|---|---|
 | 12/16 vs LAL | 21.0 | 13.9 | 27.3 | 30 | 225.5 | 114.0 | 1.00 | >= 20.2 | - |
@@ -122,7 +122,7 @@
 | 12/20 @ MEM | 18.6 | 11.6 | 25.5 | 30 | 226.0 | 113.0 | 0.93 | Final Game | Tough DvP |
 
 ### [C] Wendell Carter Jr. (ORL) — PLAYED_OPEN | Cur: 11.0 | Slot EV: 23.4
-> PASS 11.0 (-19.4% Win%). Target 23.1+ (EV bar 22.8) in 12/16 vs CLE (proj 19.5, ceiling 25.9).
+> PASS 11.0 (-20.7% Win%). Target 23.1+ (EV bar 22.8) in 12/16 vs CLE (proj 19.5, ceiling 25.9).
 | Game | Pred | 16% Floor | 84% Ceiling | Min | Vegas O/U | Imp Team | DvP | Lock Cutoff | Tags |
 |---|---:|---:|---:|---:|---:|---:|---:|---|---|
 | 12/16 vs CLE | 19.5 | 12.0 | 25.9 | 31 | 217.5 | 110.5 | 0.98 | >= 20.6 | Usage Vacuum |
@@ -130,7 +130,7 @@
 | 12/19 @ ATL | 18.6 | 11.0 | 25.2 | 31 | 226.0 | 113.0 | 1.11 | Final Game | Smash DvP, Usage Vacuum |
 
 ### [UTIL] Isaiah Joe (DET) — PLAYED_OPEN | Cur: 22.0 | Slot EV: 22.0
-> PASS 22.0 (-1.9% Win%). Target 21.8+ (EV bar 21.5) in 12/16 vs PHX (proj 17.9, ceiling 24.5).
+> PASS 22.0 (-1.9% Win%). Target 21.9+ (EV bar 21.5) in 12/16 vs PHX (proj 17.9, ceiling 24.5).
 | Game | Pred | 16% Floor | 84% Ceiling | Min | Vegas O/U | Imp Team | DvP | Lock Cutoff | Tags |
 |---|---:|---:|---:|---:|---:|---:|---:|---|---|
 | 12/16 vs PHX | 17.9 | 11.4 | 24.5 | 30 | 216.5 | 110.5 | 1.04 | >= 19.9 | - |
@@ -141,7 +141,7 @@
 > 3 games left starting 12/16 vs WAS (proj 29.9, cut >= >= 31.1). Top ceiling spot: 12/16 vs WAS (84th pct 36.7).
 | Game | Pred | 16% Floor | 84% Ceiling | Min | Vegas O/U | Imp Team | DvP | Lock Cutoff | Tags |
 |---|---:|---:|---:|---:|---:|---:|---:|---|---|
-| 12/16 vs WAS | 29.9 | 21.6 | 36.7 | 35 | 218.5 | 115.0 | 0.92 | >= 31.1 | Tough DvP, Blowout Risk |
+| 12/16 vs WAS | 29.9 | 21.6 | 36.7 | 35 | 218.5 | 115.5 | 0.92 | >= 31.1 | Tough DvP, Blowout Risk |
 | 12/18 vs UTA | 29.2 | 20.6 | 36.3 | 34 | 226.0 | 113.0 | 0.99 | >= 26.5 | - |
 | 12/20 vs DET | 27.6 | 19.4 | 34.7 | 34 | 226.0 | 113.0 | 0.95 | Final Game | - |
 
@@ -161,7 +161,7 @@
 | 12/18 vs PHX | 15.6 | 8.8 | 21.9 | 24 | 226.0 | 113.0 | 1.04 | >= 15.3 | - |
 | 12/20 vs GSW | 16.0 | 9.2 | 22.4 | 24 | 226.0 | 113.0 | 0.95 | Final Game | - |
 
-### [BN] Josh Hart (NYK) — PLAYED_OPEN | Cur: 17.0 | Slot EV: 20.5
+### [BN] Josh Hart (NYK) — UPCOMING | Cur: 17.0 | Slot EV: 20.5
 > 2 games left starting 12/16 @ NOP (proj 17.7, cut >= >= 16.6). Top ceiling spot: 12/16 @ NOP (84th pct 24.2).
 | Game | Pred | 16% Floor | 84% Ceiling | Min | Vegas O/U | Imp Team | DvP | Lock Cutoff | Tags |
 |---|---:|---:|---:|---:|---:|---:|---:|---|---|
@@ -184,7 +184,7 @@
 | 12/18 vs ORL | 12.6 | 6.1 | 19.8 | 25 | 226.0 | 113.0 | 0.91 | >= 13.7 | Tough DvP |
 | 12/20 vs WAS | 14.2 | 7.6 | 21.4 | 25 | 226.0 | 113.0 | 0.92 | Final Game | Tough DvP |
 
-### [BN] Jalen Duren (DET [DTD]) — UPCOMING | Cur: 0.0 | Slot EV: 15.9
+### [BN] Jalen Duren (DET [GTD]) — UPCOMING | Cur: 0.0 | Slot EV: 15.9
 > 3 games left starting 12/16 vs PHX (proj 14.2, cut >= >= 14.0). Top ceiling spot: 12/18 vs CLE (84th pct 22.9).
 | Game | Pred | 16% Floor | 84% Ceiling | Min | Vegas O/U | Imp Team | DvP | Lock Cutoff | Tags |
 |---|---:|---:|---:|---:|---:|---:|---:|---|---|
@@ -203,12 +203,12 @@
 ## 5. Opponent Ceiling Threats to Watch
 | Slot | Player | Status | Cur | Next Game | Next Pred | Max 84% Ceil | Rem G |
 |---|---|---|---:|---|---:|---:|---:|
-| PF | Giannis Antetokounmpo (MIA) | PLAYED_OPEN | 40.0 | 12/16 @ MEM | 31.8 | 43.8 | 3 |
+| UTIL | Giannis Antetokounmpo (MIA) | PLAYED_OPEN | 40.0 | 12/16 @ MEM | 31.8 | 43.8 | 3 |
 | SG | Jamal Murray (DEN) | PLAYED_OPEN | 16.0 | 12/17 vs ATL | 24.2 | 32.1 | 2 |
 | PG | Donovan Mitchell (CLE) | PLAYED_OPEN | 29.5 | 12/16 @ ORL | 23.7 | 32.0 | 3 |
 | SF | Yaxel Lendeborg (GSW) | PLAYED_OPEN | 18.0 | 12/16 @ IND | 22.4 | 31.3 | 3 |
 | UTIL | Joel Embiid (PHI) | PLAYED_OPEN | 24.0 | 12/17 vs DAL | 23.9 | 31.1 | 1 |
 | G | Jalen Brunson (NYK) | PLAYED_OPEN | 17.0 | 12/16 @ NOP | 23.1 | 30.2 | 2 |
-| C | Jusuf Nurkić (UTA) | UPCOMING | 22.0 | 12/16 @ CHI | 20.8 | 28.8 | 3 |
-| F | Julius Randle (BKN) | PLAYED_OPEN | 21.0 | 12/16 vs DAL | 21.1 | 28.6 | 3 |
-| UTIL | Lauri Markkanen (UTA) | UPCOMING | 19.5 | 12/16 @ CHI | 19.8 | 27.7 | 3 |
+| C | Jusuf Nurkić (UTA) | UPCOMING | 22.0 | 12/16 @ CHI | 20.7 | 28.8 | 3 |
+| PF | Julius Randle (BKN) | PLAYED_OPEN | 21.0 | 12/16 vs DAL | 21.1 | 28.6 | 3 |
+| F | Lauri Markkanen (UTA) | UPCOMING | 19.5 | 12/16 @ CHI | 19.8 | 27.7 | 3 |

@@ -1,23 +1,23 @@
 # Sleeper Lock-In Daily Brief — Week 9
-*Updated 2026-12-16 07:38 UTC | League: FBB League 🏀 (`1411447269626003456`)*
+*Updated 2026-12-16 10:00 UTC | League: FBB League 🏀 (`1411447269626003456`)*
 
 ## Matchup Outlook
-- **jiraka** (5-3): **254.2** +/- 18.6 (10th-90th: 230.4-276.8)
+- **jiraka** (5-3): **254.3** +/- 18.7 (10th-90th: 230.4-276.8)
 - **birdkicker** (7-1): **257.0** +/- 13.6 (10th-90th: 240.3-276.0)
-- **Win Probability:** **44.4%** (Range: **32%–60%**, Margin: **-2.7 ± 22.6**)
+- **Win Probability:** **44.4%** (Range: **31%–60%**, Margin: **-2.7 ± 22.6**)
 
 ## Lock-In Decisions (EV vs Win%-Optimal)
 | Slot | Player | Status | Current | Next Game | Next Pred | EV Cut | Win% Cut | Rec (Win% Delta) |
 |---|---|---|---|---|---:|---:|---:|---|
 | PG | Immanuel Quickley (TOR) | PLAYED_OPEN | 13.5 | 12/16 vs SAS | 20.3 | 24.7 | 24.9 | **PASS** (-24.4%) |
-| SG | LaMelo Ball (MIN) | PLAYED_OPEN | 26.0 | 12/16 vs LAL | 21.0 | 23.2 | 23.4 | **PASS** (+3.1%) |
+| SG | LaMelo Ball (MIN) | PLAYED_OPEN | 26.0 | 12/16 vs LAL | 21.0 | 23.2 | 23.3 | **PASS** (+1.8%) |
 | G | Stephon Castle (SAS) | PLAYED_OPEN | 33.0 | 12/16 @ TOR | 23.5 | 28.8 | 29.1 | **LOCK** (+6.8%) |
 | SF | Miles Bridges (PHX) | PLAYED_OPEN | 19.5 | 12/16 @ DET | 19.0 | 23.6 | 23.9 | **PASS** (-9.4%) |
 | PF | Aday Mara (OKC) | UPCOMING | - | 12/16 vs SAC | 19.8 | 20.9 | 23.2 | UPCOMING |
 | F | Jayson Tatum (BOS) | UPCOMING | - | 12/16 vs WAS | 29.9 | 31.1 | 33.7 | UPCOMING |
-| C | Wendell Carter Jr. (ORL) | PLAYED_OPEN | 11.0 | 12/16 vs CLE | 19.5 | 22.8 | 23.1 | **PASS** (-19.4%) |
+| C | Wendell Carter Jr. (ORL) | PLAYED_OPEN | 11.0 | 12/16 vs CLE | 19.5 | 22.8 | 23.1 | **PASS** (-20.7%) |
 | UTIL | Karl-Anthony Towns (NYK) | PLAYED_OPEN | 23.5 | 12/16 @ NOP | 30.1 | 32.4 | 32.6 | **PASS** (-24.4%) |
-| UTIL | Isaiah Joe (DET) | PLAYED_OPEN | 22.0 | 12/16 vs PHX | 17.9 | 21.5 | 21.8 | **PASS** (-1.9%) |
+| UTIL | Isaiah Joe (DET) | PLAYED_OPEN | 22.0 | 12/16 vs PHX | 17.9 | 21.5 | 21.9 | **PASS** (-1.9%) |
 
 ## Top Waiver & Streaming Targets
 | Player | Pos | Rem G | Rem EV | Next Wk EV | Win% Gain | Context |
