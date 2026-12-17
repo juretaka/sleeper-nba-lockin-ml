@@ -760,13 +760,20 @@
     const p75 = pts.map((p) => Number(p.win_prob_p75 ?? p.win_prob ?? 0) * 100);
     const p90 = pts.map((p) => Number(p.win_prob_p90 ?? p.win_prob ?? 0) * 100);
     const remSd = pts.map((p) => Number(p.remaining_sd ?? 0));
+    const projA = pts.map((p) => (p.proj_a != null ? Number(p.proj_a) : null));
+    const projB = pts.map((p) => (p.proj_b != null ? Number(p.proj_b) : null));
+    const hasProj = projA.some((v) => v != null);
 
     const hoverText = pts.map((p) => {
       const lines = [
         `<b>${p.label}</b> (${p.phase === "past" ? "Resolved" : (p.phase === "future" ? "Projected" : p.phase.toUpperCase())})`,
         `Win%: <b>${(Number(p.win_prob || 0) * 100).toFixed(1)}%</b>` + (p.phase === "past" ? ` (Day Δ: ${p.day_delta_pct >= 0 ? "+" : ""}${p.day_delta_pct}%)` : ""),
-        `Remaining Variability: <b>±${Number(p.remaining_sd || 0).toFixed(1)} pts</b>`,
       ];
+      if (p.proj_a != null && p.proj_b != null) {
+        const mSgn = Number(p.proj_margin || 0) >= 0 ? "+" : "";
+        lines.push(`Proj Score: <b>${Number(p.proj_a).toFixed(1)}</b> vs <b>${Number(p.proj_b).toFixed(1)}</b> (${mSgn}${Number(p.proj_margin || 0).toFixed(1)})`);
+      }
+      lines.push(`Remaining Variability: <b>±${Number(p.remaining_sd || 0).toFixed(1)} pts</b>`);
       if (Array.isArray(p.contributors) && p.contributors.length) {
         lines.push("<br><b>Top Player Impacts:</b>");
         p.contributors.slice(0, 4).forEach((c) => {
@@ -825,6 +832,37 @@
       },
     ];
 
+    if (hasProj) {
+      const hoverProjA = pts.map((p) => {
+        const dA = Number(p.day_pts_a || 0);
+        const dTxt = p.phase === "past" ? `<br>Day Shift: <b>${dA >= 0 ? "+" : ""}${dA.toFixed(1)} pts</b>` : "";
+        return `<b>${p.label}</b><br>${traj.team_a} Proj: <b>${Number(p.proj_a || 0).toFixed(1)}</b>${dTxt}`;
+      });
+      const hoverProjB = pts.map((p) => {
+        const dB = Number(p.day_pts_b || 0);
+        const dTxt = p.phase === "past" ? `<br>Day Shift: <b>${dB >= 0 ? "+" : ""}${dB.toFixed(1)} pts</b>` : "";
+        return `<b>${p.label}</b><br>${traj.team_b} Proj: <b>${Number(p.proj_b || 0).toFixed(1)}</b>${dTxt}`;
+      });
+      traces.push(
+        {
+          x, y: projA, yaxis: "y3", type: "scatter", mode: "lines+markers",
+          name: `${traj.team_a} Proj`,
+          line: { color: "#10B981", width: 2.5 },
+          marker: { size: 6, color: "#10B981", line: { color: "#0F172A", width: 1 } },
+          text: hoverProjA,
+          hoverinfo: "text",
+        },
+        {
+          x, y: projB, yaxis: "y3", type: "scatter", mode: "lines+markers",
+          name: `${traj.team_b} Proj`,
+          line: { color: "#F43F5E", width: 2.2, dash: "dot" },
+          marker: { size: 5.5, color: "#F43F5E", line: { color: "#0F172A", width: 1 } },
+          text: hoverProjB,
+          hoverinfo: "text",
+        }
+      );
+    }
+
     const annotations = [];
     // Find the single highest-swing future day so we don't crowd every future day with overlapping labels
     let topFutIdx = -1;
@@ -845,6 +883,7 @@
       annotations.push({
         x: p.label,
         y: wp[idx],
+        yref: "y",
         text: lbl,
         showarrow: true,
         arrowhead: 2,
@@ -875,16 +914,23 @@
       });
     }
 
-    global.Plotly.newPlot(elId, traces, makeLayout({
+    const layoutCfg = {
       title: {
-        text: `${traj.team_a} vs ${traj.team_b} — Weekly Win% Trajectory & Variability Decay`,
+        text: hasProj
+          ? `${traj.team_a} vs ${traj.team_b} — Weekly Win% & Projected Score Trajectory`
+          : `${traj.team_a} vs ${traj.team_b} — Weekly Win% Trajectory & Variability Decay`,
         font: { size: 14, color: "#F1F5F9" },
         x: 0.02,
       },
-      xaxis: { type: "category", title: "" },
-      yaxis: { type: "linear", title: "Win Probability (%)", range: [0, 102] },
+      xaxis: { type: "category", title: "", anchor: hasProj ? "y3" : "y" },
+      yaxis: {
+        type: "linear",
+        title: "Win Probability (%)",
+        range: [0, 102],
+        ...(hasProj ? { domain: [0.40, 1.0] } : {}),
+      },
       yaxis2: {
-        title: "Remaining Variability (±SD pts)",
+        title: "Remaining SD (±pts)",
         overlaying: "y",
         side: "right",
         rangemode: "tozero",
@@ -894,10 +940,20 @@
       },
       shapes,
       annotations,
-      height: 350,
-      margin: { t: 74, b: 42, l: 52, r: 58 },
+      height: hasProj ? 470 : 350,
+      margin: { t: 74, b: 42, l: 56, r: 58 },
       legend: { orientation: "h", y: 1.02, yanchor: "bottom", x: 1, xanchor: "right" },
-    }), PLOTLY_CFG);
+    };
+    if (hasProj) {
+      layoutCfg.yaxis3 = {
+        type: "linear",
+        title: "Proj FPTS",
+        domain: [0.0, 0.30],
+        automargin: true,
+      };
+    }
+
+    global.Plotly.newPlot(elId, traces, makeLayout(layoutCfg), PLOTLY_CFG);
   }
 
   global.ProCharts = {

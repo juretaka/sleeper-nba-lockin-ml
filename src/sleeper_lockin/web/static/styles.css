@@ -351,7 +351,7 @@ html, body {
   position: absolute;
   right: 0;
   top: calc(100% + 8px);
-  width: 268px;
+  width: 300px;
   background: var(--bg-card);
   border: 1px solid var(--border-strong);
   border-radius: 12px;
@@ -361,6 +361,7 @@ html, body {
 }
 .popover-title { font-weight: 700; font-size: 13px; margin-bottom: 8px; }
 .field-lbl { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; }
+.field-hint { font-size: 11px; color: #7DD3FC; margin: -4px 0 10px; line-height: 1.38; }
 .popover-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 /* Main Viewport & Views */
@@ -538,6 +539,16 @@ html, body {
 }
 .traj-side-you { color: #67E8F9; font-weight: 600; font-size: 10px; }
 .traj-side-opp { color: #FDA4AF; font-weight: 600; font-size: 10px; }
+.traj-proj-bar {
+  font-size: 10.6px;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  padding: 3px 6px;
+  margin-bottom: 6px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
 .traj-other-row {
   display: flex;
   justify-content: space-between;
@@ -686,6 +697,16 @@ html, body {
 }
 .traj-side-you { color: #67E8F9; font-weight: 600; font-size: 10px; }
 .traj-side-opp { color: #FDA4AF; font-weight: 600; font-size: 10px; }
+.traj-proj-bar {
+  font-size: 10.6px;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  padding: 3px 6px;
+  margin-bottom: 6px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
 .traj-other-row {
   display: flex;
   justify-content: space-between;

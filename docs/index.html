@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./static/styles.css?v=0.7.5" />
+  <link rel="stylesheet" href="./static/styles.css?v=0.7.6" />
   <script src="./static/plotly.min.js" defer></script>
 </head>
 <body>
@@ -59,7 +59,7 @@
         </button>
         <button class="nav-item" data-tab="backtest">
           <span class="nav-ic">🧪</span>
-          <span class="nav-lbl">Model Lab (v6)</span>
+          <span class="nav-lbl">Model Lab (v6.1)</span>
         </button>
       </nav>
 
@@ -93,13 +93,22 @@
             <button id="week-next-btn" class="week-step-btn" type="button" title="Next week" aria-label="Next week">›</button>
           </div>
           <div class="popover-wrap">
-            <button id="settings-btn" class="btn btn-ghost" title="League ID & Settings">⚙️ League</button>
+            <button id="settings-btn" class="btn btn-ghost" title="League ID & Simulation Settings">⚙️ Settings</button>
             <div id="settings-popover" class="popover hidden">
-              <div class="popover-title">Sleeper League Settings</div>
-              <label class="field-lbl">Sleeper League ID</label>
+              <div class="popover-title">Suite Settings</div>
+              <label class="field-lbl" for="league-id-input">Sleeper League ID</label>
               <input id="league-id-input" class="field-input mono" type="text" placeholder="e.g. 1411447269626003456" />
+              <label class="field-lbl" for="sim-worlds-select">Simulation Precision (Worlds)</label>
+              <select id="sim-worlds-select" class="field-input">
+                <option value="600">Fast · 600 worlds (~2s · ±2.0% SE)</option>
+                <option value="1500" selected>Balanced · 1,500 worlds (~5s · ±1.3% SE)</option>
+                <option value="3000">High · 3,000 worlds (~10s · ±0.9% SE)</option>
+                <option value="5000">Ultra · 5,000 worlds (~16s · ±0.7% SE)</option>
+                <option value="10000">Max · 10,000 worlds (~32s · ±0.5% SE)</option>
+              </select>
+              <div id="sim-worlds-est" class="field-hint"></div>
               <div class="popover-actions">
-                <button id="apply-league-btn" class="btn btn-primary btn-sm">Apply League</button>
+                <button id="apply-league-btn" class="btn btn-primary btn-sm">Apply Settings</button>
               </div>
             </div>
           </div>
@@ -155,8 +164,8 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script>window.LOCKIN_STATIC_MODE = true;</script>
-  <script src="./static/tables.js?v=0.7.5" defer></script>
-  <script src="./static/charts.js?v=0.7.5" defer></script>
-  <script src="./static/app.js?v=0.7.5" defer></script>
+  <script src="./static/tables.js?v=0.7.6" defer></script>
+  <script src="./static/charts.js?v=0.7.6" defer></script>
+  <script src="./static/app.js?v=0.7.6" defer></script>
 </body>
 </html>

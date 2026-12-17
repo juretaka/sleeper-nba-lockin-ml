@@ -2232,6 +2232,16 @@ def test_trajectory_honors_earlier_lock_and_other_players():
     assert fri["all_contributors_count"] == 5
     assert fri["other_players"] is not None and fri["other_players"]["count"] == 1
 
+    # Projected scores reconcile cleanly from Start -> Mon 12/14 -> Now -> Fri 12/18
+    import pytest
+    start_pt = by_key["start"]
+    now_pt = by_key["now"]
+    assert traj["current_proj_a"] == now_pt["proj_a"]
+    assert traj["current_proj_b"] == now_pt["proj_b"]
+    assert start_pt["proj_a"] + mon["day_pts_a"] == pytest.approx(now_pt["proj_a"], abs=0.2)
+    assert start_pt["proj_b"] + mon["day_pts_b"] == pytest.approx(now_pt["proj_b"], abs=0.2)
+    assert fri["proj_a"] == now_pt["proj_a"] and fri["proj_b"] == now_pt["proj_b"]
+
 
 def test_analyze_matchup_standalone_and_center_slot():
     import pytest
@@ -2564,6 +2574,69 @@ def test_same_pos_min_vacuum_parity_dynamic_anchor_and_1500_rollout_cache():
     r1 = simulate_optimal_slot_sharing(ctx, ["PG"], 0.0, set())
     r2 = simulate_optimal_slot_sharing(ctx, ["PG"], 0.0, set())
     assert r1 is r2
+
+
+def test_configurable_slot_sims_scales_eval_draws_and_preserves_consistency():
+    import pytest
+    from sleeper_lockin.config import load_config
+    from sleeper_lockin.engine.lockin_dp import analyze_league_week, analyze_matchup
+    from sleeper_lockin.model import LockInHybridModel
+
+    cfg = load_config()
+    if not cfg.model_path.exists():
+        pytest.skip("model_v6 artifact not present")
+    model = LockInHybridModel.load(cfg.model_path)
+
+    nba_today = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=11)).tz_localize(None).normalize()
+    g_fut1 = (nba_today + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    g_fut2 = (nba_today + pd.Timedelta(days=2)).strftime("%Y-%m-%d")
+
+    players_db = {
+        "m1": PlayerInfo("m1", "Guard Alpha", "guard alpha", "DET", ("PG", "SG"), None, "ACT"),
+        "o1": PlayerInfo("o1", "Opp Guard", "opp guard", "LAL", ("PG", "SG"), None, "ACT"),
+    }
+    hist_df = pd.DataFrame([
+        {"game_id": f"h_{p}", "game_date": "2026-12-01", "season": 2026, "player_id": p, "player_name": n, "player_key": k, "team": t, "opponent": "CHI", "home": 1.0, "minutes": 30.0, "pts": 24.0, "reb": 5.0, "ast": 4.0, "stl": 1.0, "blk": 1.0, "fg3m": 2.0, "tov": 1.0, "fgm": 8.0, "fga": 16.0, "ftm": 4.0, "fta": 5.0, "pos_bucket": "G", "starter": 1.0, "vegas_total": 222.0, "team_spread": -2.0}
+        for p, n, k, t in [("m1", "Guard Alpha", "guard alpha", "DET"), ("o1", "Opp Guard", "opp guard", "LAL")]
+    ])
+    wk_sched = pd.DataFrame([
+        {"game_id": f"g1_{tm}", "game_date": pd.Timestamp(g_fut1), "team": tm, "opponent": "SAS", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 222.0, "team_spread": -2.0}
+        for tm in ("DET", "LAL")
+    ] + [
+        {"game_id": f"g2_{tm}", "game_date": pd.Timestamp(g_fut2), "team": tm, "opponent": "PHX", "home": 0.0, "completed": False, "is_nba_cup": False, "vegas_total": 220.0, "team_spread": 2.0}
+        for tm in ("DET", "LAL")
+    ])
+    my_team = TeamState(1, "u1", "me", 5, 2, 0, 1000.0, 900.0, ["m1"], ["m1"], [], {}, 1, 0.0)
+    opp_team = TeamState(2, "u2", "opp", 4, 3, 0, 950.0, 940.0, ["o1"], ["o1"], [], {}, 1, 0.0)
+    snap = LeagueSnapshot(
+        league_id="L1",
+        league_name="Test",
+        season="2026",
+        week=9,
+        season_start_date="2026-10-20",
+        playoff_week_start=22,
+        playoff_teams=6,
+        num_teams=2,
+        roster_positions=["PG", "BN"],
+        scoring_settings={"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5},
+        teams={1: my_team, 2: opp_team},
+        players_db=players_db,
+        rostered_ids={"m1", "o1"},
+        free_agent_ids=[],
+        injured_out_keys_by_team={},
+        live_week=9,
+    )
+    ma_600 = analyze_matchup(my_team, opp_team, snap, hist_df, wk_sched, model, n_sims=6000, seed=42, slot_sims=600)
+    ma_3000 = analyze_matchup(my_team, opp_team, snap, hist_df, wk_sched, model, n_sims=6000, seed=42, slot_sims=3000)
+    lw_3000 = analyze_league_week(snap, hist_df, wk_sched, model, n_sims=6000, seed=42, slot_sims=3000)
+
+    assert len(ma_600["my"]["slot_eval_draws"]) == 600
+    assert len(ma_3000["my"]["slot_eval_draws"]) == 3000
+    assert ma_3000["win_trajectory"]["current_win_prob"] == pytest.approx(ma_3000["win_prob"], abs=1e-4)
+    mu3 = lw_3000["matchups"][0]
+    wp_lw = mu3["win_prob_a"] if mu3["team_a_id"] == 1 else (1.0 - mu3["win_prob_a"])
+    assert wp_lw == pytest.approx(ma_3000["win_prob"], abs=1e-4)
+
 
 
 

@@ -8,6 +8,18 @@
   const DEFAULT_ACTIONS_URL = "https://github.com/juretaka/sleeper-nba-lockin-ml/actions/workflows/daily_update.yml";
   const STATIC_LOCK_TIP = "Static GitHub Pages snapshot — run locally (sleeper-lockin serve) to save locks & re-simulate";
 
+  const ALLOWED_SIM_WORLDS = [600, 1500, 3000, 5000, 10000];
+  function _readSavedSimWorlds() {
+    try {
+      const raw = Number(localStorage.getItem("sleeper_lockin:sim_worlds") || 1500);
+      if (ALLOWED_SIM_WORLDS.includes(raw)) return raw;
+    } catch (_) {
+      // ignore storage errors
+    }
+    return 1500;
+  }
+  const initialSimWorlds = _readSavedSimWorlds();
+
   const state = {
     leagueId: null,
     user: null,
@@ -16,6 +28,7 @@
     maxWeek: 24,
     staticManifest: null,
     bootstrap: null,
+    simWorlds: initialSimWorlds,
     activeTab: "gameday",
     myLocks: {},
     oppLocks: {},
@@ -48,7 +61,7 @@
     draftManagerFilter: "",
     draftVerdictFilter: "",
     simConfig: {
-      canonical_slot_sims: 1500,
+      canonical_slot_sims: initialSimWorlds,
       dp_sims: 40000,
       season_sims: 10000,
       model_version: "v6.1",
@@ -229,9 +242,18 @@
     return null;
   }
 
+  function _simEstMs(profileKey, worlds = state.simWorlds) {
+    const prof = ACTION_PROFILES[profileKey];
+    const baseMs = (prof && prof.estMs) || 4000;
+    if (["matchup", "lock", "league_matchups", "guide", "waivers"].includes(profileKey)) {
+      return Math.max(1500, Math.round(baseMs * (Number(worlds || 1500) / 1500)));
+    }
+    return baseMs;
+  }
+
   function _simCounterText(profileKey, pct, isFinal = false) {
     const sc = state.simConfig || {};
-    const slotSims = Number(sc.canonical_slot_sims || 2000);
+    const slotSims = Number(state.simWorlds || sc.canonical_slot_sims || 1500);
     const dpSims = Number(sc.dp_sims || 40000);
     const seasonSims = Number(sc.season_sims || 10000);
     const nTeams = Number((state.bootstrap && state.bootstrap.num_teams) || 10);
@@ -280,8 +302,16 @@
     _progressActiveId = token;
     bar.dataset.profileKey = profileKey;
     const startMs = performance.now();
-    const estMs = Math.max(1200, prof.estMs || 4000);
-    const stages = prof.stages || ["Working..."];
+    const estMs = Math.max(1200, _simEstMs(profileKey, state.simWorlds));
+    const slotCountTxt = Number(state.simWorlds || 1500).toLocaleString();
+    const stages = profileKey === "matchup"
+      ? [
+          "Loading Sleeper snapshot & NBA schedule...",
+          "Computing v6.1 Minutes x Efficiency projections...",
+          `Running ${slotCountTxt} correlated Lock-In worlds (40,000 DP trials)...`,
+          "Solving collision-free holistic lock plans...",
+        ]
+      : (prof.stages || ["Working..."]);
 
     bar.classList.remove("hidden");
     if (titleEl) titleEl.textContent = prof.title;
@@ -546,7 +576,7 @@
   }
 
   async function apiGet(url, opts = {}) {
-    const timeoutMs = opts.timeoutMs ?? 90000;
+    const timeoutMs = opts.timeoutMs ?? Math.max(90000, _simEstMs(opts.progressKey ?? _profileKeyFromUrl(url), state.simWorlds) * 3);
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     const pKey = opts.progressKey ?? _profileKeyFromUrl(url);
@@ -578,7 +608,7 @@
       clearErrorBanner();
       return evaluateTradeStatic(body || {}, rosData);
     }
-    const timeoutMs = opts.timeoutMs ?? 90000;
+    const timeoutMs = opts.timeoutMs ?? Math.max(90000, _simEstMs(opts.progressKey ?? _profileKeyFromUrl(url), state.simWorlds) * 3);
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     const pKey = opts.progressKey ?? _profileKeyFromUrl(url);
@@ -722,7 +752,7 @@
   function applyBootstrapUI(boot) {
     state.bootstrap = boot;
     if (boot.sim_config) {
-      state.simConfig = { ...state.simConfig, ...boot.sim_config };
+      state.simConfig = { ...state.simConfig, ...boot.sim_config, canonical_slot_sims: state.simWorlds };
     }
     state.leagueId = boot.league_id;
     state.user = boot.selected_user;
@@ -891,6 +921,7 @@
         league_id: state.leagueId,
         week: state.week || null,
         user: state.user,
+        slot_sims: state.simWorlds,
       });
       if (seq !== state.gamedaySeq) return;
       state.cache[key] = data;
@@ -978,6 +1009,7 @@
         league_id: state.leagueId,
         week: state.week || null,
         user: state.user,
+        slot_sims: state.simWorlds,
       });
       state.cache[key] = data;
       renderGameDay(data);
@@ -1131,6 +1163,7 @@
         league_id: state.leagueId,
         week: state.week || null,
         user: state.user,
+        slot_sims: state.simWorlds,
       });
       state.cache[key] = data;
       renderGameDay(data);
@@ -1210,6 +1243,7 @@
         league_id: state.leagueId,
         week: state.week || null,
         user: state.user,
+        slot_sims: state.simWorlds,
       });
       state.cache[key] = data;
       renderGameDay(data);
@@ -1631,7 +1665,7 @@
       return;
     }
     setSkeleton("matchups");
-    const q = qs({ league_id: state.leagueId, week: state.week || null, user: state.user });
+    const q = qs({ league_id: state.leagueId, week: state.week || null, user: state.user, slot_sims: state.simWorlds });
     const data = await apiGet(`/api/league/matchups?${q}`);
     state.cache[key] = data;
     renderMatchups(data);
@@ -1644,6 +1678,7 @@
       <div class="traj-legend">
         <span><b>Past days:</b> <code>Win X% · Δ ±Y%</code> = matchup Win% after that day &amp; that day's Win% shift</span>
         <span><b>Upcoming days:</b> <code>Proj X% · ±SD</code> = expected conditional Win% &amp; remaining margin uncertainty (pts SD)</span>
+        <span><b>Projected Score row:</b> Team projected final totals after each day's shifts (<code>+pts/−pts</code>)</span>
         <span><b>Tags:</b> <span class="traj-side-you">(You)</span> / <span class="traj-side-opp">(Opp)</span> · 🔒 locked score (future days excluded)</span>
       </div>`;
     const dayCols = traj.points
@@ -1653,6 +1688,22 @@
         const headRight = p.phase === "past"
           ? `<span title="Cumulative matchup Win% after this day">Win <b>${wpPct}%</b></span> · <span class="${p.day_delta_pct >= 0 ? "kpi-pos" : "kpi-neg"}" title="How much this day's games shifted your Win%">Δ ${p.day_delta_pct >= 0 ? "+" : ""}${p.day_delta_pct}%</span>`
           : `<span title="Expected conditional Win% at end of this day">Proj <b>${wpPct}%</b></span> · <span class="muted" title="Remaining matchup point-margin uncertainty (SD pts) after this day">±${Number(p.remaining_sd || 0).toFixed(1)} SD</span>`;
+        let projRow = "";
+        if (p.proj_a != null && p.proj_b != null) {
+          if (p.phase === "past") {
+            const dA = Number(p.day_pts_a || 0);
+            const dB = Number(p.day_pts_b || 0);
+            const aSgn = dA >= 0 ? "+" : "";
+            const bSgn = dB >= 0 ? "+" : "";
+            const aCls = dA >= 0 ? "kpi-pos" : "kpi-neg";
+            const bCls = dB >= 0 ? "kpi-neg" : "kpi-pos";
+            projRow = `<div class="traj-proj-bar" title="Projected final week totals at end of ${escapeHtml(p.label)} (${escapeHtml(traj.team_a || "You")} ${aSgn}${dA.toFixed(1)}, ${escapeHtml(traj.team_b || "Opp")} ${bSgn}${dB.toFixed(1)})"><span>Proj <b>${Number(p.proj_a).toFixed(1)}</b> <span class="${aCls}">(${aSgn}${dA.toFixed(1)})</span> vs <b>${Number(p.proj_b).toFixed(1)}</b> <span class="${bCls}">(${bSgn}${dB.toFixed(1)})</span></span></div>`;
+          } else {
+            const mVal = Number(p.proj_margin || 0);
+            const mCls = mVal >= 0 ? "kpi-pos" : "kpi-neg";
+            projRow = `<div class="traj-proj-bar" title="Expected final week totals & projected margin"><span>Proj <b>${Number(p.proj_a).toFixed(1)}</b> vs <b>${Number(p.proj_b).toFixed(1)}</b> <span class="${mCls}">(${mVal >= 0 ? "+" : ""}${mVal.toFixed(1)})</span></span></div>`;
+          }
+        }
         const contribs = (p.contributors || []).slice(0, 4).map((c) => {
           const rowStyle = 'style="display:flex;justify-content:space-between;align-items:center;gap:6px;"';
           const isYou = Number(c.sign || 0) > 0;
@@ -1680,10 +1731,11 @@
         }
         return `
           <div class="glass-card" style="padding:10px 12px;min-width:190px;flex:1 1 200px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;font-size:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;font-size:12px;">
               <b>${escapeHtml(p.label)}</b>
               <span style="white-space:nowrap;">${headRight}</span>
             </div>
+            ${projRow}
             <div style="font-size:11px;display:flex;flex-direction:column;gap:3px;">${contribs || `<span class="muted">No games</span>`}${otherHtml}</div>
           </div>`;
       }).join("");
@@ -2048,6 +2100,7 @@
       league_id: state.leagueId,
       week: state.week || null,
       user: state.user,
+      slot_sims: state.simWorlds,
     });
     state.cache[key] = data;
     renderGuide(data);
@@ -2334,7 +2387,7 @@
       return;
     }
     setSkeleton("waivers");
-    const q = qs({ league_id: state.leagueId, week: state.week || null, user: state.user });
+    const q = qs({ league_id: state.leagueId, week: state.week || null, user: state.user, slot_sims: state.simWorlds });
     const data = await apiGet(`/api/waivers?${q}`);
     state.cache[key] = data;
     renderWaivers(data);
@@ -3532,8 +3585,32 @@
     }
 
     const settingsPop = document.getElementById("settings-popover");
+    const simSel = document.getElementById("sim-worlds-select");
+    const simEst = document.getElementById("sim-worlds-est");
+    function _updateSimWorldsHint(wVal) {
+      if (!simEst) return;
+      const w = Number(wVal || state.simWorlds || 1500);
+      const muSec = (_simEstMs("matchup", w) / 1000).toFixed(0);
+      const lmSec = (_simEstMs("league_matchups", w) / 1000).toFixed(0);
+      const sePct = (50.0 / Math.sqrt(Math.max(1, w))).toFixed(2);
+      simEst.textContent = `Est. Matchup ~${muSec}s · League Matchups ~${lmSec}s · Win% sampling error ±${sePct}%`;
+    }
+    if (simSel) {
+      simSel.value = String(state.simWorlds);
+      _updateSimWorldsHint(state.simWorlds);
+      if (IS_STATIC) {
+        simSel.disabled = true;
+        simSel.title = "Static snapshot — run locally (`sleeper-lockin serve`) to change simulation worlds";
+      } else {
+        simSel.addEventListener("change", () => _updateSimWorldsHint(simSel.value));
+      }
+    }
     document.getElementById("settings-btn").addEventListener("click", (e) => {
       e.stopPropagation();
+      if (simSel) {
+        simSel.value = String(state.simWorlds);
+        _updateSimWorldsHint(state.simWorlds);
+      }
       settingsPop.classList.toggle("hidden");
     });
     document.addEventListener("click", (e) => {
@@ -3544,12 +3621,21 @@
     document.getElementById("apply-league-btn").addEventListener("click", () => {
       const lid = document.getElementById("league-id-input").value.trim();
       if (!lid) return;
+      const leagueChanged = lid !== state.leagueId;
+      const nextWorlds = simSel ? Number(simSel.value || 1500) : state.simWorlds;
+      if (ALLOWED_SIM_WORLDS.includes(nextWorlds)) {
+        state.simWorlds = nextWorlds;
+        state.simConfig = { ...state.simConfig, canonical_slot_sims: nextWorlds };
+        try { localStorage.setItem("sleeper_lockin:sim_worlds", String(nextWorlds)); } catch (_) {}
+      }
       state.leagueId = lid;
-      state.user = null;
+      if (leagueChanged) state.user = null;
       state.cache = {};
       settingsPop.classList.add("hidden");
-      initBootstrap()
+      const afterBoot = leagueChanged ? initBootstrap() : Promise.resolve();
+      afterBoot
         .then(() => loadTab(state.activeTab, true))
+        .then(() => showToast(`Settings applied (${state.simWorlds.toLocaleString()} simulation worlds).`))
         .catch((err) => {
           showErrorBanner(err.message, () => initBootstrap().then(() => loadTab(state.activeTab, true)));
           showToast(err.message, true);

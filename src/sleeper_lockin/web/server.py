@@ -372,6 +372,7 @@ class MatchupRequest(BaseModel):
     opp_locked_slots: dict[str, str] | None = None
     locked_scores: dict[str, float] | None = None
     opp_locked_scores: dict[str, float] | None = None
+    slot_sims: int | None = None
 
 
 class LockUpdateRequest(BaseModel):
@@ -411,15 +412,22 @@ class TradeEvaluateRequest(BaseModel):
     health_overrides: dict[str, float] = Field(default_factory=dict)
 
 
-def _sim_config_payload(cfg: SuiteConfig) -> dict[str, Any]:
+def _resolve_slot_sims(slot_sims: int | None) -> int:
+    if slot_sims is None or not isinstance(slot_sims, (int, float, str)):
+        return int(CANONICAL_SLOT_SIMS)
+    return max(200, min(10_000, int(slot_sims)))
+
+
+def _sim_config_payload(cfg: SuiteConfig, slot_sims: int | None = None) -> dict[str, Any]:
     meta: dict[str, Any] = {}
     if cfg.model_meta_path.exists():
         try:
             meta = json.loads(cfg.model_meta_path.read_text(encoding="utf-8"))
         except Exception:
             meta = {}
+    eff_slot_sims = _resolve_slot_sims(slot_sims)
     return {
-        "canonical_slot_sims": int(CANONICAL_SLOT_SIMS),
+        "canonical_slot_sims": eff_slot_sims,
         "dp_sims": int(cfg.n_sims),
         "season_sims": int(cfg.season_sims),
         "model_version": str(meta.get("version", "v6.1")),
@@ -442,7 +450,9 @@ def _compute_matchup_object(
     opp_locked_slots: dict[str, str] | None = None,
     locked_scores: dict[str, float] | None = None,
     opp_locked_scores: dict[str, float] | None = None,
+    slot_sims: int | None = None,
 ):
+    eff_slot_sims = _resolve_slot_sims(slot_sims)
     snap, wk_sched, _, _, _, _ = _load_snapshot_bundles(cfg, week)
     model = _load_model_cached(cfg)
     raw_df = _load_logs_cached(cfg)
@@ -502,7 +512,7 @@ def _compute_matchup_object(
         tuple(sorted((str(k), round(float(v), 2)) for k, v in opp_scores.items())),
     )
     matchup = _cached(
-        ("matchup_obj", snap.league_id, snap.week, my_team.roster_id, opp_team.roster_id if opp_team else None, lock_fp),
+        ("matchup_obj", snap.league_id, snap.week, my_team.roster_id, opp_team.roster_id if opp_team else None, eff_slot_sims, lock_fp),
         600.0,
         lambda: analyze_matchup(
             my_team=my_team,
@@ -519,6 +529,7 @@ def _compute_matchup_object(
             opp_locked_scores=opp_scores,
             n_sims=cfg.n_sims,
             seed=cfg.seed,
+            slot_sims=eff_slot_sims,
         ),
     )
     return snap, wk_sched, my_team, opp_team, matchup, my_locks, opp_locks, my_slots, opp_slots
@@ -763,6 +774,7 @@ def create_app() -> FastAPI:
             req.opp_locked_slots,
             req.locked_scores,
             req.opp_locked_scores,
+            req.slot_sims,
         )
         store = _get_lock_store(cfg)
         my_scores_eff = (
@@ -1063,7 +1075,7 @@ def create_app() -> FastAPI:
                 "my_lock_rows": my_lock_rows,
                 "opp_lock_rows": opp_lock_rows,
                 "lineup": lineup_out,
-                "sim_config": _sim_config_payload(cfg),
+                "sim_config": _sim_config_payload(cfg, req.slot_sims),
             }
         )
 
@@ -1072,8 +1084,10 @@ def create_app() -> FastAPI:
         league_id: str | None = Query(default=None),
         week: int | None = Query(default=None),
         user: str | None = Query(default=None),
+        slot_sims: int | None = Query(default=None),
     ):
         cfg = _get_cfg(league_id, user)
+        eff_slot_sims = _resolve_slot_sims(slot_sims)
         snap, wk_sched, _, _, _, _ = _load_snapshot_bundles(cfg, week)
         model = _load_model_cached(cfg)
         raw_df = _load_logs_cached(cfg)
@@ -1106,9 +1120,10 @@ def create_app() -> FastAPI:
                 locked_scores_by_roster=scores_by_roster,
                 n_sims=min(10_000, max(4_000, cfg.n_sims)),
                 seed=cfg.seed,
+                slot_sims=eff_slot_sims,
             )
 
-        lw = _cached(("league_matchups", snap.league_id, snap.week, lock_fp), 600.0, _compute_all)
+        lw = _cached(("league_matchups", snap.league_id, snap.week, eff_slot_sims, lock_fp), 600.0, _compute_all)
         team_res_map = lw["teams"]
         pw_probs = lw["pairwise_win_prob"]
         allplay_map = lw["allplay_win_pct"]
@@ -1308,6 +1323,9 @@ def create_app() -> FastAPI:
             req.opp_locked_overrides,
             req.locked_slots,
             req.opp_locked_slots,
+            req.locked_scores,
+            req.opp_locked_scores,
+            req.slot_sims,
         )
         ros_df, pr_df = _load_ros_and_rankings_cached(cfg, req.week)
         guide = build_weekly_team_guide(
@@ -1325,12 +1343,13 @@ def create_app() -> FastAPI:
         league_id: str | None = Query(default=None),
         week: int | None = Query(default=None),
         user: str | None = Query(default=None),
+        slot_sims: int | None = Query(default=None),
     ):
         cfg = _get_cfg(league_id, user)
         snap, wk_sched, nxt_sched, _, _, _ = _load_snapshot_bundles(cfg, week)
         model = _load_model_cached(cfg)
         raw_df = _load_logs_cached(cfg)
-        _, _, _, _, matchup, _, _, _, _ = _compute_matchup_object(cfg, week, user, None, None)
+        _, _, _, _, matchup, _, _, _, _ = _compute_matchup_object(cfg, week, user, None, None, slot_sims=slot_sims)
         opp_draws = matchup["opp"]["total_draws"] if matchup["opp"] else None
         w_df = rank_waiver_targets(
             snapshot=snap,

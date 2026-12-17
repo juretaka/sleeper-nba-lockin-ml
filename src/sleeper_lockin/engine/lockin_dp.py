@@ -281,9 +281,10 @@ def _build_game_shock_map(
     week_schedule_df: pd.DataFrame,
     n_sims: int,
     seed: int = 2026,
+    slot_sims: int = CANONICAL_SLOT_SIMS,
 ) -> dict[str, np.ndarray]:
     """Generate deterministic per-game shocks independent of total game list order or n_sims."""
-    shock_len = max(int(n_sims), CANONICAL_SLOT_SIMS)
+    shock_len = max(int(n_sims), int(slot_sims), CANONICAL_SLOT_SIMS)
     shocks: dict[str, np.ndarray] = {}
     if len(week_schedule_df) > 0:
         for gid in week_schedule_df["game_id"].astype(str).unique():
@@ -410,6 +411,7 @@ def build_slot_sharing_context(
     n_sims: int,
     seed: int = 2026,
     rho: float = 0.20,
+    slot_sims: int = CANONICAL_SLOT_SIMS,
 ) -> dict | None:
     """Pre-simulate correlated per-game draws & causal observation noise for slot-sharing rollout."""
     days_set: set[str] = set()
@@ -439,7 +441,7 @@ def build_slot_sharing_context(
     for d in days_order:
         games_by_day[d].sort(key=lambda x: (x[0], x[1]))
 
-    m_eval = min(CANONICAL_SLOT_SIMS, int(n_sims))
+    m_eval = min(max(1, min(20_000, int(slot_sims))), int(n_sims))
     rng = np.random.default_rng(seed + 7711)
     sim_scores: dict[tuple[str, str], np.ndarray] = {}
     sim_z: dict[tuple[str, str], np.ndarray] = {}
@@ -991,6 +993,7 @@ def analyze_team_week(
     game_shock_map: Mapping[str, np.ndarray] | None = None,
     precomputed_preds_by_key: Mapping[str, list[dict]] | None = None,
     include_auto_open_locks: bool = False,
+    slot_sims: int = CANONICAL_SLOT_SIMS,
 ) -> dict:
     """Project all rostered players using v6 skew-matched correlated DP & optimal lineup."""
     rng = np.random.default_rng(seed + team.roster_id)
@@ -1334,6 +1337,7 @@ def analyze_team_week(
         game_shock_map=game_shock_map,
         n_sims=n_sims,
         seed=seed + team.roster_id,
+        slot_sims=slot_sims,
     )
     slot_eval_draws: np.ndarray | None = None
     if slot_sharing_ctx is not None:
@@ -2070,10 +2074,11 @@ def analyze_matchup(
     opp_locked_scores: Mapping[str, float] | None = None,
     n_sims: int = 40_000,
     seed: int = 2026,
+    slot_sims: int = CANONICAL_SLOT_SIMS,
 ) -> dict:
     """Run correlated matchup simulation + Win%-aware Lock-In decision analysis."""
     # Generate shared game-environment shocks for all games in the week
-    game_shock_map = _build_game_shock_map(week_schedule_df, n_sims=n_sims, seed=seed)
+    game_shock_map = _build_game_shock_map(week_schedule_df, n_sims=n_sims, seed=seed, slot_sims=slot_sims)
 
     my_res = analyze_team_week(
         my_team,
@@ -2087,6 +2092,7 @@ def analyze_matchup(
         n_sims=n_sims,
         seed=seed,
         game_shock_map=game_shock_map,
+        slot_sims=slot_sims,
     )
 
     if opp_team is None:
@@ -2114,6 +2120,7 @@ def analyze_matchup(
         seed=seed,
         game_shock_map=game_shock_map,
         include_auto_open_locks=False,
+        slot_sims=slot_sims,
     )
 
     my_tot = my_res["total_draws"]
@@ -2308,9 +2315,10 @@ def analyze_league_week(
     locked_scores_by_roster: Mapping[str | int, Mapping[str, float]] | None = None,
     n_sims: int = 10_000,
     seed: int = 2026,
+    slot_sims: int = CANONICAL_SLOT_SIMS,
 ) -> dict:
     """Simulate every team in the league with shared game shocks and compute all H2H / pairwise odds."""
-    game_shock_map = _build_game_shock_map(week_schedule_df, n_sims=n_sims, seed=seed)
+    game_shock_map = _build_game_shock_map(week_schedule_df, n_sims=n_sims, seed=seed, slot_sims=slot_sims)
 
     week_start = (
         pd.to_datetime(week_schedule_df["game_date"]).min()
@@ -2352,6 +2360,7 @@ def analyze_league_week(
             seed=seed,
             game_shock_map=game_shock_map,
             precomputed_preds_by_key=preds_by_key,
+            slot_sims=slot_sims,
         )
 
     rids = sorted(team_results.keys())
@@ -2431,6 +2440,8 @@ def compute_weekly_win_trajectory(
     wp_now = float(np.mean(diff_now > 0.0))
     sd_now = float(np.std(diff_now))
     margin_now = float(np.mean(diff_now))
+    my_mean_now = float(np.mean(my_tot)) if len(my_tot) > 0 else float(my_res.get("mean", 0.0))
+    opp_mean_now = float(np.mean(opp_tot)) if len(opp_tot) > 0 else float(opp_res.get("mean", 0.0))
 
     if len(week_schedule_df) > 0:
         sched_dates = pd.to_datetime(week_schedule_df["game_date"]).dt.normalize()
@@ -2561,18 +2572,26 @@ def compute_weekly_win_trajectory(
 
     # 1. Reconstruct past days backward from Now -> Start
     cum_past_pts = 0.0
+    cum_my_pts = 0.0
+    cum_opp_pts = 0.0
     cum_past_var = 0.0
     past_points_rev: list[dict] = []
     for d_str in reversed(past_days):
         events = my_past.get(d_str, []) + opp_past.get(d_str, [])
         events.sort(key=lambda e: abs(e["win_pct_delta"]), reverse=True)
-        day_pts = sum(e["sign"] * e["pts_delta"] for e in events)
+        day_pts_a = sum(float(e["pts_delta"]) for e in my_past.get(d_str, []))
+        day_pts_b = sum(float(e["pts_delta"]) for e in opp_past.get(d_str, []))
+        day_pts = day_pts_a - day_pts_b
+        proj_a_after = my_mean_now - cum_my_pts
+        proj_b_after = opp_mean_now - cum_opp_pts
         # Approximate variance resolved on that day (~7.0^2 per starter game)
         day_var = sum((7.0 if abs(e["pts_delta"]) > 0 else 5.0) ** 2 for e in events[:12]) * 0.55
         wp_after = float(np.mean((diff_now - cum_past_pts) > 0.0))
         wp_before = float(np.mean((diff_now - cum_past_pts - day_pts) > 0.0))
         sd_after = float(sqrt(sd_now * sd_now + cum_past_var))
         cum_past_pts += day_pts
+        cum_my_pts += day_pts_a
+        cum_opp_pts += day_pts_b
         cum_past_var += day_var
         day_dt = pd.Timestamp(d_str)
         rest_past = events[4:] if len(events) > 4 else []
@@ -2597,6 +2616,11 @@ def compute_weekly_win_trajectory(
                 "win_prob_p90": round(wp_after, 4),
                 "day_delta_pct": round((wp_after - wp_before) * 100.0, 1),
                 "remaining_sd": round(sd_after, 1),
+                "proj_a": round(proj_a_after, 1),
+                "proj_b": round(proj_b_after, 1),
+                "proj_margin": round(proj_a_after - proj_b_after, 1),
+                "day_pts_a": round(day_pts_a, 1),
+                "day_pts_b": round(day_pts_b, 1),
                 "contributors": events[:8],
                 "all_contributors_count": len(events),
                 "other_players": other_past,
@@ -2606,6 +2630,8 @@ def compute_weekly_win_trajectory(
 
     wp_start = float(np.mean((diff_now - cum_past_pts) > 0.0))
     sd_start = float(sqrt(sd_now * sd_now + cum_past_var))
+    proj_start_a = my_mean_now - cum_my_pts
+    proj_start_b = opp_mean_now - cum_opp_pts
     points.append(
         {
             "key": "start",
@@ -2618,6 +2644,11 @@ def compute_weekly_win_trajectory(
             "win_prob_p90": round(wp_start, 4),
             "day_delta_pct": 0.0,
             "remaining_sd": round(sd_start, 1),
+            "proj_a": round(proj_start_a, 1),
+            "proj_b": round(proj_start_b, 1),
+            "proj_margin": round(proj_start_a - proj_start_b, 1),
+            "day_pts_a": 0.0,
+            "day_pts_b": 0.0,
             "contributors": [],
             "highlight": None,
         }
@@ -2638,6 +2669,11 @@ def compute_weekly_win_trajectory(
                 "win_prob_p90": round(wp_now, 4),
                 "day_delta_pct": 0.0,
                 "remaining_sd": round(sd_now, 1),
+                "proj_a": round(my_mean_now, 1),
+                "proj_b": round(opp_mean_now, 1),
+                "proj_margin": round(margin_now, 1),
+                "day_pts_a": 0.0,
+                "day_pts_b": 0.0,
                 "contributors": [],
                 "highlight": None,
             }
@@ -2704,6 +2740,11 @@ def compute_weekly_win_trajectory(
                 "win_prob_p90": round(p90, 4),
                 "day_delta_pct": 0.0,
                 "remaining_sd": round(rem_sd, 1),
+                "proj_a": round(my_mean_now, 1),
+                "proj_b": round(opp_mean_now, 1),
+                "proj_margin": round(margin_now, 1),
+                "day_pts_a": 0.0,
+                "day_pts_b": 0.0,
                 "contributors": events[:8],
                 "all_contributors_count": len(events),
                 "other_players": other_fut,
@@ -2716,6 +2757,8 @@ def compute_weekly_win_trajectory(
         "team_b": team_b_name,
         "current_win_prob": round(wp_now, 4),
         "current_sd": round(sd_now, 1),
+        "current_proj_a": round(my_mean_now, 1),
+        "current_proj_b": round(opp_mean_now, 1),
         "points": points,
     }
 
