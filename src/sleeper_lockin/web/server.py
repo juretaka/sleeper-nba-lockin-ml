@@ -24,6 +24,8 @@ from sleeper_lockin.data.sleeper import SleeperClient
 from sleeper_lockin.engine.backtest import run_walk_forward_backtest
 from sleeper_lockin.engine.draft_analyzer import analyze_draft
 from sleeper_lockin.engine.lockin_dp import (
+    _canonical_eval_draws,
+    _compute_matchup_odds,
     analyze_league_week,
     analyze_matchup,
     compute_weekly_win_trajectory,
@@ -981,16 +983,14 @@ def create_app() -> FastAPI:
                 }
             )
 
-        wp_low = None
-        wp_high = None
-        margin_sd = None
-        if opp_res and opp_team and wp is not None:
-            diff = np.asarray(my_res["total_draws"], dtype=float) - np.asarray(opp_res["total_draws"], dtype=float)
-            margin_sd = float(np.std(diff))
-            shift = 0.35 * margin_sd
-            wp_low = round(float(np.mean((diff - shift) > 0.0)), 4)
-            wp_high = round(float(np.mean((diff + shift) > 0.0)), 4)
-            margin_sd = round(margin_sd, 1)
+        wp_low = matchup.get("win_prob_low")
+        wp_high = matchup.get("win_prob_high")
+        margin_sd = matchup.get("margin_sd")
+        if opp_res and opp_team and wp is not None and (wp_low is None or wp_high is None or margin_sd is None):
+            odds_fb = _compute_matchup_odds(_canonical_eval_draws(my_res), _canonical_eval_draws(opp_res))
+            wp_low = odds_fb["win_prob_low"]
+            wp_high = odds_fb["win_prob_high"]
+            margin_sd = round(float(odds_fb["margin_sd"]), 1)
 
         return _sanitize(
             {
@@ -1018,7 +1018,7 @@ def create_app() -> FastAPI:
                     "sd": round(float(my_res["sd"]), 1),
                     "p10": round(float(my_res["p10"]), 1),
                     "p90": round(float(my_res["p90"]), 1),
-                    "draws": _sample_draws(my_res["total_draws"]),
+                    "draws": _sample_draws(_canonical_eval_draws(my_res)),
                 },
                 "opp": {
                     "roster_id": opp_team.roster_id,
@@ -1029,7 +1029,7 @@ def create_app() -> FastAPI:
                     "sd": round(float(opp_res["sd"]), 1),
                     "p10": round(float(opp_res["p10"]), 1),
                     "p90": round(float(opp_res["p90"]), 1),
-                    "draws": _sample_draws(opp_res["total_draws"]),
+                    "draws": _sample_draws(_canonical_eval_draws(opp_res)),
                 }
                 if opp_res and opp_team
                 else None,
@@ -1182,7 +1182,7 @@ def create_app() -> FastAPI:
                 "p90": round(float(res["p90"]), 1),
                 "locked_count": locked_cnt,
                 "rem_games": rem_games_cnt,
-                "draws_sample": _sample_draws(res["total_draws"], max_points=600),
+                "draws_sample": _sample_draws(_canonical_eval_draws(res), max_points=600),
                 "roster_rows": roster_rows,
             }
 

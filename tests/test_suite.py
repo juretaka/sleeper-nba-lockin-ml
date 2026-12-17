@@ -2328,4 +2328,144 @@ def test_analyze_matchup_standalone_and_center_slot():
     assert m_dec["standalone_win_prob_delta"] is not None
 
 
+def test_win_prob_consistency_across_matchup_holistic_decisions_trajectory_and_league():
+    import pytest
+    from sleeper_lockin.config import load_config
+    from sleeper_lockin.engine.lockin_dp import analyze_league_week, analyze_matchup
+    from sleeper_lockin.model import LockInHybridModel
+
+    cfg = load_config()
+    if not cfg.model_path.exists():
+        pytest.skip("model_v6 artifact not present")
+    model = LockInHybridModel.load(cfg.model_path)
+
+    nba_today = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=11)).tz_localize(None).normalize()
+    g_today = nba_today.strftime("%Y-%m-%d")
+    g_fut1 = (nba_today + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    g_fut2 = (nba_today + pd.Timedelta(days=2)).strftime("%Y-%m-%d")
+
+    players_db = {
+        "m1": PlayerInfo("m1", "Guard Alpha", "guard alpha", "DET", ("PG", "SG"), None, "ACT"),
+        "m2": PlayerInfo("m2", "Big Beta", "big beta", "BOS", ("PF", "C"), None, "ACT"),
+        "m3": PlayerInfo("m3", "Wing Gamma", "wing gamma", "NYK", ("SF", "PF"), None, "ACT"),
+        "o1": PlayerInfo("o1", "Opp Guard", "opp guard", "LAL", ("PG", "SG"), None, "ACT"),
+        "o2": PlayerInfo("o2", "Opp Big", "opp big", "MIA", ("PF", "C"), None, "ACT"),
+    }
+    hist_rows = []
+    for pid, name, key, tm, pts in [
+        ("m1", "Guard Alpha", "guard alpha", "DET", 24.0),
+        ("m2", "Big Beta", "big beta", "BOS", 26.0),
+        ("m3", "Wing Gamma", "wing gamma", "NYK", 22.0),
+        ("o1", "Opp Guard", "opp guard", "LAL", 25.0),
+        ("o2", "Opp Big", "opp big", "MIA", 24.0),
+    ]:
+        hist_rows.append(
+            {
+                "game_id": f"h_{pid}",
+                "game_date": "2026-12-01",
+                "season": 2026,
+                "player_id": pid,
+                "player_name": name,
+                "player_key": key,
+                "team": tm,
+                "opponent": "CHI",
+                "home": 1.0,
+                "minutes": 32.0,
+                "pts": pts,
+                "reb": 5.0,
+                "ast": 4.0,
+                "stl": 1.0,
+                "blk": 1.0,
+                "fg3m": 2.0,
+                "tov": 1.5,
+                "fgm": 8.0,
+                "fga": 17.0,
+                "ftm": 4.0,
+                "fta": 5.0,
+                "pos_bucket": "G",
+                "starter": 1.0,
+                "vegas_total": 224.0,
+                "team_spread": -2.0,
+            }
+        )
+    hist_df = pd.DataFrame(hist_rows)
+    wk_sched = pd.DataFrame(
+        [
+            {"game_id": f"gt_{tm}", "game_date": pd.Timestamp(g_today), "team": tm, "opponent": "CHI", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 224.0, "team_spread": -2.0}
+            for tm in ("DET", "BOS", "NYK", "LAL", "MIA")
+        ]
+        + [
+            {"game_id": f"gf1_{tm}", "game_date": pd.Timestamp(g_fut1), "team": tm, "opponent": "SAS", "home": 0.0, "completed": False, "is_nba_cup": False, "vegas_total": 221.0, "team_spread": 2.0}
+            for tm in ("DET", "BOS", "NYK", "LAL", "MIA")
+        ]
+        + [
+            {"game_id": f"gf2_{tm}", "game_date": pd.Timestamp(g_fut2), "team": tm, "opponent": "PHX", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 226.0, "team_spread": -1.5}
+            for tm in ("DET", "BOS", "NYK", "LAL", "MIA")
+        ]
+    )
+    my_team = TeamState(1, "u1", "me", 5, 2, 0, 1000.0, 900.0, ["m1", "m2", "m3"], ["m1", "m2", "m3"], [], {"m1": 24.5, "m2": 31.0}, 1, 55.5)
+    opp_team = TeamState(2, "u2", "opp", 4, 3, 0, 950.0, 940.0, ["o1", "o2"], ["o1", "o2"], [], {"o1": 26.0}, 1, 26.0)
+    snap = LeagueSnapshot(
+        league_id="L1",
+        league_name="Test",
+        season="2026",
+        week=9,
+        season_start_date="2026-10-20",
+        playoff_week_start=22,
+        playoff_teams=6,
+        num_teams=2,
+        roster_positions=["PG", "C", "UTIL", "BN"],
+        scoring_settings={"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5, "ff": -2.0, "tf": -2.0},
+        teams={1: my_team, 2: opp_team},
+        players_db=players_db,
+        rostered_ids={"m1", "m2", "m3", "o1", "o2"},
+        free_agent_ids=[],
+        injured_out_keys_by_team={},
+        live_week=9,
+        week_player_games={
+            "m1": [{"game_id": "sg1", "date": g_today, "team": "DET", "opponent": "CHI", "fpts": 24.5, "ff": 0.0, "tf": 0.0}],
+            "m2": [{"game_id": "sg2", "date": g_today, "team": "BOS", "opponent": "CHI", "fpts": 31.0, "ff": 0.0, "tf": 0.0}],
+            "o1": [{"game_id": "so1", "date": g_today, "team": "LAL", "opponent": "CHI", "fpts": 26.0, "ff": 0.0, "tf": 0.0}],
+        },
+    )
+
+    ma = analyze_matchup(my_team, opp_team, snap, hist_df, wk_sched, model, n_sims=10_000, seed=42)
+    lw = analyze_league_week(snap, hist_df, wk_sched, model, n_sims=4_000, seed=42)
+
+    # 1. Pass All holistic plan matches baseline Top Matchup Win% & Mean EV
+    pass_plans = [p for p in ma["holistic_plans"] if p["n_locks"] == 0]
+    assert len(pass_plans) == 1
+    assert pass_plans[0]["win_prob"] == pytest.approx(ma["win_prob"], abs=1e-4)
+    assert pass_plans[0]["ev"] == pytest.approx(round(ma["my"]["mean"], 1), abs=0.1)
+
+    # 2. Recommended holistic plan achieves highest Win% among returned plans
+    rec_plan = next(p for p in ma["holistic_plans"] if p["plan_id"] == "recommended")
+    assert all(rec_plan["win_prob"] >= p["win_prob"] - 1e-4 for p in ma["holistic_plans"])
+
+    # 3. Every 1-lock holistic plan matches the corresponding decision card slot_option identically
+    for p in ma["holistic_plans"]:
+        if p["n_locks"] == 1:
+            lk = p["locks"][0]
+            dec = next(d for d in ma["decisions"] if d["player_id"] == lk["player_id"])
+            opt = next(o for o in dec["slot_options"] if o.get("available") and o["slot"] == lk["slot"])
+            assert opt["flex_win_prob"] == pytest.approx(p["win_prob"], abs=1e-4)
+            assert opt["flex_ev"] == pytest.approx(p["ev"], abs=0.1)
+
+    # 4. Win trajectory anchor matches Top Matchup Win% and margin SD
+    assert ma["win_trajectory"]["current_win_prob"] == pytest.approx(ma["win_prob"], abs=1e-4)
+    assert ma["win_trajectory"]["current_sd"] == pytest.approx(ma["margin_sd"], abs=0.1)
+
+    # 5. League Matchups H2H matches Game-Day even with different n_sims
+    lw_mu = lw["matchups"][0]
+    if lw_mu["team_a_id"] == 1:
+        assert lw_mu["win_prob_a"] == pytest.approx(ma["win_prob"], abs=1e-4)
+        assert lw_mu["win_prob_low_a"] == pytest.approx(ma["win_prob_low"], abs=1e-4)
+        assert lw_mu["win_prob_high_a"] == pytest.approx(ma["win_prob_high"], abs=1e-4)
+    else:
+        assert (1.0 - lw_mu["win_prob_a"]) == pytest.approx(ma["win_prob"], abs=1e-4)
+    assert lw["teams"][1]["mean"] == pytest.approx(ma["my"]["mean"], abs=1e-4)
+    assert lw["teams"][2]["mean"] == pytest.approx(ma["opp"]["mean"], abs=1e-4)
+
+
+
 

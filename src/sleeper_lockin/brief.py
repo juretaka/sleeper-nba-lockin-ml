@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 
 from sleeper_lockin.data.sleeper import LeagueSnapshot
+from sleeper_lockin.engine.lockin_dp import _canonical_eval_draws, _compute_matchup_odds
 
 
 def _fmt_pct(val: float | None) -> str:
@@ -48,17 +49,14 @@ def generate_daily_outputs(
     margin = matchup.get("margin_mean")
     decisions: list[dict] = matchup.get("decisions", [])
 
-    win_prob_low: float | None = None
-    win_prob_high: float | None = None
-    margin_sd: float | None = None
-    if opp_res and opp_team and win_prob is not None and "total_draws" in my_res and "total_draws" in opp_res:
-        diff = np.asarray(my_res["total_draws"], dtype=float) - np.asarray(opp_res["total_draws"], dtype=float)
-        if len(diff) > 0:
-            margin_sd = float(np.std(diff))
-            shift = 0.35 * margin_sd
-            win_prob_low = round(float(np.mean((diff - shift) > 0.0)), 4)
-            win_prob_high = round(float(np.mean((diff + shift) > 0.0)), 4)
-            margin_sd = round(margin_sd, 1)
+    win_prob_low: float | None = matchup.get("win_prob_low")
+    win_prob_high: float | None = matchup.get("win_prob_high")
+    margin_sd: float | None = matchup.get("margin_sd")
+    if opp_res and opp_team and win_prob is not None and (win_prob_low is None or win_prob_high is None or margin_sd is None):
+        odds = _compute_matchup_odds(_canonical_eval_draws(my_res), _canonical_eval_draws(opp_res))
+        win_prob_low = odds["win_prob_low"]
+        win_prob_high = odds["win_prob_high"]
+        margin_sd = round(float(odds["margin_sd"]), 1)
 
     # 1. JSON payload
     payload = {
