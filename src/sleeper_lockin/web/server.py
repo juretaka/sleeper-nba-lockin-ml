@@ -24,6 +24,7 @@ from sleeper_lockin.data.sleeper import SleeperClient
 from sleeper_lockin.engine.backtest import run_walk_forward_backtest
 from sleeper_lockin.engine.draft_analyzer import analyze_draft
 from sleeper_lockin.engine.lockin_dp import (
+    CANONICAL_SLOT_SIMS,
     _canonical_eval_draws,
     _compute_matchup_odds,
     analyze_league_week,
@@ -31,6 +32,7 @@ from sleeper_lockin.engine.lockin_dp import (
     compute_weekly_win_trajectory,
     eligible_slots_for_player,
 )
+from sleeper_lockin.features import V6_FEATURES
 from sleeper_lockin.engine.manager_history import analyze_manager_history
 from sleeper_lockin.engine.power_rankings import simulate_league_season
 from sleeper_lockin.engine.team_guide import build_weekly_team_guide, render_weekly_gameplan_md
@@ -409,6 +411,27 @@ class TradeEvaluateRequest(BaseModel):
     health_overrides: dict[str, float] = Field(default_factory=dict)
 
 
+def _sim_config_payload(cfg: SuiteConfig) -> dict[str, Any]:
+    meta: dict[str, Any] = {}
+    if cfg.model_meta_path.exists():
+        try:
+            meta = json.loads(cfg.model_meta_path.read_text(encoding="utf-8"))
+        except Exception:
+            meta = {}
+    return {
+        "canonical_slot_sims": int(CANONICAL_SLOT_SIMS),
+        "dp_sims": int(cfg.n_sims),
+        "season_sims": int(cfg.season_sims),
+        "model_version": str(meta.get("version", "v6.1")),
+        "n_features": int(meta.get("n_features", len(V6_FEATURES))),
+        "n_training_rows": meta.get("n_training_rows"),
+        "date_min": meta.get("date_min"),
+        "date_max": meta.get("date_max"),
+        "tier_scales": meta.get("tier_scales") or {},
+        "minutes_feature_importance": meta.get("minutes_feature_importance") or [],
+    }
+
+
 def _compute_matchup_object(
     cfg: SuiteConfig,
     week: int | None,
@@ -614,6 +637,7 @@ def create_app() -> FastAPI:
                 if opp_team
                 else None,
                 "model_ready": cfg.model_path.exists(),
+                "sim_config": _sim_config_payload(cfg),
             }
         )
 
@@ -1039,6 +1063,7 @@ def create_app() -> FastAPI:
                 "my_lock_rows": my_lock_rows,
                 "opp_lock_rows": opp_lock_rows,
                 "lineup": lineup_out,
+                "sim_config": _sim_config_payload(cfg),
             }
         )
 
@@ -1527,10 +1552,13 @@ def create_app() -> FastAPI:
     @app.get("/api/backtest")
     def api_backtest_get():
         cfg = load_config()
+        sim_cfg = _sim_config_payload(cfg)
         if not cfg.backtest_report_path.exists():
-            return _sanitize({"ready": False})
+            return _sanitize({"ready": False, "sim_config": sim_cfg})
         rep = json.loads(cfg.backtest_report_path.read_text(encoding="utf-8"))
-        return _sanitize({"ready": True, **rep})
+        if not rep.get("minutes_feature_importance") and sim_cfg.get("minutes_feature_importance"):
+            rep["minutes_feature_importance"] = sim_cfg["minutes_feature_importance"]
+        return _sanitize({"ready": True, "sim_config": sim_cfg, **rep})
 
     @app.post("/api/backtest/run")
     def api_backtest_run(league_id: str | None = Query(default=None)):
@@ -1543,7 +1571,7 @@ def create_app() -> FastAPI:
             report_path=cfg.backtest_report_path,
             seed=cfg.seed,
         )
-        return _sanitize({"ready": True, **rep})
+        return _sanitize({"ready": True, "sim_config": _sim_config_payload(cfg), **rep})
 
     @app.post("/api/refresh")
     def api_refresh(league_id: str | None = Query(default=None)):

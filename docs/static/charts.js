@@ -551,21 +551,60 @@
     }), PLOTLY_CFG);
   }
 
-  function plotFeatureImportance(elId, featImp) {
+  function plotFeatureImportance(elId, featImp, opts = {}) {
     if (!global.Plotly || !featImp || !featImp.length) return;
     const sorted = [...featImp].sort((a, b) => Number(a.ridge_abs_beta) - Number(b.ridge_abs_beta));
+    const labelsMap = {
+      same_pos_min_vacuum: "Same-Pos Min Vacuum",
+      team_min_vacuum: "Team Min Vacuum",
+      teammate_fpts_vacuum: "Teammate FPTS Vacuum",
+      opp_def_mult: "Opp Defense Mult",
+      opp_def_x_base: "Opp Def × Player Base",
+      opp_dvp_mult: "Opp Pos Defense (DvP)",
+      opp_rim_protector_out: "Opp Rim Protector Out",
+      minutes_trend: "Minutes Trend (3g vs 10g)",
+      minutes_ewma_3g: "Minutes EWMA (3g)",
+      minutes_ewma_10g: "Minutes EWMA (10g)",
+      minutes_season_avg: "Minutes Season Avg",
+      starter_rate_5g: "Starter Rate (5g)",
+      fpm_ewma_5g: "FPTS/Min Surge (5g)",
+      usage_rate_ewma_5g: "Usage Rate (5g)",
+      is_b2b: "Back-to-Back (Rest ≤1d)",
+      team_days_rest: "Team Days Rest",
+      is_injury_return: "Injury Return Ramp",
+      player_games_missed_prior: "Games Missed Prior",
+      games_played_prior: "Season Games Played",
+      implied_team_total: "Implied Team Total",
+      vegas_total: "Vegas Game Total",
+      abs_spread: "Blowout Risk (|Spread|)",
+      opp_pace_ewma: "Opponent Pace",
+      team_pace_ewma: "Team Pace",
+      is_home: "Home Court",
+    };
+    const title = opts.title || "Stage 2 · Context FPTS Drivers (per 1-SD shift)";
+    const xTitle = opts.xTitle || "|Beta| (FPTS per 1-SD shift)";
+    const unit = opts.unit || "FPTS";
+    const colors = sorted.map((r) => (Number(r.ridge_beta ?? 1) >= 0 ? "#34D399" : "#FB7185"));
+    const hoverTxt = sorted.map((r) => {
+      const b = Number(r.ridge_beta ?? r.ridge_abs_beta);
+      const sgn = b >= 0 ? "+" : "";
+      const nm = labelsMap[r.feature] || r.feature;
+      return `<b>${nm}</b> (${r.feature})<br>Effect per +1 SD: <b>${sgn}${b.toFixed(2)} ${unit}</b>`;
+    });
     global.Plotly.newPlot(elId, [{
       x: sorted.map((r) => Number(r.ridge_abs_beta)),
-      y: sorted.map((r) => r.feature),
+      y: sorted.map((r) => labelsMap[r.feature] || r.feature),
       type: "bar",
       orientation: "h",
-      marker: { color: "#38BDF8" },
+      marker: { color: colors },
+      customdata: hoverTxt,
+      hovertemplate: "%{customdata}<extra></extra>",
     }], makeLayout({
-      title: { text: "Top Features (Standardized Ridge |Beta|)", font: { size: 14, color: "#F1F5F9" }, x: 0.02 },
-      xaxis: { type: "linear", title: "|Beta|" },
+      title: { text: title, font: { size: 13.5, color: "#F1F5F9" }, x: 0.02 },
+      xaxis: { type: "linear", title: xTitle },
       yaxis: { type: "category", automargin: true },
-      height: 350,
-      margin: { t: 48, b: 36, l: 16, r: 18 },
+      height: opts.height || 360,
+      margin: { t: 48, b: 42, l: 16, r: 18 },
     }), PLOTLY_CFG);
   }
 

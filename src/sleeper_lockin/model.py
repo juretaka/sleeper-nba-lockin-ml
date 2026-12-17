@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 
-from sleeper_lockin.features import MIN_FEAT_IDX, V6_FEATURES, engineer_causal_features
+from sleeper_lockin.features import MIN_FEAT_IDX, MIN_FEATURE_NAMES, V6_FEATURES, engineer_causal_features
 from sleeper_lockin.utils import tier_bucket
 
 IDX_SAVG = V6_FEATURES.index("season_avg_fpts")
@@ -23,12 +23,15 @@ IDX_MIN_AVG = V6_FEATURES.index("minutes_season_avg")
 IDX_MIN_EW3 = V6_FEATURES.index("minutes_ewma_3g")
 IDX_MIN_EW10 = V6_FEATURES.index("minutes_ewma_10g")
 IDX_FPM = V6_FEATURES.index("regressed_fpm")
+IDX_SAME_POS_VAC = V6_FEATURES.index("same_pos_min_vacuum")
+IDX_FPM_EW5 = V6_FEATURES.index("fpm_ewma_5g")
 
 
 def _make_debiased(X: np.ndarray) -> np.ndarray:
     """Zero raw level anchors so Ridge/GBDT only learn contextual deltas & momentum."""
     Xd = X.copy()
     momentum = X[:, IDX_EW5] - X[:, IDX_EW10]
+    fpm_mom = X[:, IDX_FPM_EW5] - X[:, IDX_FPM]
     Xd[:, IDX_SAVG] = 0.0
     Xd[:, IDX_EW5] = momentum
     Xd[:, IDX_EW10] = 0.0
@@ -36,6 +39,7 @@ def _make_debiased(X: np.ndarray) -> np.ndarray:
     Xd[:, IDX_MIN_EW3] = 0.0
     Xd[:, IDX_MIN_EW10] = 0.0
     Xd[:, IDX_FPM] = 0.0
+    Xd[:, IDX_FPM_EW5] = fpm_mom
     return Xd
 
 
@@ -81,7 +85,9 @@ class LockInHybridModel:
 
     def _anchor(self, X: np.ndarray, pred_min: np.ndarray) -> np.ndarray:
         structural = pred_min * X[:, IDX_FPM]
-        return 0.45 * structural + 0.35 * X[:, IDX_SAVG] + 0.20 * X[:, IDX_EW10]
+        w_struct = np.clip(0.45 + 0.12 * X[:, IDX_SAME_POS_VAC], 0.45, 0.78)
+        rem_w = 1.0 - w_struct
+        return w_struct * structural + rem_w * (0.636 * X[:, IDX_SAVG] + 0.364 * X[:, IDX_EW10])
 
     def _fit_core(self, X: np.ndarray, y: np.ndarray, y_min: np.ndarray | None = None) -> None:
         w = self._weights(X)
@@ -272,15 +278,43 @@ class LockInHybridModel:
                 )
             self.tier_scales_ = scales
 
+        # Minutes feature effect sizes (standardized Ridge coefficients in minutes per 1-SD shift)
+        Xm = X[:, MIN_FEAT_IDX]
+        mu_m = Xm.mean(axis=0)
+        sd_m = np.maximum(1e-6, Xm.std(axis=0))
+        Xms = np.hstack([np.ones((len(Xm), 1)), (Xm - mu_m) / sd_m])
+        reg_m = np.eye(Xms.shape[1]) * float(self.ridge_l2)
+        reg_m[0, 0] = 0.0
+        beta_m = np.linalg.solve(Xms.T @ Xms + reg_m, Xms.T @ y_min)
+        min_imp = sorted(
+            [
+                {"feature": name, "ridge_abs_beta": round(float(abs(b)), 4), "ridge_beta": round(float(b), 4)}
+                for name, b in zip(MIN_FEATURE_NAMES, beta_m[1:])
+            ],
+            key=lambda x: x["ridge_abs_beta"],
+            reverse=True,
+        )
+        fpts_imp = sorted(
+            [
+                {"feature": name, "ridge_abs_beta": round(float(abs(b)), 4), "ridge_beta": round(float(b), 4)}
+                for name, b in zip(V6_FEATURES, self.beta_[1:])
+            ],
+            key=lambda x: x["ridge_abs_beta"],
+            reverse=True,
+        ) if self.beta_ is not None else []
+
         self.metadata_ = {
-            "version": "v6",
+            "version": "v6.1",
             "trained_at_utc": datetime.now(timezone.utc).isoformat(),
             "n_training_rows": int(n),
+            "n_features": int(len(V6_FEATURES)),
             "seasons": sorted(int(s) for s in df["season"].unique()),
             "date_min": str(df["game_date"].min().date()),
             "date_max": str(df["game_date"].max().date()),
             "features": V6_FEATURES,
             "tier_scales": {str(k): round(v, 4) for k, v in self.tier_scales_.items()},
+            "feature_importance": fpts_imp[:15],
+            "minutes_feature_importance": min_imp[:12],
         }
         return self
 

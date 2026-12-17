@@ -38,6 +38,11 @@ V6_FEATURES: list[str] = [
     "opp_pace_ewma",            # 25
     "teammate_fpts_vacuum",     # 26
     "opp_rim_protector_out",    # 27
+    "same_pos_min_vacuum",      # 28
+    "team_min_vacuum",          # 29
+    "is_b2b",                   # 30
+    "fpm_ewma_5g",              # 31
+    "usage_rate_ewma_5g",       # 32
 ]
 
 # Indices for fast slicing in Stage-A Minutes model
@@ -51,6 +56,7 @@ MIN_FEATURE_NAMES: list[str] = [
     "games_played_prior",
     "is_home",
     "team_days_rest",
+    "is_b2b",
     "player_games_missed_prior",
     "is_injury_return",
     "games_last_7d",
@@ -59,6 +65,8 @@ MIN_FEATURE_NAMES: list[str] = [
     "abs_spread",
     "implied_team_total",
     "teammate_fpts_vacuum",
+    "same_pos_min_vacuum",
+    "team_min_vacuum",
 ]
 MIN_FEAT_IDX: list[int] = [V6_FEATURES.index(f) for f in MIN_FEATURE_NAMES]
 
@@ -235,6 +243,27 @@ def engineer_causal_features(
 
     # Empirical-Bayes regressed FPTS/min (shrinks toward 0.85 over 120 prior minutes)
     df["regressed_fpm"] = (cum_fpts + 120.0 * 0.85) / (cum_min + 120.0)
+    ewm_fpts_5g = g["prev_fpts"].transform(lambda s: s.ewm(alpha=0.35, min_periods=1).mean())
+    ewm_min_5g = g["prev_min"].transform(lambda s: s.ewm(alpha=0.35, min_periods=1).mean())
+    raw_fpm_5g = np.where(
+        df["games_played_prior"] >= 1,
+        ewm_fpts_5g / np.maximum(4.0, ewm_min_5g),
+        df["regressed_fpm"],
+    )
+    w_fpm5 = np.minimum(1.0, df["games_played_prior"] / 6.0)
+    df["fpm_ewma_5g"] = np.clip(w_fpm5 * raw_fpm_5g + (1.0 - w_fpm5) * df["regressed_fpm"], 0.25, 2.2)
+
+    df["_raw_usg_rate"] = (df["fga"] + 0.44 * df["fta"] + df["tov"] + 0.50 * df["ast"]) / np.maximum(4.0, df["minutes"])
+    g_u = df.groupby(["season", "player_key"], sort=False)
+    df["_prev_usg"] = g_u["_raw_usg_rate"].shift(1)
+    df["usage_rate_ewma_5g"] = np.clip(
+        df.groupby(["season", "player_key"], sort=False)["_prev_usg"]
+        .transform(lambda s: s.ewm(alpha=0.35, min_periods=1).mean())
+        .fillna(0.55),
+        0.15,
+        1.8,
+    )
+    df["is_b2b"] = (df["team_days_rest"] <= 1.0).astype(float)
 
     # Separate team rest from player missed games (injury return indicator)
     df["player_games_missed_prior"] = np.where(
@@ -259,10 +288,14 @@ def engineer_causal_features(
     )
 
     teammate_vac = np.zeros(len(df), dtype=float)
+    same_pos_vac = np.zeros(len(df), dtype=float)
+    team_min_vac = np.zeros(len(df), dtype=float)
     opp_rim_out = np.zeros(len(df), dtype=float)
     for _, season_df in df.groupby("season", sort=True):
         team_recent_rosters: dict[str, list[set[str]]] = {}
         team_latest_fpts: dict[str, dict[str, float]] = {}
+        team_latest_min: dict[str, dict[str, float]] = {}
+        team_latest_pos: dict[str, dict[str, str]] = {}
         team_latest_rim: dict[str, dict[str, float]] = {}
         team_player_gp: dict[str, dict[str, int]] = {}
 
@@ -275,14 +308,26 @@ def engineer_causal_features(
                 active_tm = game_active_by_team[(gid, tm)]
                 recent_sets = team_recent_rosters.get(tm, [])[-5:]
                 tm_dict = team_latest_fpts.get(tm, {})
+                tm_min_dict = team_latest_min.get(tm, {})
+                tm_pos_dict = team_latest_pos.get(tm, {})
                 missing_fpts: list[float] = []
+                missing_min_total = 0.0
+                missing_min_by_pos: dict[str, float] = {"G": 0.0, "F": 0.0, "C": 0.0}
                 if len(recent_sets) >= 3:
                     for pk, avg_f in tm_dict.items():
-                        if pk not in active_tm and avg_f >= 18.0:
-                            if sum(1 for s in recent_sets if pk in s) >= 2:
+                        if pk not in active_tm and sum(1 for s in recent_sets if pk in s) >= 2:
+                            if avg_f >= 18.0:
                                 missing_fpts.append(avg_f)
+                            avg_m = float(tm_min_dict.get(pk, 0.0))
+                            if avg_m >= 12.0:
+                                missing_min_total += avg_m
+                                pb_m = str(tm_pos_dict.get(pk, "F"))
+                                missing_min_by_pos[pb_m] = missing_min_by_pos.get(pb_m, 0.0) + avg_m
                 missing_fpts.sort(reverse=True)
                 teammate_vac[sub.index] = np.clip(sum(missing_fpts[:2]) / 30.0, 0.0, 2.0)
+                team_min_vac[sub.index] = np.clip(missing_min_total / 48.0, 0.0, 3.0)
+                for row_idx, row_pb in zip(sub.index, sub["pos_bucket"]):
+                    same_pos_vac[row_idx] = np.clip(missing_min_by_pos.get(str(row_pb), 0.0) / 36.0, 0.0, 3.0)
 
                 active_opp = game_active_by_team.get((gid, opp), set())
                 opp_recent = team_recent_rosters.get(opp, [])[-5:]
@@ -306,10 +351,14 @@ def engineer_causal_features(
                 tm = row.team
                 pk = row.player_key
                 team_latest_fpts.setdefault(tm, {})[pk] = float(row.season_avg_fpts)
+                team_latest_min.setdefault(tm, {})[pk] = float(row.minutes_season_avg)
+                team_latest_pos.setdefault(tm, {})[pk] = str(row.pos_bucket)
                 team_latest_rim.setdefault(tm, {})[pk] = float(row.rim_score_prior)
                 team_player_gp.setdefault(tm, {})[pk] = int(row.games_played_prior) + 1
 
     df["teammate_fpts_vacuum"] = teammate_vac
+    df["same_pos_min_vacuum"] = same_pos_vac
+    df["team_min_vacuum"] = team_min_vac
     df["opp_rim_protector_out"] = opp_rim_out
 
     base_prior = 0.65 * df["season_avg_fpts"] + 0.35 * df["ewma_10g_fpts"]
@@ -368,6 +417,13 @@ def build_live_player_features(
         min_ew10 = float(grp["minutes"].ewm(alpha=0.18, min_periods=1).mean().iloc[-1])
         starter_5g = float(grp["starter"].tail(5).mean())
         reg_fpm = (cum_fpts + 120.0 * 0.85) / (cum_min + 120.0)
+        ewm_fpts_5 = float(grp["fpts"].ewm(alpha=0.35, min_periods=1).mean().iloc[-1])
+        ewm_min_5 = float(grp["minutes"].ewm(alpha=0.35, min_periods=1).mean().iloc[-1])
+        raw_fpm_5 = ewm_fpts_5 / max(4.0, ewm_min_5)
+        w_fpm5 = min(1.0, gp / 6.0)
+        fpm_ew5 = float(np.clip(w_fpm5 * raw_fpm_5 + (1.0 - w_fpm5) * reg_fpm, 0.25, 2.2))
+        usg_series = (grp["fga"] + 0.44 * grp["fta"] + grp["tov"] + 0.50 * grp["ast"]) / np.maximum(4.0, grp["minutes"])
+        usg_ew5 = float(np.clip(usg_series.ewm(alpha=0.35, min_periods=1).mean().iloc[-1], 0.15, 1.8))
         rim_sc = float((grp["blk"] + 0.20 * grp["reb"]).ewm(alpha=0.20, min_periods=1).mean().iloc[-1])
         pos_b = str(grp["pos_bucket"].iloc[-1])
 
@@ -382,6 +438,8 @@ def build_live_player_features(
             "min_ew10": min_ew10,
             "starter_5g": starter_5g,
             "reg_fpm": reg_fpm,
+            "fpm_ew5": fpm_ew5,
+            "usg_ew5": usg_ew5,
             "rim_sc": rim_sc,
             "pos_bucket": pos_b,
             "last_date": grp["game_date"].iloc[-1],
@@ -420,6 +478,8 @@ def build_live_player_features(
 
     # Teammate injury vacuum & rim protector out
     team_vac_map: dict[str, float] = {}
+    team_min_vac_map: dict[str, float] = {}
+    team_pos_min_vac_map: dict[tuple[str, str], float] = {}
     team_rim_out_map: dict[str, float] = {}
     for tm, tm_hist in hist.groupby("team", sort=False):
         recent_gids = list(tm_hist["game_id"].drop_duplicates().tail(5))
@@ -427,18 +487,28 @@ def build_live_player_features(
         out_keys = injured_out_keys_by_team.get(tm, set())
         tm_pks = set(tm_hist["player_key"].unique())
         missing_fpts: list[float] = []
+        missing_min_total = 0.0
+        missing_min_by_pos: dict[str, float] = {"G": 0.0, "F": 0.0, "C": 0.0}
         elig_rim: list[tuple[str, float]] = []
         for pk in tm_pks:
             st = player_state.get(pk)
             if not st:
                 continue
             recent_apps = sum(1 for s in recent_sets if pk in s)
-            if pk in out_keys and st["savg"] >= 18.0 and recent_apps >= 2:
-                missing_fpts.append(st["savg"])
+            if pk in out_keys and recent_apps >= 2:
+                if st["savg"] >= 18.0:
+                    missing_fpts.append(st["savg"])
+                if st["min_avg"] >= 12.0:
+                    missing_min_total += st["min_avg"]
+                    pb_m = str(st.get("pos_bucket", "F"))
+                    missing_min_by_pos[pb_m] = missing_min_by_pos.get(pb_m, 0.0) + st["min_avg"]
             if st["gp"] >= 5 and recent_apps >= 2:
                 elig_rim.append((pk, st["rim_sc"]))
         missing_fpts.sort(reverse=True)
         team_vac_map[tm] = float(np.clip(sum(missing_fpts[:2]) / 30.0, 0.0, 2.0))
+        team_min_vac_map[tm] = float(np.clip(missing_min_total / 48.0, 0.0, 3.0))
+        for pb_k, m_val in missing_min_by_pos.items():
+            team_pos_min_vac_map[(tm, pb_k)] = float(np.clip(m_val / 36.0, 0.0, 3.0))
 
         rim_flag = 0.0
         if elig_rim:
@@ -486,6 +556,8 @@ def build_live_player_features(
                 "min_ew10": 20.0,
                 "starter_5g": 0.4,
                 "reg_fpm": 0.85,
+                "fpm_ew5": 0.85,
+                "usg_ew5": 0.55,
                 "pos_bucket": (player_pos_map.get(pk, "F") if player_pos_map else "F"),
                 "last_date": None,
             }
@@ -519,6 +591,8 @@ def build_live_player_features(
             tpace = team_pace_map.get(tm, 102.0)
             opace = team_pace_map.get(opp, 102.0)
             vac = team_vac_map.get(tm, 0.0)
+            sp_vac = team_pos_min_vac_map.get((tm, st["pos_bucket"]), 0.0)
+            tm_min_v = team_min_vac_map.get(tm, 0.0)
             rim_out = team_rim_out_map.get(opp, 0.0)
 
             savg = st["savg"]
@@ -549,6 +623,7 @@ def build_live_player_features(
                     "games_played_prior": st["gp"] + idx_g,
                     "is_home": home,
                     "team_days_rest": tm_rest,
+                    "is_b2b": (1.0 if tm_rest <= 1.0 else 0.0),
                     "player_games_missed_prior": missed_prior,
                     "is_injury_return": inj_ret,
                     "games_last_7d": g7d,
@@ -562,7 +637,11 @@ def build_live_player_features(
                     "team_pace_ewma": tpace,
                     "opp_pace_ewma": opace,
                     "teammate_fpts_vacuum": vac,
+                    "same_pos_min_vacuum": sp_vac,
+                    "team_min_vacuum": tm_min_v,
                     "opp_rim_protector_out": rim_out,
+                    "fpm_ewma_5g": st["fpm_ew5"],
+                    "usage_rate_ewma_5g": st["usg_ew5"],
                 }
             )
 

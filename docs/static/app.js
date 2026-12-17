@@ -47,6 +47,13 @@
     draftRoundMax: null,
     draftManagerFilter: "",
     draftVerdictFilter: "",
+    simConfig: {
+      canonical_slot_sims: 1500,
+      dp_sims: 40000,
+      season_sims: 10000,
+      model_version: "v6.1",
+      n_features: 33,
+    },
   };
 
   function showToast(msg, isErr = false) {
@@ -104,11 +111,11 @@
   const ACTION_PROFILES = {
     matchup: {
       title: "Simulating Week Matchup",
-      estMs: 3200,
+      estMs: 3600,
       stages: [
         "Loading Sleeper snapshot & NBA schedule...",
-        "Computing v6 Minutes x Efficiency projections...",
-        "Running 40,000 correlated Lock-In trials...",
+        "Computing v6.1 Minutes x Efficiency projections...",
+        "Running 1,500 correlated Lock-In worlds (40,000 DP trials)...",
         "Solving collision-free holistic lock plans...",
       ],
     },
@@ -222,12 +229,45 @@
     return null;
   }
 
+  function _simCounterText(profileKey, pct, isFinal = false) {
+    const sc = state.simConfig || {};
+    const slotSims = Number(sc.canonical_slot_sims || 2000);
+    const dpSims = Number(sc.dp_sims || 40000);
+    const seasonSims = Number(sc.season_sims || 10000);
+    const nTeams = Number((state.bootstrap && state.bootstrap.num_teams) || 10);
+    const frac = isFinal ? 1 : Math.min(0.96, Math.max(0.05, pct / 98));
+    if (profileKey === "matchup" || profileKey === "lock") {
+      const curW = Math.round(slotSims * frac);
+      return `⚡ ${curW.toLocaleString()} / ${slotSims.toLocaleString()} correlated worlds · ${dpSims.toLocaleString()} DP trials`;
+    }
+    if (profileKey === "league_matchups") {
+      const totW = nTeams * slotSims;
+      const curW = Math.round(totW * frac);
+      return `⚡ ${curW.toLocaleString()} / ${totW.toLocaleString()} team-week worlds (${nTeams} × ${slotSims.toLocaleString()})`;
+    }
+    if (profileKey === "guide" || profileKey === "waivers") {
+      const curW = Math.round(slotSims * frac);
+      return `⚡ ${curW.toLocaleString()} / ${slotSims.toLocaleString()} correlated H2H worlds`;
+    }
+    if (profileKey === "rankings") {
+      const curS = Math.round(seasonSims * frac);
+      return `⚡ ${curS.toLocaleString()} / ${seasonSims.toLocaleString()} playoff simulations`;
+    }
+    if (profileKey === "backtest") {
+      const totG = 21692;
+      const curG = Math.round(totG * frac);
+      return `⚡ ${curG.toLocaleString()} / ${totG.toLocaleString()} out-of-sample games`;
+    }
+    return "";
+  }
+
   function startActionProgress(profileKey) {
     const prof = ACTION_PROFILES[profileKey];
     if (!prof) return 0;
     const bar = document.getElementById("global-progress-bar");
     const titleEl = document.getElementById("ap-title");
     const stageEl = document.getElementById("ap-stage");
+    const simsEl = document.getElementById("ap-sims");
     const pctEl = document.getElementById("ap-pct");
     const etaEl = document.getElementById("ap-eta");
     const fillEl = document.getElementById("ap-fill");
@@ -238,6 +278,7 @@
 
     const token = ++_progressSeq;
     _progressActiveId = token;
+    bar.dataset.profileKey = profileKey;
     const startMs = performance.now();
     const estMs = Math.max(1200, prof.estMs || 4000);
     const stages = prof.stages || ["Working..."];
@@ -253,6 +294,11 @@
       const remSec = Math.max(0.2, (estMs - elapsed) / 1000);
       const stIdx = Math.min(stages.length - 1, Math.floor((pct / 95) * stages.length));
       if (stageEl) stageEl.textContent = stages[stIdx];
+      if (simsEl) {
+        const sTxt = _simCounterText(profileKey, pct, false);
+        simsEl.textContent = sTxt;
+        simsEl.classList.toggle("hidden", !sTxt);
+      }
       if (pctEl) pctEl.textContent = `${pct}%`;
       if (etaEl) etaEl.textContent = elapsed < estMs ? `~${remSec.toFixed(1)}s left` : `${(elapsed / 1000).toFixed(1)}s elapsed`;
       fillEl.style.width = `${pct}%`;
@@ -267,6 +313,7 @@
     if (_progressTimer) { clearInterval(_progressTimer); _progressTimer = null; }
     const bar = document.getElementById("global-progress-bar");
     const stageEl = document.getElementById("ap-stage");
+    const simsEl = document.getElementById("ap-sims");
     const pctEl = document.getElementById("ap-pct");
     const etaEl = document.getElementById("ap-eta");
     const fillEl = document.getElementById("ap-fill");
@@ -275,11 +322,16 @@
     fillEl.style.width = "100%";
     if (pctEl) pctEl.textContent = isErr ? "Error" : "100%";
     if (stageEl && !isErr) stageEl.textContent = "Complete";
+    if (simsEl && !isErr && bar.dataset.profileKey) {
+      const doneTxt = _simCounterText(bar.dataset.profileKey, 100, true);
+      if (doneTxt) simsEl.textContent = doneTxt;
+    }
     if (etaEl) etaEl.textContent = "";
 
     _progressHideTimer = setTimeout(() => {
       if (_progressActiveId === token) {
         bar.classList.add("hidden");
+        if (simsEl) { simsEl.classList.add("hidden"); simsEl.textContent = ""; }
         fillEl.style.width = "0%";
       }
     }, 320);
@@ -669,6 +721,9 @@
 
   function applyBootstrapUI(boot) {
     state.bootstrap = boot;
+    if (boot.sim_config) {
+      state.simConfig = { ...state.simConfig, ...boot.sim_config };
+    }
     state.leagueId = boot.league_id;
     state.user = boot.selected_user;
     state.liveWeek = Number(boot.live_week || boot.week || 1);
@@ -695,8 +750,9 @@
     const oppTxt = boot.opponent
       ? `vs ${boot.opponent.display_name} (${boot.opponent.wins}-${boot.opponent.losses})`
       : "Bye Week";
+    const mVer = (state.simConfig && state.simConfig.model_version) || "v6.1";
     document.getElementById("topbar-matchup-sub").textContent =
-      `${boot.my_team.display_name} (${boot.my_team.wins}-${boot.my_team.losses}) ${oppTxt} • ${weekStatusTag} • v6 Minutes × Efficiency + Skew DP`;
+      `${boot.my_team.display_name} (${boot.my_team.wins}-${boot.my_team.losses}) ${oppTxt} • ${weekStatusTag} • ${mVer} Minutes × Efficiency + Skew DP`;
 
     document.getElementById("rail-meta-text").innerHTML =
       `<b>${escapeHtml(boot.league_name)}</b><br>Season ${escapeHtml(boot.season)} • Wk ${boot.week} (${weekStatusTag})${dateRangeTxt ? `<br>${escapeHtml(dateRangeTxt)}` : ""}<br>${boot.num_teams} Teams • PO Wk ${boot.playoff_week_start} (${boot.playoff_teams} teams)`;
@@ -3225,17 +3281,73 @@
     }
     const m = rep.metrics || {};
     const pol = rep.lockin_policy || {};
+    const sc = rep.sim_config || state.simConfig || {};
+    if (rep.sim_config) state.simConfig = { ...state.simConfig, ...rep.sim_config };
     const maeKey = m.v6_mae !== undefined ? "v6_mae" : "v5_mae";
     const dpKey = pol.v6_dp_fpts !== undefined ? "v6_dp_fpts" : "v5_dp_fpts";
     const tierRows = (rep.tier_calibration || []).map((r) => ({ ...r, model_mae: r.v6_mae ?? r.v5_mae }));
+    const mVer = rep.version || sc.model_version || "v6.1";
+    const nFeats = rep.n_features || sc.n_features || 33;
+    const nSlotSims = Number(sc.canonical_slot_sims || 2000);
+    const nDpSims = Number(sc.dp_sims || 40000);
+    const nTrainRows = sc.n_training_rows ? `${Number(sc.n_training_rows).toLocaleString()} boxscores` : "2+ seasons";
+    const minImp = Array.isArray(rep.minutes_feature_importance) && rep.minutes_feature_importance.length
+      ? rep.minutes_feature_importance
+      : (sc.minutes_feature_importance || []);
 
     view.innerHTML = `
       <div class="section-header">
         <div>
-          <div class="section-title">v6 Model Audit &amp; Walk-Forward Out-of-Sample Backtest (${escapeHtml(rep.eval_season)})</div>
-          <div class="section-sub">Evaluated chronologically across ${Number(rep.n_eval_games || 0).toLocaleString()} out-of-sample games</div>
+          <div class="section-title">${escapeHtml(mVer)} Model Explainer &amp; Walk-Forward Backtest (${escapeHtml(rep.eval_season)})</div>
+          <div class="section-sub">How our 4-stage prediction &amp; simulation engine works — audited chronologically across ${Number(rep.n_eval_games || 0).toLocaleString()} out-of-sample games</div>
         </div>
         <button class="btn btn-primary" id="run-bt-btn">🔄 Re-Run Backtest</button>
+      </div>
+
+      <div class="model-specs-bar">
+        <span><b>Model:</b> <code>${escapeHtml(mVer)}</code> (${nFeats} causal features · ${escapeHtml(nTrainRows)})</span>
+        <span><b>Canonical Matchup Worlds:</b> <code>${nSlotSims.toLocaleString()}</code> correlated full-week sims</span>
+        <span><b>Player Lock DP Trials:</b> <code>${nDpSims.toLocaleString()}</code> per player</span>
+        <span><b>Feature Sign Key:</b> <span class="kpi-pos">Emerald (+) boosts projection</span> · <span class="kpi-neg">Rose (−) lowers projection</span></span>
+      </div>
+
+      <div class="model-pipeline-grid">
+        <div class="pipeline-step-card stage-min">
+          <div class="pipeline-step-num">Stage 1 · Playing Time</div>
+          <div class="pipeline-step-title">Predict Minutes First</div>
+          <div class="pipeline-step-desc">A gradient-boosted tree model estimates tonight's minutes using 3g/10g minutes trends, starter rate, rest/B2B fatigue, blowout spread, injury-return ramp, and <b>Same-Position Minutes Vacuum</b> (when teammates at G/F/C are ruled OUT).</div>
+          <div class="pipeline-step-tags">
+            <span class="badge badge-cyan">Minutes MAE ${Number(m.minutes_mae || 0).toFixed(2)}m</span>
+            <span class="badge badge-slate">Positional Wipeouts</span>
+          </div>
+        </div>
+        <div class="pipeline-step-card stage-anc">
+          <div class="pipeline-step-num">Stage 2 · Scoring Anchor + Context</div>
+          <div class="pipeline-step-title">Minutes × FPTS/Min + Matchup</div>
+          <div class="pipeline-step-desc">Multiplies <code>Pred Min × FPTS/Min</code> and blends <code>45%→78%</code> (scaling dynamically when same-position teammates sit) with season &amp; 10g baselines, then adjusts for defense, DvP, pace, recent usage, and Vegas O/U.</div>
+          <div class="pipeline-step-tags">
+            <span class="badge badge-emerald">FPTS MAE ${Number(m[maeKey]).toFixed(3)}</span>
+            <span class="badge badge-slate">5g Usage &amp; Eff</span>
+          </div>
+        </div>
+        <div class="pipeline-step-card stage-q">
+          <div class="pipeline-step-num">Stage 3 · Asymmetric Ranges</div>
+          <div class="pipeline-step-title">Boom / Bust Quantiles</div>
+          <div class="pipeline-step-desc">Separate 16th-percentile (floor) and 84th-percentile (ceiling) trees capture asymmetric boom/bust games instead of a naive bell curve, then calibrate error multipliers per scoring tier via walk-forward folds.</div>
+          <div class="pipeline-step-tags">
+            <span class="badge badge-cyan">68% Coverage ${Number(m.overall_68_coverage_pct).toFixed(1)}%</span>
+            <span class="badge badge-slate">Skew-Matched Draws</span>
+          </div>
+        </div>
+        <div class="pipeline-step-card stage-sim">
+          <div class="pipeline-step-num">Stage 4 · Lock-In Optimizer</div>
+          <div class="pipeline-step-title">${nSlotSims.toLocaleString()} Correlated Worlds</div>
+          <div class="pipeline-step-desc">Simulates both rosters across ${nSlotSims.toLocaleString()} shared game-shock worlds, including staggered tipoffs, bench rescues, and positional slot collisions — keeping Win% identical across Gauge, Calls, Plans, Trajectory, and League Matchups.</div>
+          <div class="pipeline-step-tags">
+            <span class="badge badge-amber">+${Number(pol.edge_vs_naive).toFixed(2)} FPTS/Slot Edge</span>
+            <span class="badge badge-emerald">${Number(pol.diff_win_rate_pct).toFixed(1)}% Override Win</span>
+          </div>
+        </div>
       </div>
 
       <div class="kpi-grid">
@@ -3266,13 +3378,12 @@
         </div>
       </div>
 
-      <div class="two-col">
-        <div>
-          <div class="section-header" style="margin-top:4px;"><div class="section-title">Tier Calibration Audit</div></div>
-          <div id="bt-tier-table"></div>
-        </div>
+      <div class="two-col" style="margin-bottom:14px;">
+        <div class="chart-card" style="margin-bottom:0;"><div id="bt-min-imp-chart" class="chart-box"></div></div>
         <div class="chart-card" style="margin-bottom:0;"><div id="bt-imp-chart" class="chart-box"></div></div>
       </div>
+      <div class="section-header" style="margin-top:4px;"><div class="section-title">Tier Calibration Audit</div></div>
+      <div id="bt-tier-table"></div>
       ${renderMethodologyHtml("backtest")}
     `;
 
@@ -3305,7 +3416,21 @@
       colorKey: "Blue → Emerald = lower MAE & higher 68% Cov; Emerald/Rose = positive vs negative Bias.",
     });
 
-    Charts.plotFeatureImportance("bt-imp-chart", rep.feature_importance);
+    Charts.plotFeatureImportance("bt-imp-chart", rep.feature_importance, {
+      title: "Stage 2 · Context FPTS Drivers (FPTS / 1-SD shift)",
+      xTitle: "|Beta| (FPTS per +1 SD)",
+      unit: "FPTS",
+    });
+    if (minImp && minImp.length) {
+      Charts.plotFeatureImportance("bt-min-imp-chart", minImp, {
+        title: "Stage 1 · Playing Time Drivers (Minutes / 1-SD shift)",
+        xTitle: "|Beta| (Minutes per +1 SD)",
+        unit: "min",
+      });
+    } else {
+      const mEl = document.getElementById("bt-min-imp-chart");
+      if (mEl) mEl.innerHTML = `<div class="muted" style="padding:18px;">Run Backtest to populate Stage-1 Minutes Drivers.</div>`;
+    }
   }
 
   async function triggerBacktestRun() {

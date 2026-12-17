@@ -19,7 +19,7 @@ from sleeper_lockin.features import V6_FEATURES, build_live_player_features
 from sleeper_lockin.model import LockInHybridModel
 from sleeper_lockin.utils import calc_fpts_vec
 
-CANONICAL_SLOT_SIMS = 600
+CANONICAL_SLOT_SIMS = 1500
 
 SLOT_ELIGIBILITY: dict[str, set[str]] = {
     "PG": {"PG"},
@@ -533,6 +533,19 @@ def simulate_optimal_slot_sharing(
     if not open_slots:
         return np.full(m, float(locked_sum), dtype=float)
 
+    rollout_cache: dict[tuple, np.ndarray] = ctx.setdefault("_rollout_cache", {})
+    rkey = None
+    if idx_sub is None:
+        rkey = (
+            tuple(open_slots),
+            frozenset(locked_pids),
+            round(float(locked_sum), 3),
+            round(float(cutoff_shift), 3),
+        )
+        cached_tot = rollout_cache.get(rkey)
+        if cached_tot is not None:
+            return cached_tot
+
     days_order: list[str] = ctx["days_order"]
     games_by_day = ctx["games_by_day"]
     player_positions: dict[str, tuple[str, ...]] = ctx["player_positions"]
@@ -561,6 +574,12 @@ def simulate_optimal_slot_sharing(
         day_all_games.append(all_g)
 
     n_open = len(open_slots)
+    slot_scarcity = [len(SLOT_ELIGIBILITY.get(sl, SLOT_ELIGIBILITY["UTIL"])) for sl in open_slots]
+    pid_can_slot: dict[str, tuple[bool, ...]] = {
+        pid: tuple(_can_play_slot(player_positions[pid], sl) for sl in open_slots)
+        for pid in eligible_pids
+    }
+
     day_floors: list[float] = []
     for d_idx in range(len(days_order)):
         if d_idx == len(days_order) - 1:
@@ -579,9 +598,86 @@ def simulate_optimal_slot_sharing(
             bench_bonus = 1.0 if len(future_evs) > n_open else 0.0
             day_floors.append(max(0.0, float(future_evs[marg_idx]) + bench_bonus + float(cutoff_shift)))
 
-    totals = np.empty(m, dtype=float)
+    # Precompute plain-list caches & per-wave constants to keep 2,000-world rollouts fast
+    scores_l: dict[tuple[str, str], list[float]] = {}
+    plays_l: dict[tuple[str, str], list[bool]] = {}
+    z_l: dict[tuple[str, str], list[float]] = {}
+    eta_l: dict[tuple[str, str], list[float]] = {}
+    cutoff_by_day_pid: list[dict[str, float]] = []
     n_days = len(day_waves)
-    assign_cache: dict[tuple, list[tuple[int, str]]] = {}
+
+    for d_idx, all_g in enumerate(day_all_games):
+        floor_d = day_floors[d_idx]
+        c_map: dict[str, float] = {}
+        for pid, gid in all_g.items():
+            key = (pid, gid)
+            if key not in scores_l:
+                scores_l[key] = sim_scores[key].tolist()
+                plays_l[key] = sim_plays[key].tolist()
+                z_l[key] = sim_z[key].tolist()
+                eta_l[key] = obs_eta[key].tolist()
+            if d_idx < n_days - 1:
+                c_map[pid] = max(floor_d, rem_ev_cache.get((pid, d_idx + 1), 0.0) + float(cutoff_shift))
+        cutoff_by_day_pid.append(c_map)
+
+    single_wave_items: list[list[tuple[str, list[float], list[bool], float, float]] | None] = []
+    multi_wave_specs: list[list[tuple[float, list[tuple[str, str, list[bool], float]]]] | None] = []
+    wave_obs_params: dict[tuple[int, int, float, str, str], tuple[bool, float, float, float, float, float]] = {}
+
+    for d_idx, waves in enumerate(day_waves):
+        floor_d = day_floors[d_idx]
+        if len(waves) <= 1:
+            all_g = day_all_games[d_idx]
+            if not all_g:
+                single_wave_items.append([])
+            else:
+                c_map = cutoff_by_day_pid[d_idx]
+                single_wave_items.append([
+                    (
+                        pid,
+                        scores_l[(pid, gid)],
+                        plays_l[(pid, gid)],
+                        game_meta[(pid, gid)]["mu"] * game_meta[(pid, gid)]["p_play"],
+                        c_map.get(pid, 0.0),
+                    )
+                    for pid, gid in all_g.items()
+                ])
+            multi_wave_specs.append(None)
+        else:
+            single_wave_items.append(None)
+            w_list: list[tuple[float, list[tuple[str, str, list[bool], float]]]] = []
+            seen_prev: list[tuple[str, str, float]] = []
+            for w_idx, (wave_ts, wave_games) in enumerate(waves):
+                for pid_c, gid_c, ts_c in seen_prev:
+                    elapsed_min = (wave_ts - ts_c) / 60.0
+                    f = min(1.0, max(0.0, elapsed_min / 135.0))
+                    meta_c = game_meta[(pid_c, gid_c)]
+                    sf = sqrt(f)
+                    s1f = sqrt(max(0.0, 1.0 - f))
+                    wave_obs_params[(d_idx, w_idx, ts_c, pid_c, gid_c)] = (
+                        f >= 0.99,
+                        sf,
+                        s1f,
+                        meta_c["mu"],
+                        meta_c["sd"] * sf,
+                        meta_c["sd"] * s1f,
+                    )
+                g_items: list[tuple[str, str, list[bool], float]] = []
+                for pid_n, gid_n in wave_games:
+                    meta_n = game_meta[(pid_n, gid_n)]
+                    g_items.append(
+                        (pid_n, gid_n, plays_l[(pid_n, gid_n)], _norm_e_max(meta_n["mu"], meta_n["sd"], floor_d))
+                    )
+                    seen_prev.append((pid_n, gid_n, wave_ts))
+                w_list.append((wave_ts, g_items))
+            multi_wave_specs.append(w_list)
+
+    totals = np.empty(m, dtype=float)
+    assign_cache: dict[tuple, list[tuple[int, str]]] = ctx.setdefault("_assign_cache", {})
+    single_wave_by_pid: list[dict[str, tuple[str, list[float], list[bool], float, float]] | None] = [
+        ({it[0]: it for it in sw} if sw is not None else None)
+        for sw in single_wave_items
+    ]
 
     def _cached_assign(slot_indices: list[int], cand_scores: dict[str, float]) -> list[tuple[int, str]]:
         if not slot_indices or not cand_scores:
@@ -589,14 +685,18 @@ def simulate_optimal_slot_sharing(
         sl_key = tuple(open_slots[i] for i in slot_indices)
         # Order candidates deterministically by score descending
         ordered = tuple(sorted(cand_scores.keys(), key=lambda p: (-cand_scores[p], p)))
-        ckey = (sl_key, tuple((p, round(cand_scores[p] * 0.5)) for p in ordered))
+        ckey = (sl_key, tuple((p, int(round(cand_scores[p] * 0.5))) for p in ordered))
         cached = assign_cache.get(ckey)
         if cached is None:
-            cost = np.full((len(slot_indices), len(ordered)), 1e6, dtype=float)
-            for ri, sl_name in enumerate(sl_key):
-                for ci, pid in enumerate(ordered):
-                    if _can_play_slot(player_positions[pid], sl_name):
-                        cost[ri, ci] = -cand_scores[pid]
+            n_si = len(slot_indices)
+            n_co = len(ordered)
+            cost = np.full((n_si, n_co), 1e6, dtype=float)
+            for ci, pid in enumerate(ordered):
+                can_row = pid_can_slot[pid]
+                neg_v = -cand_scores[pid]
+                for ri, sl_i in enumerate(slot_indices):
+                    if can_row[sl_i]:
+                        cost[ri, ci] = neg_v
             r_ind, c_ind = linear_sum_assignment(cost)
             cached = [
                 (int(ri), ordered[int(ci)])
@@ -606,44 +706,45 @@ def simulate_optimal_slot_sharing(
             assign_cache[ckey] = cached
         return [(slot_indices[ri], pid) for ri, pid in cached]
 
+    last_day_idx = n_days - 1
     for out_i, s in enumerate(indices):
         s_idx = int(s)
         slot_locked = [-1.0] * n_open
 
-        for d_idx, waves in enumerate(day_waves):
+        for d_idx in range(n_days):
             open_indices = [i for i, v in enumerate(slot_locked) if v < 0]
             if not open_indices:
                 break
             floor = day_floors[d_idx]
+            sw_items = single_wave_items[d_idx]
 
             # If only 1 wave today, no intra-day staggered swaps needed
-            if len(waves) <= 1:
-                all_g = day_all_games[d_idx]
-                if not all_g:
+            if sw_items is not None:
+                if not sw_items:
                     continue
                 c_vals = {
-                    pid: game_meta[(pid, gid)]["mu"] * game_meta[(pid, gid)]["p_play"]
-                    for pid, gid in all_g.items()
-                    if sim_plays[(pid, gid)][s_idx]
+                    pid: mu_eff
+                    for pid, _, plist, mu_eff, _ in sw_items
+                    if plist[s_idx]
                 }
-                for sl_i, pid in _cached_assign(open_indices, c_vals):
-                    sc = float(sim_scores[(pid, all_g[pid])][s_idx])
-                    if d_idx == n_days - 1:
-                        slot_locked[sl_i] = sc
-                    else:
-                        cutoff = max(floor, rem_ev_cache.get((pid, d_idx + 1), 0.0))
-                        if sc >= cutoff:
+                if c_vals:
+                    items_by_pid = single_wave_by_pid[d_idx]
+                    assert items_by_pid is not None
+                    for sl_i, pid in _cached_assign(open_indices, c_vals):
+                        _, slist, _, _, cut = items_by_pid[pid]
+                        sc = slist[s_idx]
+                        if d_idx == last_day_idx or sc >= cut:
                             slot_locked[sl_i] = sc
                 continue
 
             # Multiple tipoff waves today: model staggered-tipoff swaps + starter slot shuffling
-            # occ maps pid -> (gid, tipoff_ts) for players currently in active starter slots today
             occ: dict[str, tuple[str, float]] = {}
-            occ_slots: dict[str, int] = {}  # pid -> current open_slots index
             started_today: set[str] = set()
+            w_specs = multi_wave_specs[d_idx]
+            assert w_specs is not None
 
-            for wave_ts, wave_games in waves:
-                avail_now = [(pid, gid) for pid, gid in wave_games if pid not in started_today]
+            for w_idx, (wave_ts, g_items) in enumerate(w_specs):
+                avail_now = [it for it in g_items if it[0] not in started_today]
                 if not occ and not avail_now:
                     continue
 
@@ -651,76 +752,63 @@ def simulate_optimal_slot_sharing(
                 pool_meta: dict[str, tuple[str, float]] = {}
 
                 for pid_c, (gid_c, ts_c) in occ.items():
-                    elapsed_min = (wave_ts - ts_c) / 60.0
-                    f = min(1.0, max(0.0, elapsed_min / 135.0))
-                    if f >= 0.99:
-                        sc_c = float(sim_scores[(pid_c, gid_c)][s_idx])
-                        val_keep = max(sc_c, floor)
-                    elif not sim_plays[(pid_c, gid_c)][s_idx]:
+                    key_c = (pid_c, gid_c)
+                    is_done, sf, s1f, mu_c, sd_sf, rem_sd = wave_obs_params[(d_idx, w_idx, ts_c, pid_c, gid_c)]
+                    if is_done:
+                        sc_c = scores_l[key_c][s_idx]
+                        val_keep = sc_c if sc_c >= floor else floor
+                    elif not plays_l[key_c][s_idx]:
                         val_keep = floor
                     else:
-                        z_actual = float(sim_z[(pid_c, gid_c)][s_idx])
-                        eta = float(obs_eta[(pid_c, gid_c)][s_idx])
-                        z_obs = sqrt(f) * z_actual + sqrt(1.0 - f) * eta
-                        meta_c = game_meta[(pid_c, gid_c)]
-                        cond_mu = meta_c["mu"] + meta_c["sd"] * sqrt(f) * z_obs
-                        rem_sd = meta_c["sd"] * sqrt(1.0 - f)
+                        z_obs = sf * z_l[key_c][s_idx] + s1f * eta_l[key_c][s_idx]
+                        cond_mu = mu_c + sd_sf * z_obs
                         val_keep = _norm_e_max(cond_mu, rem_sd, floor)
                     pool_vals[pid_c] = val_keep
                     pool_meta[pid_c] = (gid_c, ts_c)
 
-                for pid_n, gid_n in avail_now:
-                    if not sim_plays[(pid_n, gid_n)][s_idx]:
+                for pid_n, gid_n, plist_n, val_new in avail_now:
+                    if not plist_n[s_idx]:
                         continue
-                    meta_n = game_meta[(pid_n, gid_n)]
-                    pool_vals[pid_n] = _norm_e_max(meta_n["mu"], meta_n["sd"], floor)
+                    pool_vals[pid_n] = val_new
                     pool_meta[pid_n] = (gid_n, wave_ts)
 
                 if pool_vals:
-                    new_assign = _cached_assign(open_indices, pool_vals)
                     new_occ: dict[str, tuple[str, float]] = {}
-                    new_occ_slots: dict[str, int] = {}
-                    for sl_i, pid in new_assign:
+                    for _, pid in _cached_assign(open_indices, pool_vals):
                         new_occ[pid] = pool_meta[pid]
-                        new_occ_slots[pid] = sl_i
                         started_today.add(pid)
                     occ = new_occ
-                    occ_slots = new_occ_slots
 
             # End of day: decide which occupied starters to LOCK, and place locks in tightest slots
             to_lock: list[tuple[str, float]] = []
+            c_map = cutoff_by_day_pid[d_idx]
             for pid, (gid, _) in occ.items():
-                sc = float(sim_scores[(pid, gid)][s_idx])
-                if d_idx == n_days - 1:
+                sc = scores_l[(pid, gid)][s_idx]
+                if d_idx == last_day_idx or sc >= c_map[pid]:
                     to_lock.append((pid, sc))
-                else:
-                    cutoff = max(floor, rem_ev_cache.get((pid, d_idx + 1), 0.0) + float(cutoff_shift))
-                    if sc >= cutoff:
-                        to_lock.append((pid, sc))
 
             if to_lock:
                 # Assign locked players to tightest eligible open_indices to preserve UTIL/flex slots
                 to_lock.sort(
-                    key=lambda item: sum(
-                        1 for sl_i in open_indices if _can_play_slot(player_positions[item[0]], open_slots[sl_i])
-                    )
+                    key=lambda item: sum(1 for sl_i in open_indices if pid_can_slot[item[0]][sl_i])
                 )
                 rem_open = list(open_indices)
                 for pid, sc in to_lock:
-                    elig_i = [
-                        sl_i for sl_i in rem_open if _can_play_slot(player_positions[pid], open_slots[sl_i])
-                    ]
-                    if elig_i:
-                        # Pick the tightest slot (fewest eligible players overall / smallest SLOT_ELIGIBILITY)
-                        best_sl_i = min(
-                            elig_i,
-                            key=lambda sl_i: len(SLOT_ELIGIBILITY.get(open_slots[sl_i], SLOT_ELIGIBILITY["UTIL"])),
-                        )
+                    can_row = pid_can_slot[pid]
+                    best_sl_i = -1
+                    best_scarc = 999
+                    for sl_i in rem_open:
+                        if can_row[sl_i] and slot_scarcity[sl_i] < best_scarc:
+                            best_scarc = slot_scarcity[sl_i]
+                            best_sl_i = sl_i
+                    if best_sl_i >= 0:
                         slot_locked[best_sl_i] = sc
                         rem_open.remove(best_sl_i)
 
         totals[out_i] = float(locked_sum) + sum(max(0.0, v) for v in slot_locked)
 
+    if rkey is not None:
+        rollout_cache[rkey] = totals
     return totals
 
 

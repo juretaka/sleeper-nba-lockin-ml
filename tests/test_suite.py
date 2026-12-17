@@ -2467,5 +2467,105 @@ def test_win_prob_consistency_across_matchup_holistic_decisions_trajectory_and_l
     assert lw["teams"][2]["mean"] == pytest.approx(ma["opp"]["mean"], abs=1e-4)
 
 
+def test_same_pos_min_vacuum_parity_dynamic_anchor_and_1500_rollout_cache():
+    import pytest
+    from sleeper_lockin.engine.lockin_dp import CANONICAL_SLOT_SIMS, build_slot_sharing_context, simulate_optimal_slot_sharing
+    from sleeper_lockin.model import LockInHybridModel
+
+    assert CANONICAL_SLOT_SIMS == 1500
+
+    # Build 5 team games for MIN with 2 rotation guards (lamelo, ant), 1 extra guard (bones), and 1 center (rudy).
+    # On game 6, ant + bones sit out (G wipeout: 34m + 22m = 56m), while rudy (C) plays!
+    d0 = pd.Timestamp("2026-11-01")
+    dates = [d0 + pd.Timedelta(days=x) for x in (0, 2, 4, 6, 8, 9)]
+    roster = [
+        ("p_lamelo", "LaMelo Ball", "lamelo ball", "G", 28.0, 22.0),
+        ("p_ant", "Anthony Edwards", "anthony edwards", "G", 34.0, 30.0),
+        ("p_bones", "Bones Hyland", "bones hyland", "G", 22.0, 14.0),
+        ("p_rudy", "Rudy Gobert", "rudy gobert", "C", 30.0, 20.0),
+    ]
+    rows = []
+    for gi, gd in enumerate(dates):
+        for pid, name, key, pb, mins, pts in roster:
+            if gi == 5 and key in {"anthony edwards", "bones hyland"}:
+                continue
+            rows.append(
+                {
+                    "game_id": f"g_{gi}",
+                    "game_date": gd,
+                    "season": 2026,
+                    "player_id": pid,
+                    "player_name": name,
+                    "player_key": key,
+                    "team": "MIN",
+                    "opponent": "LAL",
+                    "home": 1.0,
+                    "minutes": mins,
+                    "pts": pts,
+                    "reb": 5.0,
+                    "ast": 5.0,
+                    "stl": 1.0,
+                    "blk": 0.5,
+                    "fg3m": 2.0,
+                    "tov": 2.0,
+                    "fgm": 7.0,
+                    "fga": 16.0,
+                    "ftm": 3.0,
+                    "fta": 4.0,
+                    "pos_bucket": pb,
+                    "starter": 1.0,
+                    "vegas_total": 225.0,
+                    "team_spread": -2.0,
+                }
+            )
+    full_df = pd.DataFrame(rows)
+    feat_hist = engineer_causal_features(full_df)
+    g6_rows = feat_hist[feat_hist["game_id"] == "g_5"].set_index("player_key")
+
+    # On game 6 (B2B: day 9 vs day 8 -> rest=1 -> is_b2b=1.0), G missing mins = (34 + 22)/36 = 1.556
+    assert g6_rows.loc["lamelo ball", "is_b2b"] == 1.0
+    assert g6_rows.loc["lamelo ball", "same_pos_min_vacuum"] == pytest.approx((34.0 + 22.0) / 36.0, abs=1e-4)
+    assert g6_rows.loc["rudy gobert", "same_pos_min_vacuum"] == 0.0
+    assert g6_rows.loc["rudy gobert", "team_min_vacuum"] == pytest.approx((34.0 + 22.0) / 48.0, abs=1e-4)
+
+    # Check live parity against pre-game 6 history
+    pre_df = full_df[full_df["game_id"] != "g_5"].copy()
+    up_df = pd.DataFrame([{"game_id": "g_5", "game_date": dates[5], "team": "MIN", "opponent": "LAL", "home": 1.0, "vegas_total": 225.0, "team_spread": -2.0}])
+    live_df = build_live_player_features(
+        pre_df,
+        up_df,
+        player_team_map={"lamelo ball": "MIN", "rudy gobert": "MIN"},
+        injured_out_keys_by_team={"MIN": {"anthony edwards", "bones hyland"}},
+        player_pos_map={"lamelo ball": "G", "rudy gobert": "C"},
+    ).set_index("player_key")
+    for col in ("same_pos_min_vacuum", "team_min_vacuum", "is_b2b", "fpm_ewma_5g", "usage_rate_ewma_5g"):
+        assert live_df.loc["lamelo ball", col] == pytest.approx(g6_rows.loc["lamelo ball", col], abs=1e-6)
+        assert live_df.loc["rudy gobert", col] == pytest.approx(g6_rows.loc["rudy gobert", col], abs=1e-6)
+
+    # Verify _anchor gives higher structural weight when same_pos_min_vacuum is elevated
+    m = LockInHybridModel()
+    X_zero = np.zeros((1, len(V6_FEATURES)), dtype=float)
+    X_vac = np.zeros((1, len(V6_FEATURES)), dtype=float)
+    X_zero[0, V6_FEATURES.index("season_avg_fpts")] = 20.0
+    X_zero[0, V6_FEATURES.index("ewma_10g_fpts")] = 20.0
+    X_zero[0, V6_FEATURES.index("regressed_fpm")] = 0.75
+    X_vac[:] = X_zero
+    X_vac[0, V6_FEATURES.index("same_pos_min_vacuum")] = 2.0
+    anc_zero = m._anchor(X_zero, np.array([39.0]))[0]
+    anc_vac = m._anchor(X_vac, np.array([39.0]))[0]
+    assert anc_vac > anc_zero + 1.5
+
+    # Verify rollout cache in ctx returns identical cached object when idx_sub is None
+    plans = {
+        "p1": PlayerWeekPlan("p1", "Guard A", "guard a", "MIN", ("PG",), None, "PG", "UPCOMING", 0.0, [{"game_id": "sg1", "date": "2026-12-18", "tipoff_utc": "2026-12-19T00:00:00Z", "mu": 24.0, "down_sd": 5.0, "up_sd": 6.0}], 24.0, None, None, None, None, None, "UPCOMING", np.full(1500, 24.0)),
+    }
+    ctx = build_slot_sharing_context(plans, game_shock_map=None, n_sims=5000, seed=99)
+    assert ctx is not None and ctx["n_sims"] == 1500
+    r1 = simulate_optimal_slot_sharing(ctx, ["PG"], 0.0, set())
+    r2 = simulate_optimal_slot_sharing(ctx, ["PG"], 0.0, set())
+    assert r1 is r2
+
+
+
 
 

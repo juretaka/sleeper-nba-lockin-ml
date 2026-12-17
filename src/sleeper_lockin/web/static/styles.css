@@ -858,6 +858,75 @@ html, body {
 }
 .ap-pct { color: #38BDF8; font-weight: 700; }
 .ap-eta { color: var(--text-muted); }
+.ap-sims {
+  font-size: 10.8px;
+  font-weight: 600;
+  color: #A7F3D0;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.32);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+/* Interactive Model Explainer Pipeline */
+.model-specs-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  border-radius: var(--radius-md);
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(56, 189, 248, 0.24);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.model-pipeline-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.pipeline-step-card {
+  background: linear-gradient(165deg, rgba(16, 24, 41, 0.96), rgba(11, 17, 32, 0.94));
+  border: 1px solid var(--border);
+  border-top: 3px solid var(--cyan);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pipeline-step-card.stage-min { border-top-color: #38BDF8; }
+.pipeline-step-card.stage-anc { border-top-color: #10B981; }
+.pipeline-step-card.stage-q { border-top-color: #A78BFA; }
+.pipeline-step-card.stage-sim { border-top-color: #F59E0B; }
+.pipeline-step-num {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #7DD3FC;
+}
+.pipeline-step-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.pipeline-step-desc {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+.pipeline-step-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: auto;
+  padding-top: 4px;
+}
 .ap-track {
   width: 100%;
   height: 5px;

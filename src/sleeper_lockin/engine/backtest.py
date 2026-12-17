@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 from sleeper_lockin.engine.lockin_dp import solve_ev_dp
-from sleeper_lockin.features import V6_FEATURES, engineer_causal_features
+from sleeper_lockin.features import MIN_FEAT_IDX, MIN_FEATURE_NAMES, V6_FEATURES, engineer_causal_features
 from sleeper_lockin.model import LockInHybridModel
 
 
@@ -178,8 +178,26 @@ def run_walk_forward_backtest(
         reverse=True,
     )
 
+    Xm_f = X_all[gp >= 2][:, MIN_FEAT_IDX]
+    ym_f = y_min_all[gp >= 2]
+    mu_m = Xm_f.mean(axis=0)
+    sd_m = np.maximum(1e-6, Xm_f.std(axis=0))
+    Xms = np.hstack([np.ones((len(Xm_f), 1)), (Xm_f - mu_m) / sd_m])
+    reg_m = np.eye(Xms.shape[1]) * 45.0
+    reg_m[0, 0] = 0.0
+    beta_m = np.linalg.solve(Xms.T @ Xms + reg_m, Xms.T @ ym_f)
+    min_feat_imp = sorted(
+        [
+            {"feature": name, "ridge_abs_beta": round(float(abs(b)), 4), "ridge_beta": round(float(b), 4)}
+            for name, b in zip(MIN_FEATURE_NAMES, beta_m[1:])
+        ],
+        key=lambda x: x["ridge_abs_beta"],
+        reverse=True,
+    )
+
     report = {
-        "version": "v6",
+        "version": "v6.1",
+        "n_features": int(len(V6_FEATURES)),
         "eval_season": eval_season,
         "n_eval_games": int(len(eval_df)),
         "n_player_weeks": int(len(d_arr)),
@@ -212,6 +230,7 @@ def run_walk_forward_backtest(
             },
         },
         "feature_importance": feat_imp[:15],
+        "minutes_feature_importance": min_feat_imp[:12],
     }
 
     if report_path:
