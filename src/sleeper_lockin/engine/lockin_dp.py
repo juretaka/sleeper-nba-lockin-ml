@@ -709,6 +709,55 @@ def _predict_player_games(
     return preds_by_key
 
 
+def _build_remaining_schedule(
+    week_schedule_df: pd.DataFrame,
+    hist_wk: pd.DataFrame,
+    week_player_games: Mapping[str, list[dict]] | None = None,
+) -> tuple[
+    pd.DataFrame,
+    dict[tuple[str, str, str], tuple[bool, str]],
+    dict[tuple[str, str], tuple[bool, str]],
+]:
+    """Filter incomplete week games excluding games already logged in history or Sleeper stats."""
+    sched_meta_exact: dict[tuple[str, str, str], tuple[bool, str]] = {}
+    sched_meta_dt_tm: dict[tuple[str, str], tuple[bool, str]] = {}
+    if len(week_schedule_df) > 0:
+        for _, srow in week_schedule_df.iterrows():
+            d_str = pd.Timestamp(srow["game_date"]).strftime("%Y-%m-%d")
+            tm = str(srow.get("team") or "").strip().upper()
+            opp = str(srow.get("opponent") or "").strip().upper()
+            gid = str(srow.get("game_id") or "")
+            is_home = bool(float(srow.get("home", 1.0)))
+            if tm:
+                sched_meta_dt_tm.setdefault((d_str, tm), (is_home, gid))
+                if opp:
+                    sched_meta_exact.setdefault((d_str, tm, opp), (is_home, gid))
+
+    played_game_ids: set[str] = (
+        set(hist_wk["game_id"].astype(str))
+        if (len(hist_wk) > 0 and "game_id" in hist_wk.columns)
+        else set()
+    )
+    if week_player_games:
+        for g_list in week_player_games.values():
+            for sg in g_list:
+                d_str = str(sg.get("date") or "")[:10]
+                tm = str(sg.get("team") or "").strip().upper()
+                opp = str(sg.get("opponent") or "").strip().upper()
+                meta = sched_meta_exact.get((d_str, tm, opp)) or sched_meta_dt_tm.get((d_str, tm))
+                if meta and meta[1]:
+                    played_game_ids.add(meta[1])
+
+    if "game_id" in week_schedule_df.columns and played_game_ids:
+        rem_sched = week_schedule_df[
+            (~week_schedule_df["completed"])
+            & (~week_schedule_df["game_id"].astype(str).isin(played_game_ids))
+        ].copy()
+    else:
+        rem_sched = week_schedule_df[~week_schedule_df["completed"]].copy()
+    return rem_sched, sched_meta_exact, sched_meta_dt_tm
+
+
 def analyze_team_week(
     team: TeamState,
     snapshot: LeagueSnapshot,
@@ -792,15 +841,14 @@ def analyze_team_week(
                 )
             played_games_by_key[pk] = g_list
 
-    if "game_id" in week_schedule_df.columns and played_game_ids:
-        rem_sched = week_schedule_df[
-            (~week_schedule_df["completed"])
-            & (~week_schedule_df["game_id"].astype(str).isin(played_game_ids))
-        ].copy()
-    else:
-        rem_sched = week_schedule_df[~week_schedule_df["completed"]].copy()
+    snapshot_wk_games: Mapping[str, list[dict]] = getattr(snapshot, "week_player_games", None) or {}
+    rem_sched, sched_meta_exact, sched_meta_dt_tm = _build_remaining_schedule(
+        week_schedule_df, hist_wk, snapshot_wk_games
+    )
     week_has_rem_games = len(rem_sched) > 0
-    today_et = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=5)).tz_localize(None).normalize()
+    # NBA league day rolls over at ~6:00 AM ET / 3:00 AM PT (UTC - 11h),
+    # keeping late West Coast games and Sleeper stat updates on the active NBA slate date.
+    nba_today = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=11)).tz_localize(None).normalize()
 
     preds_by_key = (
         precomputed_preds_by_key
@@ -839,8 +887,38 @@ def analyze_team_week(
         sleeper_pts = float(team.players_points.get(pid, 0.0))
         rem_games = [dict(g) for g in preds_by_key.get(pk, [])]
         p_play_val = _p_play_from_injury(info.injury_status)
-        played_scores = played_by_key.get(pk, [])
-        played_dates = played_dates_by_key.get(pk, [])
+
+        sl_games_raw = snapshot_wk_games.get(pid) or []
+        if sl_games_raw:
+            player_played_games: list[dict] = []
+            played_scores = []
+            played_dates = []
+            for sg in sl_games_raw:
+                d_str = str(sg.get("date") or "")[:10]
+                if not d_str:
+                    continue
+                tm = str(sg.get("team") or info.team or "").strip().upper()
+                opp = str(sg.get("opponent") or "OPP").strip().upper()
+                meta = sched_meta_exact.get((d_str, tm, opp)) or sched_meta_dt_tm.get((d_str, tm))
+                is_home = meta[0] if meta is not None else True
+                espn_gid = meta[1] if (meta is not None and meta[1]) else str(sg.get("game_id") or "")
+                gdt = pd.Timestamp(d_str).normalize()
+                lbl = f"{gdt.strftime('%m/%d')} {'vs' if is_home else '@'} {opp}"
+                fpts_val = round(float(sg.get("fpts", 0.0)), 1)
+                player_played_games.append(
+                    {
+                        "game_id": espn_gid,
+                        "date": d_str,
+                        "label": lbl,
+                        "fpts": fpts_val,
+                    }
+                )
+                played_scores.append(fpts_val)
+                played_dates.append(gdt)
+        else:
+            player_played_games = played_games_by_key.get(pk, [])
+            played_scores = played_by_key.get(pk, [])
+            played_dates = played_dates_by_key.get(pk, [])
 
         sleeper_slot = "IR" if pid in reserve_set else sleeper_slot_by_pid.get(pid, "BN")
         on_bench_in_sleeper = has_sleeper_starters and (pid not in sleeper_slot_by_pid)
@@ -875,7 +953,21 @@ def analyze_team_week(
             if (user_locked is True and pid in score_overrides and score_overrides[pid] is not None)
             else None
         )
-        eff_sleeper_pts = locked_score_ov if locked_score_ov is not None else sleeper_pts
+        last_game_is_prior_day = bool(played_dates and played_dates[-1] < nba_today)
+        same_day_lag = False
+        if can_lock_prior and played_scores and not last_game_is_prior_day and locked_score_ov is None:
+            if sleeper_pts == 0.0:
+                same_day_lag = True
+            elif len(played_scores) >= 2:
+                matches_last = abs(sleeper_pts - played_scores[-1]) <= 0.25
+                matches_earlier = any(abs(sleeper_pts - s) <= 0.25 for s in played_scores[:-1])
+                if matches_earlier and not matches_last:
+                    same_day_lag = True
+        eff_sleeper_pts = (
+            locked_score_ov
+            if locked_score_ov is not None
+            else (played_scores[-1] if same_day_lag else sleeper_pts)
+        )
 
         if user_locked is True:
             status = "LOCKED_USER"
@@ -886,21 +978,20 @@ def analyze_team_week(
             else:
                 status = "OUT"
         elif user_locked is False and len(rem_games) > 0:
-            status = "PLAYED_OPEN" if (sleeper_pts > 0 or played_scores) else "UPCOMING"
+            status = "PLAYED_OPEN" if (eff_sleeper_pts > 0 or played_scores) else "UPCOMING"
         elif len(rem_games) == 0:
             status = "WEEK_DONE" if week_has_rem_games else "FINAL"
         elif len(played_scores) >= 2 and sleeper_pts > 0:
             matches_last = abs(sleeper_pts - played_scores[-1]) <= 0.25
             matches_earlier = any(abs(sleeper_pts - s) <= 0.25 for s in played_scores[:-1])
-            last_game_is_prior_day = bool(played_dates and played_dates[-1] < today_et)
             status = (
                 "LOCKED_EARLIER"
                 if (matches_earlier and not matches_last and last_game_is_prior_day)
                 else "PLAYED_OPEN"
             )
-        elif sleeper_pts > 0:
+        elif eff_sleeper_pts > 0:
             status = "PLAYED_OPEN"
-        elif p_play_val == 0.0 and sleeper_pts == 0.0:
+        elif p_play_val == 0.0 and eff_sleeper_pts == 0.0:
             status = "OUT"
         else:
             status = "UPCOMING"
@@ -939,9 +1030,9 @@ def analyze_team_week(
             if status == "PLAYED_OPEN":
                 open_pass_draws[pid] = rem_draws
                 open_pass_ev[pid] = ev_rem
-                if sleeper_pts >= ev_rem:
-                    draws = np.full(n_sims, sleeper_pts, dtype=float)
-                    ev_total = sleeper_pts
+                if eff_sleeper_pts >= ev_rem:
+                    draws = np.full(n_sims, eff_sleeper_pts, dtype=float)
+                    ev_total = eff_sleeper_pts
                     rec = "LOCK (EV)"
                 else:
                     draws = rem_draws
@@ -980,7 +1071,7 @@ def analyze_team_week(
             sleeper_slot=sleeper_slot,
             can_lock_prior=can_lock_prior,
             lock_ineligible_reason=inelig_reason,
-            played_games=played_games_by_key.get(pk, []),
+            played_games=player_played_games,
             locked_score_override=locked_score_ov,
         )
 
@@ -2025,18 +2116,8 @@ def analyze_league_week(
         else pd.Timestamp.today()
     )
     hist_wk = history_df[pd.to_datetime(history_df["game_date"]) >= week_start]
-    played_game_ids = (
-        set(hist_wk["game_id"].astype(str))
-        if (len(hist_wk) > 0 and "game_id" in hist_wk.columns)
-        else set()
-    )
-    if "game_id" in week_schedule_df.columns and played_game_ids:
-        rem_sched = week_schedule_df[
-            (~week_schedule_df["completed"])
-            & (~week_schedule_df["game_id"].astype(str).isin(played_game_ids))
-        ].copy()
-    else:
-        rem_sched = week_schedule_df[~week_schedule_df["completed"]].copy()
+    snapshot_wk_games = getattr(snapshot, "week_player_games", None) or {}
+    rem_sched, _, _ = _build_remaining_schedule(week_schedule_df, hist_wk, snapshot_wk_games)
 
     all_pids = list(dict.fromkeys(pid for t in snapshot.teams.values() for pid in t.players))
     preds_by_key = _predict_player_games(all_pids, snapshot, history_df, rem_sched, model)

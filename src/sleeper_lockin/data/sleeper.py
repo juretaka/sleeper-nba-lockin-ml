@@ -65,6 +65,7 @@ class LeagueSnapshot:
     injured_out_keys_by_team: dict[str, set[str]]
     added_at_by_roster: dict[int, dict[str, int]] = field(default_factory=dict)
     live_week: int = 1
+    week_player_games: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     def find_team_by_username(self, username: str) -> TeamState:
         target = username.strip().lower()
@@ -199,6 +200,75 @@ class SleeperClient:
             }
         return out
 
+    def get_week_player_stats(
+        self,
+        season: str | int,
+        week: int,
+        scoring: Mapping[str, float] | None = None,
+        cache_ttl_hours: float = 0.08,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Fetch official Sleeper per-game NBA stats (including ff/tf/bonuses) for a scoring week."""
+        cache_path = (
+            (self.cache_dir / f"sleeper_stats_wk_{season}_{week}.json")
+            if self.cache_dir
+            else None
+        )
+        raw: Any = None
+        if cache_path and cache_path.exists():
+            age_hours = (time.time() - cache_path.stat().st_mtime) / 3600.0
+            if age_hours < cache_ttl_hours:
+                raw = json.loads(cache_path.read_text(encoding="utf-8"))
+        if raw is None:
+            raw = self._get_json(
+                f"stats/nba/{season}/{int(week)}?season_type=regular",
+                base_url="https://api.sleeper.com",
+            )
+            if cache_path:
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                cache_path.write_text(json.dumps(raw), encoding="utf-8")
+
+        sc = dict(DEFAULT_SCORING)
+        if scoring:
+            sc.update({k: float(v) for k, v in scoring.items() if v is not None})
+
+        grouped: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
+        for row in raw if isinstance(raw, list) else []:
+            if not isinstance(row, dict):
+                continue
+            pid = str(row.get("player_id") or "").strip()
+            st = row.get("stats") or {}
+            if not pid or not isinstance(st, dict) or not st:
+                continue
+            mins = float(st.get("min", 0.0) or 0.0)
+            if mins <= 0.0:
+                continue
+            date_str = str(row.get("date") or "").strip()[:10]
+            if not date_str:
+                continue
+            opp = normalize_team(row.get("opponent"))
+            tm = normalize_team(row.get("team") or (row.get("player") or {}).get("team"))
+            fpts = round(
+                sum(float(st.get(k, 0.0) or 0.0) * float(w) for k, w in sc.items()),
+                1,
+            )
+            gid = str(row.get("game_id") or "").strip()
+            dedup_key = (date_str, opp or gid)
+            grouped.setdefault(pid, {})[dedup_key] = {
+                "game_id": gid,
+                "date": date_str,
+                "team": tm,
+                "opponent": opp,
+                "fpts": fpts,
+                "ff": float(st.get("ff", 0.0) or 0.0),
+                "tf": float(st.get("tf", 0.0) or 0.0),
+            }
+
+        out: dict[str, list[dict[str, Any]]] = {}
+        for pid, by_key in grouped.items():
+            games_sorted = sorted(by_key.values(), key=lambda g: (g["date"], g["game_id"]))
+            out[pid] = games_sorted
+        return out
+
     def get_players_raw(self, cache_ttl_hours: float = 24.0) -> dict[str, dict[str, Any]]:
         cache_path = (self.cache_dir / "sleeper_players.json") if self.cache_dir else None
         if cache_path and cache_path.exists():
@@ -327,10 +397,18 @@ class SleeperClient:
                 if ts_ms >= prev_ts:
                     added_at_by_roster.setdefault(rid_int, {})[pid_str] = ts_ms
 
+        season_str = str(league.get("season") or state.get("season") or "2026")
+        try:
+            week_player_games = self.get_week_player_stats(
+                season_str, active_week, scoring=scoring
+            )
+        except Exception:
+            week_player_games = {}
+
         return LeagueSnapshot(
             league_id=str(league_id),
             league_name=str(league.get("name") or f"League {league_id}"),
-            season=str(league.get("season") or state.get("season") or "2026"),
+            season=season_str,
             week=active_week,
             season_start_date=str(state.get("season_start_date") or "2026-10-20"),
             playoff_week_start=int(settings.get("playoff_week_start", 22) or 22),
@@ -345,6 +423,7 @@ class SleeperClient:
             injured_out_keys_by_team=injured_out_keys_by_team,
             added_at_by_roster=added_at_by_roster,
             live_week=live_week,
+            week_player_games=week_player_games,
         )
 
     def get_league_weekly_history(

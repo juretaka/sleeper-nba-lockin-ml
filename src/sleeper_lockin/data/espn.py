@@ -226,6 +226,28 @@ def fetch_game_boxscore(game_meta: dict[str, Any], season_label: int) -> list[di
         vegas_total = float(game_meta.get("vegas_total", 226.0))
         home_spread = float(game_meta.get("home_spread", 0.0))
 
+    ff_by_pid: dict[str, float] = {}
+    tf_by_pid: dict[str, float] = {}
+    for play in data.get("plays") or []:
+        if not isinstance(play, dict):
+            continue
+        tname = str((play.get("type") or {}).get("text") or "").lower()
+        txt = str(play.get("text") or "").lower()
+        if "free throw" in tname or "free throw" in txt:
+            continue
+        parts = play.get("participants") or []
+        if not parts or not isinstance(parts[0], dict):
+            continue
+        aid = str(((parts[0].get("athlete") or {}).get("id")) or "").strip()
+        if not aid:
+            continue
+        if "flagrant foul" in tname or "flagrant foul" in txt:
+            ff_by_pid[aid] = ff_by_pid.get(aid, 0.0) + 1.0
+        elif "technical foul" in tname and not any(
+            k in tname or k in txt for k in ("3-seconds", "3 seconds", "delay", "coach", "bench", "hanging")
+        ):
+            tf_by_pid[aid] = tf_by_pid.get(aid, 0.0) + 1.0
+
     box_players = (data.get("boxscore") or {}).get("players") or []
     rows: list[dict[str, Any]] = []
 
@@ -293,6 +315,8 @@ def fetch_game_boxscore(game_meta: dict[str, Any], season_label: int) -> list[di
                     "fga": fga,
                     "ftm": ftm,
                     "fta": fta,
+                    "ff": float(ff_by_pid.get(pid, 0.0)),
+                    "tf": float(tf_by_pid.get(pid, 0.0)),
                     "is_nba_cup": float(game_meta.get("is_nba_cup", 0.0)),
                     "vegas_total": vegas_total,
                     "team_spread": team_spread,

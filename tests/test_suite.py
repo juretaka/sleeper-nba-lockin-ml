@@ -1000,10 +1000,10 @@ def test_same_day_lag_not_auto_locked_and_explicit_unlock_override(tmp_path):
         pytest.skip("model_v6 artifact not present")
     model = LockInHybridModel.load(cfg.model_path)
 
-    today_et = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=5)).tz_localize(None).normalize()
-    g1_date = today_et - pd.Timedelta(days=3)
-    g2_today = today_et
-    g3_fut = today_et + pd.Timedelta(days=2)
+    nba_today = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=11)).tz_localize(None).normalize()
+    g1_date = nba_today - pd.Timedelta(days=3)
+    g2_today = nba_today
+    g3_fut = nba_today + pd.Timedelta(days=2)
 
     players_db = {
         "castle": PlayerInfo("castle", "Stephon Castle", "stephon castle", "SAS", ("PG", "SG"), None, "ACT"),
@@ -1029,7 +1029,7 @@ def test_same_day_lag_not_auto_locked_and_explicit_unlock_override(tmp_path):
         league_name="Test",
         season="2026",
         week=8,
-        season_start_date=str((today_et - pd.Timedelta(days=50)).date()),
+        season_start_date=str((nba_today - pd.Timedelta(days=50)).date()),
         playoff_week_start=20,
         playoff_teams=2,
         num_teams=2,
@@ -1059,9 +1059,9 @@ def test_same_day_lag_not_auto_locked_and_explicit_unlock_override(tmp_path):
     assert p_today.remaining_games[0]["game_id"] == "g_sas_3"
     assert p_today.status == "PLAYED_OPEN"
 
-    # 2. If second game was on a PRIOR day (before today_et), auto-detects LOCKED_EARLIER,
+    # 2. If second game was on a PRIOR NBA slate day (before nba_today), auto-detects LOCKED_EARLIER,
     #    and explicit locked=False persisted in LockStateStore overrides it back to PLAYED_OPEN.
-    g2_past = today_et - pd.Timedelta(days=1)
+    g2_past = nba_today - pd.Timedelta(days=1)
     hist_past = hist_today.copy()
     hist_past.loc[hist_past["game_id"] == "g_sas_2", "game_date"] = g2_past
     wk_sched_past = wk_sched_stale.copy()
@@ -1898,5 +1898,198 @@ def test_api_put_earlier_game_lock_updates_matchup_row(monkeypatch, tmp_path):
     assert row["lock_game_value"] == "28.0|12/14 @ UTA"
     assert row["lock_game_auto_label"] == "Latest (35.5)"
     assert [o["label"] for o in row["game_options"]] == ["12/14 @ UTA (28.0)", "12/16 vs LAL (35.5)", "Custom FPTS..."]
+
+
+def test_sleeper_week_player_stats_applies_flagrant_technical_and_bonuses(monkeypatch, tmp_path):
+    from sleeper_lockin.data.sleeper import SleeperClient
+
+    raw_rows = [
+        {
+            "player_id": "2179",
+            "date": "2026-12-14",
+            "team": "MIN",
+            "opponent": "UTA",
+            "game_id": "sl_g1",
+            "stats": {"min": 30.0, "pts": 29.0, "reb": 4.0, "ast": 7.0, "tpm": 7.0, "to": 1.0, "ff": 1.0},
+        },
+        {
+            "player_id": "2179",
+            "date": "2026-12-16",
+            "team": "MIN",
+            "opponent": "LAL",
+            "game_id": "sl_g2",
+            "stats": {"min": 39.3, "pts": 22.0, "reb": 5.0, "ast": 17.0, "stl": 1.0, "tpm": 5.0, "to": 3.0, "dd": 1.0},
+        },
+        {
+            "player_id": "1803",
+            "date": "2026-12-14",
+            "team": "NYK",
+            "opponent": "HOU",
+            "game_id": "sl_g3",
+            "stats": {"min": 32.0, "pts": 16.0, "reb": 6.0, "ast": 5.0, "to": 0.0, "tf": 1.0},
+        },
+        # DNP row (min=0) should be skipped
+        {
+            "player_id": "9999",
+            "date": "2026-12-14",
+            "team": "NYK",
+            "opponent": "HOU",
+            "game_id": "sl_g4",
+            "stats": {"min": 0.0, "pts": 0.0},
+        },
+    ]
+    client = SleeperClient(cache_dir=tmp_path)
+    monkeypatch.setattr(client, "_get_json", lambda path, retries=3, base_url="": raw_rows)
+
+    res = client.get_week_player_stats("2026", 9)
+    assert [g["fpts"] for g in res["2179"]] == [26.0, 35.5]
+    assert res["2179"][0]["ff"] == 1.0
+    assert res["1803"][0]["fpts"] == 17.0
+    assert res["1803"][0]["tf"] == 1.0
+    assert "9999" not in res
+
+
+def test_espn_boxscore_extracts_flagrant_and_technical_fouls(monkeypatch):
+    from sleeper_lockin.data import espn
+    from sleeper_lockin.utils import calc_fpts_vec
+
+    fake_summary = {
+        "plays": [
+            {"type": {"text": "Flagrant Foul Type 1"}, "text": "LaMelo Ball flagrant foul type 1", "participants": [{"athlete": {"id": "4432816"}}]},
+            {"type": {"text": "Free Throw - Flagrant 1 of 2"}, "text": "Opponent makes free throw flagrant 1 of 2", "participants": [{"athlete": {"id": "4432816"}}]},
+            {"type": {"text": "Technical Foul"}, "text": "Josh Hart technical foul", "participants": [{"athlete": {"id": "3062679"}}]},
+            {"type": {"text": "Technical Foul - Defensive 3-Seconds"}, "text": "Defensive 3-seconds technical", "participants": [{"athlete": {"id": "3062679"}}]},
+            {"type": {"text": "Coach Technical Foul"}, "text": "Coach technical foul", "participants": [{"athlete": {"id": "3062679"}}]},
+        ],
+        "boxscore": {
+            "players": [
+                {
+                    "team": {"abbreviation": "MIN"},
+                    "statistics": [
+                        {
+                            "labels": ["MIN", "FG", "3PT", "FT", "REB", "AST", "STL", "BLK", "TO", "PTS"],
+                            "athletes": [
+                                {
+                                    "starter": True,
+                                    "athlete": {"id": "4432816", "displayName": "LaMelo Ball", "position": {"abbreviation": "PG"}},
+                                    "stats": ["30", "10-20", "7-12", "2-2", "4", "7", "0", "0", "1", "29"],
+                                }
+                            ],
+                        }
+                    ],
+                },
+                {
+                    "team": {"abbreviation": "NYK"},
+                    "statistics": [
+                        {
+                            "labels": ["MIN", "FG", "3PT", "FT", "REB", "AST", "STL", "BLK", "TO", "PTS"],
+                            "athletes": [
+                                {
+                                    "starter": True,
+                                    "athlete": {"id": "3062679", "displayName": "Josh Hart", "position": {"abbreviation": "SF"}},
+                                    "stats": ["32", "6-11", "0-2", "4-4", "6", "5", "0", "0", "0", "16"],
+                                }
+                            ],
+                        }
+                    ],
+                },
+            ]
+        },
+    }
+    monkeypatch.setattr(espn, "_get_json", lambda url, retries=3: fake_summary)
+    rows = espn.fetch_game_boxscore({"game_id": "g1", "game_date": "2026-12-14", "home_team": "UTA", "away_team": "MIN", "vegas_total": 225.0, "home_spread": 3.0}, 2026)
+    df = pd.DataFrame(rows)
+    df["fpts"] = calc_fpts_vec(df)
+    melo_row = df[df["player_id"] == "4432816"].iloc[0]
+    hart_row = df[df["player_id"] == "3062679"].iloc[0]
+    assert melo_row["ff"] == 1.0 and melo_row["tf"] == 0.0 and melo_row["fpts"] == 26.0
+    assert hart_row["ff"] == 0.0 and hart_row["tf"] == 1.0 and hart_row["fpts"] == 17.0
+
+
+def test_sleeper_same_day_lag_upgrades_score_while_prior_day_detects_lock():
+    import pytest
+
+    from sleeper_lockin.config import load_config
+    from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
+    from sleeper_lockin.engine.lockin_dp import analyze_team_week
+    from sleeper_lockin.model import LockInHybridModel
+
+    cfg = load_config()
+    if not cfg.model_path.exists():
+        pytest.skip("model_v6 artifact not present")
+    model = LockInHybridModel.load(cfg.model_path)
+
+    nba_today = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=11)).tz_localize(None).normalize()
+    g1_str = (nba_today - pd.Timedelta(days=2)).strftime("%Y-%m-%d")
+    g2_today_str = nba_today.strftime("%Y-%m-%d")
+    g3_fut_str = (nba_today + pd.Timedelta(days=2)).strftime("%Y-%m-%d")
+
+    players_db = {
+        "4883": PlayerInfo("4883", "Brayden Burries", "brayden burries", "MIL", ("PG", "SG"), None, "ACT"),
+    }
+    team = TeamState(2, "u2", "jiraka", 5, 3, 0, 1200.0, 1100.0, ["4883"], ["4883"], [], {"4883": 21.0}, 1, 21.0)
+    hist_df = pd.DataFrame([
+        {"game_id": "h0", "game_date": "2026-12-01", "season": 2026, "player_id": "4883", "player_name": "Brayden Burries", "player_key": "brayden burries", "team": "MIL", "opponent": "CHI", "home": 1.0, "minutes": 25, "pts": 18, "reb": 4, "ast": 4, "stl": 1, "blk": 0, "fg3m": 2, "tov": 1, "fgm": 7, "fga": 14, "ftm": 2, "fta": 2, "pos_bucket": "G", "starter": 1, "vegas_total": 220.0, "team_spread": -3.0},
+    ])
+    wk_sched = pd.DataFrame([
+        {"game_id": "e1", "game_date": pd.Timestamp(g1_str), "team": "MIL", "opponent": "DAL", "home": 0.0, "completed": True, "is_nba_cup": False, "vegas_total": 222.0, "team_spread": 2.0},
+        {"game_id": "e2", "game_date": pd.Timestamp(g2_today_str), "team": "MIL", "opponent": "HOU", "home": 0.0, "completed": False, "is_nba_cup": False, "vegas_total": 221.0, "team_spread": 4.0},
+        {"game_id": "e3", "game_date": pd.Timestamp(g3_fut_str), "team": "MIL", "opponent": "PHX", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 224.0, "team_spread": -2.0},
+    ])
+    snap_today = LeagueSnapshot(
+        league_id="L1",
+        league_name="Test",
+        season="2026",
+        week=9,
+        season_start_date="2026-10-20",
+        playoff_week_start=22,
+        playoff_teams=6,
+        num_teams=2,
+        roster_positions=["SG", "BN"],
+        scoring_settings={"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5, "ff": -2.0, "tf": -2.0},
+        teams={2: team},
+        players_db=players_db,
+        rostered_ids={"4883"},
+        free_agent_ids=[],
+        injured_out_keys_by_team={},
+        live_week=9,
+        week_player_games={
+            "4883": [
+                {"game_id": "s1", "date": g1_str, "team": "MIL", "opponent": "DAL", "fpts": 21.0, "ff": 0.0, "tf": 0.0},
+                {"game_id": "s2", "date": g2_today_str, "team": "MIL", "opponent": "HOU", "fpts": 23.5, "ff": 0.0, "tf": 0.0},
+            ]
+        },
+    )
+
+    # 1. Active NBA day lag: /matchups still reports 21.0 while today's 23.5 is in week_player_games -> PLAYED_OPEN @ 23.5
+    res_today = analyze_team_week(team, snap_today, hist_df, wk_sched, model, n_sims=1000, seed=42)
+    p = res_today["plans"]["4883"]
+    assert p.status == "PLAYED_OPEN"
+    assert p.sleeper_score == 23.5
+    assert [(g["label"], g["fpts"]) for g in p.played_games] == [
+        (f"{pd.Timestamp(g1_str).strftime('%m/%d')} @ DAL", 21.0),
+        (f"{pd.Timestamp(g2_today_str).strftime('%m/%d')} @ HOU", 23.5),
+    ]
+    assert [g["game_id"] for g in p.remaining_games] == ["e3"]
+
+    # 2. Prior NBA day: g2 was yesterday (< nba_today) while /matchups still shows 21.0 -> LOCKED_EARLIER @ 21.0
+    g2_yest_str = (nba_today - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    snap_past = LeagueSnapshot(
+        **{
+            **snap_today.__dict__,
+            "week_player_games": {
+                "4883": [
+                    {"game_id": "s1", "date": g1_str, "team": "MIL", "opponent": "DAL", "fpts": 21.0, "ff": 0.0, "tf": 0.0},
+                    {"game_id": "s2", "date": g2_yest_str, "team": "MIL", "opponent": "HOU", "fpts": 23.5, "ff": 0.0, "tf": 0.0},
+                ]
+            },
+        }
+    )
+    wk_sched_past = wk_sched.copy()
+    wk_sched_past.loc[wk_sched_past["game_id"] == "e2", "game_date"] = pd.Timestamp(g2_yest_str)
+    wk_sched_past.loc[wk_sched_past["game_id"] == "e2", "completed"] = True
+    res_past = analyze_team_week(team, snap_past, hist_df, wk_sched_past, model, n_sims=1000, seed=42)
+    assert res_past["plans"]["4883"].status == "LOCKED_EARLIER"
+    assert res_past["plans"]["4883"].sleeper_score == 21.0
 
 

@@ -894,9 +894,14 @@ def create_app() -> FastAPI:
 
                 if (p.can_lock_prior or saved_locked) and (played_games or raw_sleeper_pts > 0.0 or saved_locked):
                     game_options.append({"value": "__CUSTOM__", "label": "Custom FPTS..."})
+                latest_game_pts = (
+                    float(p.sleeper_score)
+                    if not saved_locked
+                    else (float(played_games[-1]["fpts"]) if played_games else raw_sleeper_pts)
+                )
                 lock_game_auto_label = (
-                    f"Latest ({raw_sleeper_pts:.1f})"
-                    if (raw_sleeper_pts > 0.0 and (p.can_lock_prior or saved_locked))
+                    f"Latest ({latest_game_pts:.1f})"
+                    if (latest_game_pts > 0.0 and (p.can_lock_prior or saved_locked))
                     else "—"
                 )
 
@@ -1544,7 +1549,10 @@ def create_app() -> FastAPI:
         if cfg.cache_dir.exists():
             for p in cfg.cache_dir.glob("sched_wk_*.parquet"):
                 p.unlink(missing_ok=True)
+            for p in cfg.cache_dir.glob("sleeper_stats_wk_*.json"):
+                p.unlink(missing_ok=True)
             (cfg.cache_dir / "players_nba.json").unlink(missing_ok=True)
+            (cfg.cache_dir / "sleeper_players.json").unlink(missing_ok=True)
         clear_caches()
         return _sanitize({"status": "ok", "counts": counts})
 
