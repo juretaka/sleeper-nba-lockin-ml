@@ -366,6 +366,8 @@ class MatchupRequest(BaseModel):
     opp_locked_overrides: dict[str, bool] | None = None
     locked_slots: dict[str, str] | None = None
     opp_locked_slots: dict[str, str] | None = None
+    locked_scores: dict[str, float] | None = None
+    opp_locked_scores: dict[str, float] | None = None
 
 
 class LockUpdateRequest(BaseModel):
@@ -375,12 +377,16 @@ class LockUpdateRequest(BaseModel):
     player_id: str
     locked: bool | None = None
     slot: str | None = None
+    score: float | None = None
+    game_label: str | None = None
 
 
 class LockBatchItem(BaseModel):
     player_id: str
     locked: bool | None = True
     slot: str | None = None
+    score: float | None = None
+    game_label: str | None = None
 
 
 class LockBatchRequest(BaseModel):
@@ -409,6 +415,8 @@ def _compute_matchup_object(
     opp_locked_overrides: dict[str, bool] | None = None,
     locked_slots: dict[str, str] | None = None,
     opp_locked_slots: dict[str, str] | None = None,
+    locked_scores: dict[str, float] | None = None,
+    opp_locked_scores: dict[str, float] | None = None,
 ):
     snap, wk_sched, _, _, _, _ = _load_snapshot_bundles(cfg, week)
     model = _load_model_cached(cfg)
@@ -445,12 +453,28 @@ def _compute_matchup_object(
             else {}
         )
     )
+    my_scores = (
+        {str(k): float(v) for k, v in locked_scores.items() if v is not None}
+        if locked_scores is not None
+        else store.get_roster_locked_scores(snap.league_id, snap.season, snap.week, my_team.roster_id)
+    )
+    opp_scores = (
+        {str(k): float(v) for k, v in opp_locked_scores.items() if v is not None}
+        if opp_locked_scores is not None
+        else (
+            store.get_roster_locked_scores(snap.league_id, snap.season, snap.week, opp_team.roster_id)
+            if opp_team
+            else {}
+        )
+    )
 
     lock_fp = (
         tuple(sorted((str(k), bool(v)) for k, v in my_locks.items())),
         tuple(sorted((str(k), bool(v)) for k, v in opp_locks.items())),
         tuple(sorted((str(k), str(v)) for k, v in my_slots.items())),
         tuple(sorted((str(k), str(v)) for k, v in opp_slots.items())),
+        tuple(sorted((str(k), round(float(v), 2)) for k, v in my_scores.items())),
+        tuple(sorted((str(k), round(float(v), 2)) for k, v in opp_scores.items())),
     )
     matchup = _cached(
         ("matchup_obj", snap.league_id, snap.week, my_team.roster_id, opp_team.roster_id if opp_team else None, lock_fp),
@@ -466,6 +490,8 @@ def _compute_matchup_object(
             opp_locked_overrides=opp_locks,
             locked_slots=my_slots,
             opp_locked_slots=opp_slots,
+            locked_scores=my_scores,
+            opp_locked_scores=opp_scores,
             n_sims=cfg.n_sims,
             seed=cfg.seed,
         ),
@@ -622,6 +648,8 @@ def create_app() -> FastAPI:
             req.player_id,
             req.locked,
             slot=req.slot,
+            score=req.score,
+            game_label=req.game_label,
         )
         lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
         _invalidate_prefix("league_matchups")
@@ -640,7 +668,16 @@ def create_app() -> FastAPI:
         cfg = _get_cfg(req.league_id)
         snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, req.week)
         store = _get_lock_store(cfg)
-        items = [{"player_id": x.player_id, "locked": x.locked, "slot": x.slot} for x in req.locks]
+        items = [
+            {
+                "player_id": x.player_id,
+                "locked": x.locked,
+                "slot": x.slot,
+                "score": x.score,
+                "game_label": x.game_label,
+            }
+            for x in req.locks
+        ]
         locks_by_roster = store.set_roster_locks_batch(
             snap.league_id,
             snap.season,
@@ -698,6 +735,29 @@ def create_app() -> FastAPI:
             req.opp_locked_overrides,
             req.locked_slots,
             req.opp_locked_slots,
+            req.locked_scores,
+            req.opp_locked_scores,
+        )
+        store = _get_lock_store(cfg)
+        my_scores_eff = (
+            {str(k): float(v) for k, v in req.locked_scores.items() if v is not None}
+            if req.locked_scores is not None
+            else store.get_roster_locked_scores(snap.league_id, snap.season, snap.week, my_team.roster_id)
+        )
+        opp_scores_eff = (
+            {str(k): float(v) for k, v in req.opp_locked_scores.items() if v is not None}
+            if req.opp_locked_scores is not None
+            else (
+                store.get_roster_locked_scores(snap.league_id, snap.season, snap.week, opp_team.roster_id)
+                if opp_team
+                else {}
+            )
+        )
+        my_labels_eff = store.get_roster_locked_game_labels(snap.league_id, snap.season, snap.week, my_team.roster_id)
+        opp_labels_eff = (
+            store.get_roster_locked_game_labels(snap.league_id, snap.season, snap.week, opp_team.roster_id)
+            if opp_team
+            else {}
         )
         my_res = matchup["my"]
         opp_res = matchup["opp"]
@@ -724,8 +784,11 @@ def create_app() -> FastAPI:
 
         def _build_lock_rows(
             res_obj: dict | None,
+            team_obj: Any,
             saved_map: dict[str, bool],
             saved_slots_map: dict[str, str],
+            saved_scores_map: dict[str, float],
+            saved_labels_map: dict[str, str],
             is_mine: bool,
         ) -> list[dict]:
             if not res_obj:
@@ -784,6 +847,59 @@ def create_app() -> FastAPI:
                 call_tooltip = _format_slot_tooltip(d) if d else None
                 elig_slots = eligible_slots_for_player(p.positions, snap.roster_positions)
                 sched_meta = _player_schedule_metrics(p, is_locked)
+
+                raw_sleeper_pts = float(team_obj.players_points.get(pid, 0.0)) if team_obj else 0.0
+                played_games = list(getattr(p, "played_games", None) or [])
+                game_options: list[dict[str, str]] = []
+                if p.can_lock_prior or saved_locked:
+                    for g in played_games:
+                        gf = float(g.get("fpts", 0.0))
+                        gl = str(g.get("label", ""))
+                        game_options.append(
+                            {"value": f"{gf:.1f}|{gl}", "label": f"{gl} ({gf:.1f})"}
+                        )
+
+                locked_score_val = saved_scores_map.get(pid) if saved_locked else None
+                locked_label_val = saved_labels_map.get(pid, "") if saved_locked else ""
+                lock_game_val = ""
+                if locked_score_val is not None:
+                    matched_opt = next(
+                        (
+                            o
+                            for o in game_options
+                            if o["value"] != "__CUSTOM__"
+                            and locked_label_val
+                            and locked_label_val in o["value"]
+                            and abs(float(o["value"].split("|", 1)[0]) - float(locked_score_val)) <= 0.15
+                        ),
+                        None,
+                    )
+                    if matched_opt is None:
+                        matched_opt = next(
+                            (
+                                o
+                                for o in game_options
+                                if o["value"] != "__CUSTOM__"
+                                and abs(float(o["value"].split("|", 1)[0]) - float(locked_score_val)) <= 0.15
+                            ),
+                            None,
+                        )
+                    if matched_opt is not None:
+                        lock_game_val = matched_opt["value"]
+                    else:
+                        lbl_show = locked_label_val or "Earlier Game"
+                        custom_val = f"{float(locked_score_val):.1f}|{lbl_show}"
+                        game_options.insert(0, {"value": custom_val, "label": f"{lbl_show} ({float(locked_score_val):.1f})"})
+                        lock_game_val = custom_val
+
+                if (p.can_lock_prior or saved_locked) and (played_games or raw_sleeper_pts > 0.0 or saved_locked):
+                    game_options.append({"value": "__CUSTOM__", "label": "Custom FPTS..."})
+                lock_game_auto_label = (
+                    f"Latest ({raw_sleeper_pts:.1f})"
+                    if (raw_sleeper_pts > 0.0 and (p.can_lock_prior or saved_locked))
+                    else "—"
+                )
+
                 rows_out.append(
                     {
                         "player_id": pid,
@@ -791,6 +907,12 @@ def create_app() -> FastAPI:
                         "sleeper_slot": p.sleeper_slot,
                         "eligible_slots": elig_slots,
                         "locked_slot": str(saved_slots_map.get(pid, "") or ""),
+                        "played_games": played_games,
+                        "game_options": game_options,
+                        "locked_score": round(float(locked_score_val), 1) if locked_score_val is not None else None,
+                        "locked_game_label": locked_label_val,
+                        "lock_game_value": lock_game_val,
+                        "lock_game_auto_label": lock_game_auto_label,
                         "can_lock_prior": p.can_lock_prior,
                         "lock_ineligible_reason": p.lock_ineligible_reason,
                         "player_name": p.player_name,
@@ -827,8 +949,12 @@ def create_app() -> FastAPI:
                 )
             return rows_out
 
-        my_lock_rows = _build_lock_rows(my_res, my_locks_eff, my_slots_eff, is_mine=True)
-        opp_lock_rows = _build_lock_rows(opp_res, opp_locks_eff, opp_slots_eff, is_mine=False)
+        my_lock_rows = _build_lock_rows(
+            my_res, my_team, my_locks_eff, my_slots_eff, my_scores_eff, my_labels_eff, is_mine=True
+        )
+        opp_lock_rows = _build_lock_rows(
+            opp_res, opp_team, opp_locks_eff, opp_slots_eff, opp_scores_eff, opp_labels_eff, is_mine=False
+        )
 
         lineup_out = []
         for pid in my_res["starter_ids"] + my_res["bench_ids"]:
@@ -930,7 +1056,11 @@ def create_app() -> FastAPI:
             str(t.roster_id): store.get_roster_locked_slots(snap.league_id, snap.season, snap.week, t.roster_id)
             for t in snap.teams.values()
         }
-        lock_fp = json.dumps({"l": locks_by_roster, "s": slots_by_roster}, sort_keys=True)
+        scores_by_roster = {
+            str(t.roster_id): store.get_roster_locked_scores(snap.league_id, snap.season, snap.week, t.roster_id)
+            for t in snap.teams.values()
+        }
+        lock_fp = json.dumps({"l": locks_by_roster, "s": slots_by_roster, "sc": scores_by_roster}, sort_keys=True)
 
         def _compute_all():
             return analyze_league_week(
@@ -940,6 +1070,7 @@ def create_app() -> FastAPI:
                 model=model,
                 locks_by_roster=locks_by_roster,
                 slots_by_roster=slots_by_roster,
+                locked_scores_by_roster=scores_by_roster,
                 n_sims=min(10_000, max(4_000, cfg.n_sims)),
                 seed=cfg.seed,
             )

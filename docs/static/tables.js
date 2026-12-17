@@ -163,7 +163,12 @@
         return { min: 52, ideal: 56, max: 64, flex: 0 };
       }
       if (col.type === "select") {
-        return { min: 92, ideal: 106, max: 128, flex: 0 };
+        return {
+          min: col.minWidth || 92,
+          ideal: col.idealWidth || 106,
+          max: col.maxWidth || 128,
+          flex: 0,
+        };
       }
       const hdrW = measureTextPx(String(col.label || "").toUpperCase(), headerFont) + 32;
       const cFont = (col.type === "num" || col.type === "pct" || col.type === "rank" || col.type === "code") ? numFont : textFont;
@@ -585,9 +590,11 @@
             } else if (col.type === "select") {
               const sel = document.createElement("select");
               sel.className = "st-cell-select";
-              const autoLbl = col.autoLabelKey && row[col.autoLabelKey]
-                ? `Auto (${row[col.autoLabelKey]})`
-                : "Auto";
+              const autoLbl = col.autoTextKey
+                ? String(row[col.autoTextKey] || "—")
+                : (col.autoLabelKey && row[col.autoLabelKey]
+                  ? `Auto (${row[col.autoLabelKey]})`
+                  : "Auto");
               const optAuto = document.createElement("option");
               optAuto.value = "";
               optAuto.textContent = autoLbl;
@@ -598,24 +605,32 @@
                 : [];
               optsList.forEach((v) => {
                 const o = document.createElement("option");
-                o.value = String(v);
-                o.textContent = String(v);
+                if (v && typeof v === "object") {
+                  o.value = String(v.value ?? "");
+                  o.textContent = String(v.label ?? v.value ?? "");
+                } else {
+                  o.value = String(v);
+                  o.textContent = String(v);
+                }
                 sel.appendChild(o);
               });
 
               const curVal = raw ? String(raw) : "";
               sel.value = curVal;
               if (curVal) sel.classList.add("pinned-slot");
-              if (Boolean(col.disabledAll) || (col.disabledKey && row[col.disabledKey])) {
+              if (optsList.length === 0) sel.dataset.noOptions = "1";
+              if (Boolean(col.disabledAll) || (col.disabledKey && row[col.disabledKey]) || optsList.length === 0) {
                 sel.disabled = true;
               }
               sel.title = col.disabledTooltip
-                || (curVal
-                  ? `Locked in ${curVal} slot (change or set Auto)`
-                  : `Optimal slot: ${row[col.autoLabelKey] || "—"} (pick a slot to lock & pin)`);
+                || (typeof col.titleFn === "function"
+                  ? col.titleFn(row, curVal)
+                  : (curVal
+                    ? `Locked in ${curVal} slot (change or set Auto)`
+                    : `Optimal slot: ${row[col.autoLabelKey] || "—"} (pick a slot to lock & pin)`));
               sel.addEventListener("change", () => {
                 if (typeof opts.onSelectChange === "function") {
-                  opts.onSelectChange(row, sel.value, sel);
+                  opts.onSelectChange(row, sel.value, sel, col);
                 }
               });
               td.appendChild(sel);

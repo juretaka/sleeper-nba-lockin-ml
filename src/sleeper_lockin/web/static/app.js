@@ -870,7 +870,7 @@
             if (IS_STATIC) {
               el.disabled = true;
               el.title = STATIC_LOCK_TIP;
-            } else if (!el.title || !el.title.includes("Auto-locked")) {
+            } else if ((!el.title || !el.title.includes("Auto-locked")) && el.dataset.noOptions !== "1") {
               el.disabled = false;
             }
           });
@@ -879,7 +879,17 @@
     }
   }
 
-  async function persistAndReloadLock(rosterId, playerId, checked, cbEl = null, slotVal = null, selEl = null, explicitUnlock = false) {
+  async function persistAndReloadLock(
+    rosterId,
+    playerId,
+    checked,
+    cbEl = null,
+    slotVal = null,
+    selEl = null,
+    explicitUnlock = false,
+    scoreVal = null,
+    gameLabelVal = null
+  ) {
     if (rosterId == null || state.simBusy) return;
     state.simBusy = true;
     const view = document.getElementById("view-gameday");
@@ -891,6 +901,9 @@
     const openStates = view ? [...view.querySelectorAll("details")].map((d) => d.open) : [];
     const slotClean = slotVal ? String(slotVal).trim().toUpperCase() : null;
     const lockedPayload = checked ? true : (explicitUnlock ? false : null);
+    const hasScore = checked && scoreVal !== null && scoreVal !== undefined && Number.isFinite(Number(scoreVal));
+    const scorePayload = hasScore ? Number(scoreVal) : null;
+    const labelPayload = (hasScore && gameLabelVal) ? String(gameLabelVal).trim() : null;
 
     try {
       await apiPostOrPutLocks("PUT", {
@@ -900,6 +913,8 @@
         player_id: String(playerId),
         locked: lockedPayload,
         slot: checked ? slotClean : null,
+        score: scorePayload,
+        game_label: labelPayload,
       });
       invalidateLockDependentCaches();
       const key = `gameday:${state.leagueId}:${state.week}:${state.user}`;
@@ -923,15 +938,112 @@
       }
       const key = `gameday:${state.leagueId}:${state.week}:${state.user}`;
       if (view && state.cache[key]) renderGameDay(state.cache[key]);
-      showErrorBanner(err.message, () => persistAndReloadLock(rosterId, playerId, checked, cbEl, slotVal, selEl, explicitUnlock));
+      showErrorBanner(err.message, () => persistAndReloadLock(rosterId, playerId, checked, cbEl, slotVal, selEl, explicitUnlock, scoreVal, gameLabelVal));
       showToast(err.message, true);
     } finally {
       state.simBusy = false;
       if (view) {
         view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => {
-          if (!el.title || !el.title.includes("Auto-locked")) el.disabled = false;
+          if (IS_STATIC) {
+            el.disabled = true;
+            el.title = STATIC_LOCK_TIP;
+          } else if ((!el.title || !el.title.includes("Auto-locked")) && el.dataset.noOptions !== "1") {
+            el.disabled = false;
+          }
         });
       }
+    }
+  }
+
+  function handleLockSelectChange(rosterId, row, val, selEl, col) {
+    if (col && col.key === "lock_game_value") {
+      if (val === "__CUSTOM__") {
+        const defaultTxt = row.locked_score != null
+          ? String(row.locked_score)
+          : (row.current_score != null ? String(row.current_score) : "");
+        const entered = window.prompt(
+          `Enter exact locked FPTS for ${row.player_name} (e.g. an earlier game this week):`,
+          defaultTxt
+        );
+        if (entered === null || !entered.trim()) {
+          if (selEl) selEl.value = row.lock_game_value || "";
+          return;
+        }
+        const parsed = Number(entered.trim());
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          showToast("Enter a valid non-negative fantasy point score.", true);
+          if (selEl) selEl.value = row.lock_game_value || "";
+          return;
+        }
+        const rounded = Math.round(parsed * 10) / 10;
+        persistAndReloadLock(
+          rosterId,
+          row.player_id,
+          true,
+          null,
+          row.locked_slot || null,
+          selEl,
+          false,
+          rounded,
+          "Earlier Game"
+        );
+        return;
+      }
+      if (val && val.includes("|")) {
+        const idx = val.indexOf("|");
+        const sc = Number(val.slice(0, idx));
+        const lbl = val.slice(idx + 1);
+        persistAndReloadLock(
+          rosterId,
+          row.player_id,
+          true,
+          null,
+          row.locked_slot || null,
+          selEl,
+          false,
+          Number.isFinite(sc) ? sc : null,
+          lbl || "Earlier Game"
+        );
+        return;
+      }
+      persistAndReloadLock(
+        rosterId,
+        row.player_id,
+        Boolean(row.saved_locked),
+        null,
+        row.locked_slot || null,
+        selEl,
+        false,
+        null,
+        null
+      );
+      return;
+    }
+
+    if (val) {
+      persistAndReloadLock(
+        rosterId,
+        row.player_id,
+        true,
+        null,
+        val,
+        selEl,
+        false,
+        row.locked_score,
+        row.locked_game_label
+      );
+    } else {
+      persistAndReloadLock(
+        rosterId,
+        row.player_id,
+        Boolean(row.saved_locked),
+        null,
+        null,
+        selEl,
+        false,
+        row.locked_score,
+        row.locked_game_label
+      );
     }
   }
 
@@ -985,7 +1097,12 @@
       state.simBusy = false;
       if (view) {
         view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => {
-          if (!el.title || !el.title.includes("Auto-locked")) el.disabled = false;
+          if (IS_STATIC) {
+            el.disabled = true;
+            el.title = STATIC_LOCK_TIP;
+          } else if ((!el.title || !el.title.includes("Auto-locked")) && el.dataset.noOptions !== "1") {
+            el.disabled = false;
+          }
         });
       }
     }
@@ -1293,6 +1410,24 @@
         { key: "locked", label: "Lock?", type: "checkbox", disabledKey: "auto_locked", disabledAll: IS_STATIC, disabledTooltip: IS_STATIC ? STATIC_LOCK_TIP : null, help: "Check if locked in Sleeper (persists across reloads; AUTO rows locked by Sleeper rules)" },
         { key: "lock_source", label: "State", type: "badge", help: "DONE = finished week (swappable for remaining-game players) • AUTO = entire week ended / earlier game locked • SAVED = locked by you • OPEN = playable" },
         { key: "locked_slot", label: "Lock Slot", type: "select", optionsKey: "eligible_slots", autoLabelKey: "slot", disabledKey: "auto_locked", disabledAll: IS_STATIC, disabledTooltip: IS_STATIC ? STATIC_LOCK_TIP : null, sortable: false, help: "Choose exact starting slot (PG..UTIL) when locking, or leave Auto for optimal assignment" },
+        {
+          key: "lock_game_value",
+          label: "Lock Game",
+          type: "select",
+          optionsKey: "game_options",
+          autoTextKey: "lock_game_auto_label",
+          minWidth: 126,
+          idealWidth: 146,
+          maxWidth: 168,
+          disabledKey: "auto_locked",
+          disabledAll: IS_STATIC,
+          disabledTooltip: IS_STATIC ? STATIC_LOCK_TIP : null,
+          sortable: false,
+          titleFn: (row, curVal) => curVal
+            ? `Locked to ${row.locked_game_label || "Earlier Game"} (${row.locked_score} FPTS) — switch or reset to Latest`
+            : "Pick an earlier completed game this week (or Custom FPTS) to lock instead of Sleeper's latest score",
+          help: "Lock any completed game from this week (e.g. an earlier game before a lower score) or enter Custom FPTS",
+        },
         { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Player full name & NBA team" },
         { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Current Sleeper score eligible to lock (or locked FPTS)" },
         { key: "ev_total", label: "Slot EV", type: "num", decimals: 1, grad: "seq", help: "Expected weekly FPTS from this lineup slot" },
@@ -1316,24 +1451,22 @@
           cbEl,
           checked ? (row.locked_slot || null) : null,
           null,
-          explicitUnlock
+          explicitUnlock,
+          checked ? row.locked_score : null,
+          checked ? row.locked_game_label : null
         );
       },
-      onSelectChange: (row, slotVal, selEl) => {
-        if (slotVal) {
-          persistAndReloadLock(state.myRosterId, row.player_id, true, null, slotVal, selEl);
-        } else {
-          persistAndReloadLock(state.myRosterId, row.player_id, Boolean(row.saved_locked), null, null, selEl);
-        }
+      onSelectChange: (row, val, selEl, col) => {
+        handleLockSelectChange(state.myRosterId, row, val, selEl, col);
       },
       legend: [
         ["Lock? / State", "SAVED = persisted on disk • DONE = player finished week (swappable!) • AUTO = week over or locked earlier game • OPEN = live decision"],
-        ["Lock Slot", "Pin a locked player to an exact slot (PG..UTIL) or leave Auto for bipartite optimization"],
+        ["Lock Slot / Lock Game", "Pin a locked player to an exact slot (PG..UTIL) and/or pick an earlier game score from this week"],
         ["Cur", "Current week score eligible to lock (or locked FPTS)"],
         ["EV Cut vs Win% Cut", "Expected-value threshold vs H2H Win%-optimal threshold"],
         ["Win% Δ", "Matchup Win% swing from locking immediately"],
       ],
-      colorKey: "Blue → Emerald marks higher Cur/Pred; Emerald/Rose highlights Win% Δ; Green Lock Slot select = pinned position.",
+      colorKey: "Blue → Emerald marks higher Cur/Pred; Emerald/Rose highlights Win% Δ; Green Lock Slot / Lock Game = pinned.",
     });
 
     if (data.opp) {
@@ -1345,6 +1478,24 @@
           { key: "locked", label: "Lock?", type: "checkbox", disabledKey: "auto_locked", disabledAll: IS_STATIC, disabledTooltip: IS_STATIC ? STATIC_LOCK_TIP : null, help: "Mark if opponent locked this player in Sleeper (updates Win Odds & Uncertainty Range)" },
           { key: "lock_source", label: "State", type: "badge", help: "DONE = finished week (opponent can still swap) • AUTO = detected lock • SAVED = marked by you • OPEN / UPCOMING = unlocked" },
           { key: "locked_slot", label: "Lock Slot", type: "select", optionsKey: "eligible_slots", autoLabelKey: "slot", disabledKey: "auto_locked", disabledAll: IS_STATIC, disabledTooltip: IS_STATIC ? STATIC_LOCK_TIP : null, sortable: false, help: "Select opponent's exact locked slot (PG..UTIL) or leave Auto" },
+          {
+            key: "lock_game_value",
+            label: "Lock Game",
+            type: "select",
+            optionsKey: "game_options",
+            autoTextKey: "lock_game_auto_label",
+            minWidth: 126,
+            idealWidth: 146,
+            maxWidth: 168,
+            disabledKey: "auto_locked",
+            disabledAll: IS_STATIC,
+            disabledTooltip: IS_STATIC ? STATIC_LOCK_TIP : null,
+            sortable: false,
+            titleFn: (row, curVal) => curVal
+              ? `Opponent locked ${row.locked_game_label || "Earlier Game"} (${row.locked_score} FPTS)`
+              : "Pick which completed game opponent locked this week (or Custom FPTS)",
+            help: "Specify an earlier completed game (or Custom FPTS) that your opponent locked",
+          },
           { key: "player_name", label: "Opponent Player", type: "player", teamKey: "team", pinned: true, help: "Opponent player & NBA team" },
           { key: "current_score", label: "Cur", type: "num", decimals: 1, grad: "seq", help: "Opponent player's eligible current Sleeper score" },
           { key: "ev_total", label: "Slot EV", type: "num", decimals: 1, grad: "seq", help: "Expected weekly FPTS (equals Cur once locked)" },
@@ -1363,18 +1514,16 @@
             cbEl,
             checked ? (row.locked_slot || null) : null,
             null,
-            explicitUnlock
+            explicitUnlock,
+            checked ? row.locked_score : null,
+            checked ? row.locked_game_label : null
           );
         },
-        onSelectChange: (row, slotVal, selEl) => {
-          if (slotVal) {
-            persistAndReloadLock(state.oppRosterId, row.player_id, true, null, slotVal, selEl);
-          } else {
-            persistAndReloadLock(state.oppRosterId, row.player_id, Boolean(row.saved_locked), null, null, selEl);
-          }
+        onSelectChange: (row, val, selEl, col) => {
+          handleLockSelectChange(state.oppRosterId, row, val, selEl, col);
         },
         legend: [
-          ["Lock? / Lock Slot (Opponent)", "Check when your opponent locks a player and pick their locked slot so remaining variance collapses to Cur & your Win% Cut adjusts"],
+          ["Lock? / Lock Slot / Lock Game (Opponent)", "Check when opponent locks a player, pick their slot and/or earlier game so remaining variance collapses to that exact score"],
         ],
         colorKey: "Blue → Emerald highlights higher Opponent Cur, Next Pred & Slot EV.",
       });

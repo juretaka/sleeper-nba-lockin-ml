@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import uuid
@@ -30,16 +31,37 @@ class LockStateStore:
             return None
         return s
 
+    @staticmethod
+    def _clean_score(score: Any) -> float | None:
+        if score is None or isinstance(score, bool):
+            return None
+        try:
+            v = float(score)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(v):
+            return None
+        return round(v, 2)
+
+    @staticmethod
+    def _clean_label(label: Any) -> str | None:
+        if not isinstance(label, str):
+            return None
+        s = label.strip()
+        return s or None
+
     @classmethod
-    def _normalize_entry(cls, val: Any) -> tuple[bool | None, str | None]:
+    def _normalize_entry(cls, val: Any) -> tuple[bool | None, str | None, float | None, str | None]:
         if isinstance(val, bool):
-            return (val, None)
+            return (val, None, None, None)
         if isinstance(val, dict):
             locked_raw = val.get("locked")
             locked = bool(locked_raw) if locked_raw is not None else None
             slot = cls._clean_slot(val.get("slot"))
-            return (locked, slot)
-        return (None, None)
+            score = cls._clean_score(val.get("score"))
+            game_label = cls._clean_label(val.get("game_label"))
+            return (locked, slot, score, game_label)
+        return (None, None, None, None)
 
     def _read_raw(self) -> dict[str, Any]:
         if not self.path.exists():
@@ -62,7 +84,7 @@ class LockStateStore:
     def get_week_lock_entries(
         self, league_id: str, season: str | int, week: int
     ) -> dict[str, dict[str, dict[str, Any]]]:
-        """Return `{roster_id_str: {player_id_str: {'locked': bool, 'slot': str | None}}}`."""
+        """Return `{roster_id_str: {player_id_str: {'locked': bool, 'slot': str | None, 'score': float | None, 'game_label': str | None}}}`."""
         wk_key = self._week_key(league_id, season, week)
         with self._lock:
             raw = self._read_raw()
@@ -75,9 +97,14 @@ class LockStateStore:
                     continue
                 cleaned: dict[str, dict[str, Any]] = {}
                 for pid, val in pmap.items():
-                    locked, slot = self._normalize_entry(val)
+                    locked, slot, score, game_label = self._normalize_entry(val)
                     if locked is True:
-                        cleaned[str(pid)] = {"locked": True, "slot": slot}
+                        entry: dict[str, Any] = {"locked": True, "slot": slot}
+                        if score is not None:
+                            entry["score"] = score
+                        if game_label is not None:
+                            entry["game_label"] = game_label
+                        cleaned[str(pid)] = entry
                     elif locked is False:
                         cleaned[str(pid)] = {"locked": False, "slot": None}
                 if cleaned:
@@ -118,6 +145,54 @@ class LockStateStore:
             if info.get("locked") and info.get("slot")
         }
 
+    def get_roster_locked_scores(
+        self, league_id: str, season: str | int, week: int, roster_id: int | str
+    ) -> dict[str, float]:
+        """Return `{player_id: score}` for saved locked players with an explicit score override."""
+        entries = self.get_roster_lock_entries(league_id, season, week, roster_id)
+        return {
+            pid: float(info["score"])
+            for pid, info in entries.items()
+            if info.get("locked") and info.get("score") is not None
+        }
+
+    def get_roster_locked_game_labels(
+        self, league_id: str, season: str | int, week: int, roster_id: int | str
+    ) -> dict[str, str]:
+        """Return `{player_id: game_label}` for saved locked players with an explicit game label."""
+        entries = self.get_roster_lock_entries(league_id, season, week, roster_id)
+        return {
+            pid: str(info["game_label"])
+            for pid, info in entries.items()
+            if info.get("locked") and info.get("game_label")
+        }
+
+    @classmethod
+    def _encode_entry(
+        cls,
+        locked: bool | None,
+        slot: str | None,
+        score: float | None,
+        game_label: str | None,
+    ) -> Any:
+        if locked is None:
+            return None
+        if locked is False:
+            return False
+        slot_clean = cls._clean_slot(slot)
+        score_clean = cls._clean_score(score)
+        label_clean = cls._clean_label(game_label)
+        if slot_clean is None and score_clean is None and label_clean is None:
+            return True
+        obj: dict[str, Any] = {"locked": True}
+        if slot_clean is not None:
+            obj["slot"] = slot_clean
+        if score_clean is not None:
+            obj["score"] = score_clean
+        if label_clean is not None:
+            obj["game_label"] = label_clean
+        return obj
+
     def set_player_lock(
         self,
         league_id: str,
@@ -127,12 +202,14 @@ class LockStateStore:
         player_id: str,
         locked: bool | None,
         slot: str | None = None,
+        score: float | None = None,
+        game_label: str | None = None,
     ) -> dict[str, dict[str, bool]]:
-        """Persist or clear a player's lock state & optional slot, returning updated week locks."""
+        """Persist or clear a player's lock state, optional slot, and optional game score/label."""
         wk_key = self._week_key(league_id, season, week)
         rid_key = str(roster_id)
         pid_key = str(player_id)
-        slot_clean = self._clean_slot(slot)
+        encoded = self._encode_entry(locked, slot, score, game_label)
         with self._lock:
             raw = self._read_raw()
             week_entry = raw.setdefault(wk_key, {})
@@ -144,14 +221,10 @@ class LockStateStore:
                 roster_entry = {}
                 week_entry[rid_key] = roster_entry
 
-            if locked is None:
+            if encoded is None:
                 roster_entry.pop(pid_key, None)
-            elif locked is False:
-                roster_entry[pid_key] = False
-            elif slot_clean:
-                roster_entry[pid_key] = {"locked": True, "slot": slot_clean}
             else:
-                roster_entry[pid_key] = True
+                roster_entry[pid_key] = encoded
 
             if not roster_entry:
                 week_entry.pop(rid_key, None)
@@ -169,7 +242,7 @@ class LockStateStore:
         roster_id: int | str,
         items: list[dict[str, Any]],
     ) -> dict[str, dict[str, bool]]:
-        """Atomically persist multiple lock/slot updates for a roster in one disk write."""
+        """Atomically persist multiple lock/slot/score updates for a roster in one disk write."""
         wk_key = self._week_key(league_id, season, week)
         rid_key = str(roster_id)
         with self._lock:
@@ -187,16 +260,16 @@ class LockStateStore:
                 pid_key = str(item.get("player_id") or "").strip()
                 if not pid_key:
                     continue
-                locked = item.get("locked", True)
-                slot_clean = self._clean_slot(item.get("slot"))
-                if locked is None:
+                encoded = self._encode_entry(
+                    item.get("locked", True),
+                    item.get("slot"),
+                    item.get("score"),
+                    item.get("game_label"),
+                )
+                if encoded is None:
                     roster_entry.pop(pid_key, None)
-                elif locked is False:
-                    roster_entry[pid_key] = False
-                elif slot_clean:
-                    roster_entry[pid_key] = {"locked": True, "slot": slot_clean}
                 else:
-                    roster_entry[pid_key] = True
+                    roster_entry[pid_key] = encoded
 
             if not roster_entry:
                 week_entry.pop(rid_key, None)

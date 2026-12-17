@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 import itertools
 from math import erf, exp, pi, sqrt
@@ -616,6 +616,8 @@ class PlayerWeekPlan:
     sleeper_slot: str = "BN"
     can_lock_prior: bool = True
     lock_ineligible_reason: str | None = None
+    played_games: list[dict] = field(default_factory=list)
+    locked_score_override: float | None = None
 
 
 def _p_play_from_injury(inj: str | None) -> float:
@@ -715,6 +717,7 @@ def analyze_team_week(
     model: LockInHybridModel,
     locked_overrides: Mapping[str, bool] | None = None,
     locked_slots: Mapping[str, str] | None = None,
+    locked_scores: Mapping[str, float] | None = None,
     n_sims: int = 40_000,
     seed: int = 2026,
     game_shock_map: Mapping[str, np.ndarray] | None = None,
@@ -725,6 +728,7 @@ def analyze_team_week(
     rng = np.random.default_rng(seed + team.roster_id)
     overrides = locked_overrides or {}
     slot_overrides = locked_slots or {}
+    score_overrides = locked_scores or {}
 
     active_slots = [s for s in snapshot.roster_positions if s not in {"BN", "IR", "TAXI"}]
     sleeper_slot_by_pid: dict[str, str] = {}
@@ -747,9 +751,14 @@ def analyze_team_week(
         if len(week_schedule_df)
         else pd.Timestamp.today()
     )
-    hist_wk = history_df[pd.to_datetime(history_df["game_date"]) >= week_start].copy()
+    hist_dt = pd.to_datetime(history_df["game_date"]).dt.normalize()
+    if len(week_schedule_df) > 0:
+        hist_wk = history_df[(hist_dt >= week_start.normalize()) & (hist_dt <= week_end.normalize())].copy()
+    else:
+        hist_wk = history_df[hist_dt >= week_start.normalize()].copy()
     played_by_key: dict[str, list[float]] = {}
     played_dates_by_key: dict[str, list[pd.Timestamp]] = {}
+    played_games_by_key: dict[str, list[dict]] = {}
     played_game_ids: set[str] = set()
     if len(hist_wk) > 0:
         hist_wk["fpts"] = calc_fpts_vec(hist_wk, scoring=snapshot.scoring_settings)
@@ -757,8 +766,31 @@ def analyze_team_week(
         if "game_id" in hist_wk.columns:
             played_game_ids = set(hist_wk["game_id"].astype(str))
         for pk, grp in hist_wk.sort_values("game_date").groupby("player_key"):
-            played_by_key[pk] = [float(x) for x in grp["fpts"].tolist()]
-            played_dates_by_key[pk] = [pd.Timestamp(x) for x in grp["_game_dt"].tolist()]
+            grp_sorted = grp.sort_values("_game_dt")
+            played_by_key[pk] = [float(x) for x in grp_sorted["fpts"].tolist()]
+            played_dates_by_key[pk] = [pd.Timestamp(x) for x in grp_sorted["_game_dt"].tolist()]
+            seen_gids: set[str] = set()
+            g_list: list[dict] = []
+            for idx_row in range(len(grp_sorted)):
+                row = grp_sorted.iloc[idx_row]
+                gid = str(row["game_id"]) if "game_id" in grp_sorted.columns and pd.notna(row["game_id"]) else ""
+                if gid and gid in seen_gids:
+                    continue
+                if gid:
+                    seen_gids.add(gid)
+                gdt = pd.Timestamp(row["_game_dt"])
+                opp = str(row["opponent"]) if "opponent" in grp_sorted.columns and pd.notna(row["opponent"]) else "OPP"
+                home_val = row["home"] if "home" in grp_sorted.columns and pd.notna(row["home"]) else 1.0
+                lbl = f"{gdt.strftime('%m/%d')} {'vs' if bool(float(home_val)) else '@'} {opp}"
+                g_list.append(
+                    {
+                        "game_id": gid,
+                        "date": gdt.strftime("%Y-%m-%d"),
+                        "label": lbl,
+                        "fpts": round(float(row["fpts"]), 1),
+                    }
+                )
+            played_games_by_key[pk] = g_list
 
     if "game_id" in week_schedule_df.columns and played_game_ids:
         rem_sched = week_schedule_df[
@@ -838,6 +870,13 @@ def analyze_team_week(
             inelig_reason = None
 
         user_locked = overrides.get(pid)
+        locked_score_ov = (
+            float(score_overrides[pid])
+            if (user_locked is True and pid in score_overrides and score_overrides[pid] is not None)
+            else None
+        )
+        eff_sleeper_pts = locked_score_ov if locked_score_ov is not None else sleeper_pts
+
         if user_locked is True:
             status = "LOCKED_USER"
         elif not can_lock_prior:
@@ -867,12 +906,12 @@ def analyze_team_week(
             status = "UPCOMING"
 
         if status in {"FINAL", "WEEK_DONE", "LOCKED_EARLIER", "LOCKED_USER"}:
-            draws = np.full(n_sims, sleeper_pts, dtype=float)
-            ev_total = sleeper_pts
+            draws = np.full(n_sims, eff_sleeper_pts, dtype=float)
+            ev_total = eff_sleeper_pts
             ev_cutoff_next = None
             rec = "KEEP" if status == "WEEK_DONE" else "LOCKED"
         elif status == "OUT" or not rem_games:
-            eff_pts = sleeper_pts if (can_lock_prior or user_locked is True) else 0.0
+            eff_pts = eff_sleeper_pts if (can_lock_prior or user_locked is True) else 0.0
             draws = np.full(n_sims, eff_pts, dtype=float)
             ev_total = eff_pts
             ev_cutoff_next = None
@@ -928,7 +967,7 @@ def analyze_team_week(
             injury_status=info.injury_status,
             slot="IR" if pid in reserve_set else "BN",
             status=status,
-            sleeper_score=sleeper_pts,
+            sleeper_score=eff_sleeper_pts,
             remaining_games=rem_games,
             ev_total=ev_total,
             ev_cutoff_next=ev_cutoff_next,
@@ -941,6 +980,8 @@ def analyze_team_week(
             sleeper_slot=sleeper_slot,
             can_lock_prior=can_lock_prior,
             lock_ineligible_reason=inelig_reason,
+            played_games=played_games_by_key.get(pk, []),
+            locked_score_override=locked_score_ov,
         )
 
     effective_pinned_slots: dict[str, str] = {}
@@ -1716,6 +1757,8 @@ def analyze_matchup(
     opp_locked_overrides: Mapping[str, bool] | None = None,
     locked_slots: Mapping[str, str] | None = None,
     opp_locked_slots: Mapping[str, str] | None = None,
+    locked_scores: Mapping[str, float] | None = None,
+    opp_locked_scores: Mapping[str, float] | None = None,
     n_sims: int = 40_000,
     seed: int = 2026,
 ) -> dict:
@@ -1735,6 +1778,7 @@ def analyze_matchup(
         model,
         locked_overrides=locked_overrides,
         locked_slots=locked_slots,
+        locked_scores=locked_scores,
         n_sims=n_sims,
         seed=seed,
         game_shock_map=game_shock_map,
@@ -1757,6 +1801,7 @@ def analyze_matchup(
         model,
         locked_overrides=opp_locked_overrides,
         locked_slots=opp_locked_slots,
+        locked_scores=opp_locked_scores,
         n_sims=n_sims,
         seed=seed + 100,
         game_shock_map=game_shock_map,
@@ -1963,6 +2008,7 @@ def analyze_league_week(
     model: LockInHybridModel,
     locks_by_roster: Mapping[str | int, Mapping[str, bool]] | None = None,
     slots_by_roster: Mapping[str | int, Mapping[str, str]] | None = None,
+    locked_scores_by_roster: Mapping[str | int, Mapping[str, float]] | None = None,
     n_sims: int = 10_000,
     seed: int = 2026,
 ) -> dict:
@@ -1997,6 +2043,7 @@ def analyze_league_week(
 
     locks_map = {str(k): dict(v) for k, v in (locks_by_roster or {}).items()}
     slots_map = {str(k): dict(v) for k, v in (slots_by_roster or {}).items()}
+    scores_map = {str(k): dict(v) for k, v in (locked_scores_by_roster or {}).items()}
 
     team_results: dict[int, dict] = {}
     for rid, team in snapshot.teams.items():
@@ -2008,6 +2055,7 @@ def analyze_league_week(
             model=model,
             locked_overrides=locks_map.get(str(rid)),
             locked_slots=slots_map.get(str(rid)),
+            locked_scores=scores_map.get(str(rid)),
             n_sims=n_sims,
             seed=seed,
             game_shock_map=game_shock_map,

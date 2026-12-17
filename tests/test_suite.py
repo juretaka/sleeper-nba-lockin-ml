@@ -1703,3 +1703,200 @@ def test_optimal_slot_sharing_staggered_tipoffs_and_slot_closing_cost():
     assert float(np.mean(shuf_res)) > 40.0
 
 
+def test_lock_state_store_earlier_game_score_and_label_persistence(tmp_path):
+    from sleeper_lockin.lock_store import LockStateStore
+
+    store = LockStateStore(tmp_path / "locks.json")
+    store.set_player_lock("L1", "2026", 9, 2, "2179", True, slot="SG", score=28.0, game_label="12/14 @ UTA")
+
+    entries = store.get_week_lock_entries("L1", "2026", 9)["2"]["2179"]
+    assert entries["locked"] is True
+    assert entries["slot"] == "SG"
+    assert entries["score"] == 28.0
+    assert entries["game_label"] == "12/14 @ UTA"
+    assert store.get_roster_locked_scores("L1", "2026", 9, 2) == {"2179": 28.0}
+    assert store.get_roster_locked_game_labels("L1", "2026", 9, 2) == {"2179": "12/14 @ UTA"}
+
+    # Switching back to Latest/Auto score (score=None, game_label=None) keeps lock & slot cleanly
+    store.set_player_lock("L1", "2026", 9, 2, "2179", True, slot="SG", score=None, game_label=None)
+    assert store.get_roster_locked_scores("L1", "2026", 9, 2) == {}
+    assert store.get_roster_locked_slots("L1", "2026", 9, 2) == {"2179": "SG"}
+
+    # Unlocking removes all score/label metadata
+    store.set_player_lock("L1", "2026", 9, 2, "2179", False)
+    entries_off = store.get_week_lock_entries("L1", "2026", 9)["2"]["2179"]
+    assert entries_off["locked"] is False
+    assert entries_off.get("score") is None
+    assert entries_off.get("game_label") is None
+
+
+def test_earlier_game_locked_score_override_in_dp_and_matchup():
+    import pytest
+
+    from sleeper_lockin.config import load_config
+    from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
+    from sleeper_lockin.engine.lockin_dp import analyze_matchup, analyze_team_week
+    from sleeper_lockin.model import LockInHybridModel
+
+    cfg = load_config()
+    if not cfg.model_path.exists():
+        pytest.skip("model_v6 artifact not present")
+    model = LockInHybridModel.load(cfg.model_path)
+
+    players_db = {
+        "melo": PlayerInfo("melo", "LaMelo Ball", "lamelo ball", "MIN", ("PG", "SG"), None, "ACT"),
+        "opp1": PlayerInfo("opp1", "Opp Guard", "opp guard", "LAL", ("PG", "SG"), None, "ACT"),
+    }
+    team_a = TeamState(2, "u2", "jiraka", 5, 3, 0, 1200.0, 1100.0, ["melo"], ["melo"], [], {"melo": 35.5}, 1, 35.5)
+    team_b = TeamState(4, "u4", "opp", 6, 2, 0, 1250.0, 1120.0, ["opp1"], ["opp1"], [], {"opp1": 20.0}, 1, 20.0)
+    snap = LeagueSnapshot(
+        league_id="L1",
+        league_name="Test",
+        season="2026",
+        week=9,
+        season_start_date="2026-10-20",
+        playoff_week_start=22,
+        playoff_teams=6,
+        num_teams=2,
+        roster_positions=["PG", "UTIL", "BN"],
+        scoring_settings={"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5},
+        teams={2: team_a, 4: team_b},
+        players_db=players_db,
+        rostered_ids={"melo", "opp1"},
+        free_agent_ids=[],
+        injured_out_keys_by_team={},
+        live_week=9,
+    )
+    # Chronological Week 9 games: 12/14 @ UTA = 28.0 FPTS, 12/16 vs LAL = 35.5 FPTS
+    hist_df = pd.DataFrame([
+        {"game_id": "g1", "game_date": "2026-12-14", "season": 2026, "player_id": "melo", "player_name": "LaMelo Ball", "player_key": "lamelo ball", "team": "MIN", "opponent": "UTA", "home": 0.0, "minutes": 30, "pts": 29, "reb": 4, "ast": 7, "stl": 0, "blk": 0, "fg3m": 7, "tov": 1, "fgm": 10, "fga": 20, "ftm": 2, "fta": 2, "pos_bucket": "G", "starter": 1, "vegas_total": 225.0, "team_spread": -3.0},
+        {"game_id": "g2", "game_date": "2026-12-16", "season": 2026, "player_id": "melo", "player_name": "LaMelo Ball", "player_key": "lamelo ball", "team": "MIN", "opponent": "LAL", "home": 1.0, "minutes": 39, "pts": 22, "reb": 5, "ast": 17, "stl": 1, "blk": 0, "fg3m": 5, "tov": 3, "fgm": 8, "fga": 18, "ftm": 1, "fta": 2, "pos_bucket": "G", "starter": 1, "vegas_total": 224.0, "team_spread": -2.0},
+        {"game_id": "g3", "game_date": "2026-12-14", "season": 2026, "player_id": "opp1", "player_name": "Opp Guard", "player_key": "opp guard", "team": "LAL", "opponent": "PHX", "home": 1.0, "minutes": 30, "pts": 20, "reb": 4, "ast": 5, "stl": 1, "blk": 0, "fg3m": 2, "tov": 2, "fgm": 7, "fga": 15, "ftm": 4, "fta": 4, "pos_bucket": "G", "starter": 1, "vegas_total": 220.0, "team_spread": -1.0},
+    ])
+    wk_sched = pd.DataFrame([
+        {"game_id": "g1", "game_date": pd.Timestamp("2026-12-14"), "team": "MIN", "opponent": "UTA", "home": 0.0, "completed": True, "is_nba_cup": False, "vegas_total": 225.0, "team_spread": -3.0},
+        {"game_id": "g2", "game_date": pd.Timestamp("2026-12-16"), "team": "MIN", "opponent": "LAL", "home": 1.0, "completed": True, "is_nba_cup": False, "vegas_total": 224.0, "team_spread": -2.0},
+        {"game_id": "g4", "game_date": pd.Timestamp("2026-12-18"), "team": "MIN", "opponent": "LAL", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 226.0, "team_spread": -2.0},
+        {"game_id": "g3", "game_date": pd.Timestamp("2026-12-14"), "team": "LAL", "opponent": "PHX", "home": 1.0, "completed": True, "is_nba_cup": False, "vegas_total": 220.0, "team_spread": -1.0},
+        {"game_id": "g5", "game_date": pd.Timestamp("2026-12-18"), "team": "LAL", "opponent": "MIN", "home": 0.0, "completed": False, "is_nba_cup": False, "vegas_total": 226.0, "team_spread": 2.0},
+    ])
+
+    tw = analyze_team_week(
+        team_a,
+        snap,
+        hist_df,
+        wk_sched,
+        model,
+        locked_overrides={"melo": True},
+        locked_scores={"melo": 28.0},
+        n_sims=1000,
+        seed=42,
+    )
+    pm = tw["plans"]["melo"]
+    assert pm.status == "LOCKED_USER"
+    assert pm.sleeper_score == 28.0
+    assert pm.ev_total == 28.0
+    assert np.allclose(pm.draws, 28.0)
+    assert [(g["label"], g["fpts"]) for g in pm.played_games] == [("12/14 @ UTA", 28.0), ("12/16 vs LAL", 35.5)]
+
+    mu = analyze_matchup(
+        team_a,
+        team_b,
+        snap,
+        hist_df,
+        wk_sched,
+        model,
+        locked_overrides={"melo": True},
+        locked_scores={"melo": 28.0},
+        n_sims=1000,
+        seed=42,
+    )
+    assert np.isclose(mu["my"]["mean"], 28.0)
+
+
+def test_api_put_earlier_game_lock_updates_matchup_row(monkeypatch, tmp_path):
+    import pytest
+    from fastapi.testclient import TestClient
+
+    from sleeper_lockin.config import load_config
+    from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
+    from sleeper_lockin.lock_store import LockStateStore
+    from sleeper_lockin.model import LockInHybridModel
+    from sleeper_lockin.web import server
+
+    cfg = load_config()
+    if not cfg.model_path.exists():
+        pytest.skip("model_v6 artifact not present")
+    model = LockInHybridModel.load(cfg.model_path)
+
+    store = LockStateStore(tmp_path / "lock_states_api.json")
+    players_db = {
+        "melo": PlayerInfo("melo", "LaMelo Ball", "lamelo ball", "MIN", ("PG", "SG"), None, "ACT"),
+        "opp1": PlayerInfo("opp1", "Opp Guard", "opp guard", "LAL", ("PG", "SG"), None, "ACT"),
+    }
+    team_a = TeamState(2, "u2", "jiraka", 5, 3, 0, 1200.0, 1100.0, ["melo"], ["melo"], [], {"melo": 35.5}, 1, 35.5)
+    team_b = TeamState(4, "u4", "opp", 6, 2, 0, 1250.0, 1120.0, ["opp1"], ["opp1"], [], {"opp1": 20.0}, 1, 20.0)
+    snap = LeagueSnapshot(
+        league_id="L_EARLY",
+        league_name="Test League",
+        season="2026",
+        week=9,
+        season_start_date="2026-10-20",
+        playoff_week_start=22,
+        playoff_teams=6,
+        num_teams=2,
+        roster_positions=["PG", "UTIL", "BN"],
+        scoring_settings={"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5},
+        teams={2: team_a, 4: team_b},
+        players_db=players_db,
+        rostered_ids={"melo", "opp1"},
+        free_agent_ids=[],
+        injured_out_keys_by_team={},
+        live_week=9,
+    )
+    hist_df = pd.DataFrame([
+        {"game_id": "g1", "game_date": "2026-12-14", "season": 2026, "player_id": "melo", "player_name": "LaMelo Ball", "player_key": "lamelo ball", "team": "MIN", "opponent": "UTA", "home": 0.0, "minutes": 30, "pts": 29, "reb": 4, "ast": 7, "stl": 0, "blk": 0, "fg3m": 7, "tov": 1, "fgm": 10, "fga": 20, "ftm": 2, "fta": 2, "pos_bucket": "G", "starter": 1, "vegas_total": 225.0, "team_spread": -3.0},
+        {"game_id": "g2", "game_date": "2026-12-16", "season": 2026, "player_id": "melo", "player_name": "LaMelo Ball", "player_key": "lamelo ball", "team": "MIN", "opponent": "LAL", "home": 1.0, "minutes": 39, "pts": 22, "reb": 5, "ast": 17, "stl": 1, "blk": 0, "fg3m": 5, "tov": 3, "fgm": 8, "fga": 18, "ftm": 1, "fta": 2, "pos_bucket": "G", "starter": 1, "vegas_total": 224.0, "team_spread": -2.0},
+    ])
+    wk_sched = pd.DataFrame([
+        {"game_id": "g1", "game_date": pd.Timestamp("2026-12-14"), "team": "MIN", "opponent": "UTA", "home": 0.0, "completed": True, "is_nba_cup": False, "vegas_total": 225.0, "team_spread": -3.0},
+        {"game_id": "g2", "game_date": pd.Timestamp("2026-12-16"), "team": "MIN", "opponent": "LAL", "home": 1.0, "completed": True, "is_nba_cup": False, "vegas_total": 224.0, "team_spread": -2.0},
+        {"game_id": "g4", "game_date": pd.Timestamp("2026-12-18"), "team": "MIN", "opponent": "LAL", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 226.0, "team_spread": -2.0},
+        {"game_id": "g5", "game_date": pd.Timestamp("2026-12-18"), "team": "LAL", "opponent": "MIN", "home": 0.0, "completed": False, "is_nba_cup": False, "vegas_total": 226.0, "team_spread": 2.0},
+    ])
+    monkeypatch.setattr(server, "_get_lock_store", lambda c: store)
+    monkeypatch.setattr(server, "_load_snapshot_bundles", lambda c, w: (snap, wk_sched, pd.DataFrame(), pd.DataFrame(), "2027-03-15", "2027-04-04"))
+    monkeypatch.setattr(server, "_load_model_cached", lambda c: model)
+    monkeypatch.setattr(server, "_load_logs_cached", lambda c: hist_df)
+
+    client = TestClient(server.app)
+    r_put = client.put(
+        "/api/locks",
+        json={
+            "league_id": "L_EARLY",
+            "week": 9,
+            "roster_id": 2,
+            "player_id": "melo",
+            "locked": True,
+            "slot": "PG",
+            "score": 28.0,
+            "game_label": "12/14 @ UTA",
+        },
+    )
+    assert r_put.status_code == 200
+    assert r_put.json()["lock_entries_by_roster"]["2"]["melo"]["score"] == 28.0
+
+    r_mu = client.post("/api/matchup", json={"league_id": "L_EARLY", "week": 9, "user": "jiraka"})
+    assert r_mu.status_code == 200
+    m = r_mu.json()
+    row = m["my_lock_rows"][0]
+    assert row["locked"] is True
+    assert row["current_score"] == 28.0
+    assert row["ev_total"] == 28.0
+    assert row["locked_score"] == 28.0
+    assert row["locked_game_label"] == "12/14 @ UTA"
+    assert row["lock_game_value"] == "28.0|12/14 @ UTA"
+    assert row["lock_game_auto_label"] == "Latest (35.5)"
+    assert [o["label"] for o in row["game_options"]] == ["12/14 @ UTA (28.0)", "12/16 vs LAL (35.5)", "Custom FPTS..."]
+
+

@@ -1136,7 +1136,7 @@ html, body {
 
 .st-cell-select {
   width: 100%;
-  max-width: 108px;
+  max-width: 158px;
   background: rgba(15, 23, 42, 0.92);
   color: var(--text-secondary);
   border: 1px solid rgba(148, 163, 184, 0.25);
