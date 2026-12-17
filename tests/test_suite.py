@@ -2093,3 +2093,239 @@ def test_sleeper_same_day_lag_upgrades_score_while_prior_day_detects_lock():
     assert res_past["plans"]["4883"].sleeper_score == 21.0
 
 
+def test_holistic_slot_demand_prefers_center_over_pf():
+    from sleeper_lockin.engine.lockin_dp import _assign_tightest_collision_free_slots
+
+    def _mk_plan(pid: str, name: str, pos: tuple[str, ...], score: float = 0.0, ev: float = 25.0) -> PlayerWeekPlan:
+        return PlayerWeekPlan(
+            player_id=pid,
+            player_name=name,
+            player_key=name.lower(),
+            team="NBA",
+            positions=pos,
+            injury_status=None,
+            slot=pos[0],
+            status="PLAYED_OPEN" if score > 0 else "UPCOMING",
+            sleeper_score=score,
+            remaining_games=[],
+            ev_total=ev,
+            ev_cutoff_next=None,
+            win_opt_cutoff=None,
+            p_win_lock=None,
+            p_win_pass=None,
+            win_prob_delta=None,
+            recommendation="LOCK",
+            draws=np.full(50, ev, dtype=float),
+        )
+
+    plans = {
+        "mara": _mk_plan("mara", "Aday Mara", ("PF", "C"), score=32.0, ev=32.0),
+        "pf1": _mk_plan("pf1", "Forward One", ("SF", "PF")),
+        "pf2": _mk_plan("pf2", "Forward Two", ("PF",)),
+        "pf3": _mk_plan("pf3", "Forward Three", ("SF", "PF")),
+        "c1": _mk_plan("c1", "Center One", ("C",)),
+    }
+    avail = ["PG", "SG", "G", "SF", "PF", "F", "C", "UTIL", "UTIL"]
+    chosen, rem = _assign_tightest_collision_free_slots(
+        ["mara"],
+        avail,
+        plans,
+        remaining_pids=["pf1", "pf2", "pf3", "c1"],
+    )
+    assert chosen == [("C", "mara")]
+    assert "PF" in rem and "C" not in rem
+
+
+def test_trajectory_honors_earlier_lock_and_other_players():
+    from sleeper_lockin.engine.lockin_dp import compute_weekly_win_trajectory
+
+    def _mk_plan(
+        pid: str,
+        name: str,
+        slot: str,
+        status: str,
+        score: float,
+        played: list[dict],
+        rem: list[dict],
+        ev: float = 25.0,
+    ) -> PlayerWeekPlan:
+        return PlayerWeekPlan(
+            player_id=pid,
+            player_name=name,
+            player_key=name.lower(),
+            team="CHA",
+            positions=("PG",),
+            injury_status=None,
+            slot=slot,
+            status=status,
+            sleeper_score=score,
+            played_games=played,
+            remaining_games=rem,
+            ev_total=ev,
+            ev_cutoff_next=None,
+            win_opt_cutoff=None,
+            p_win_lock=None,
+            p_win_pass=None,
+            win_prob_delta=None,
+            recommendation="LOCKED" if status == "LOCKED_USER" else "PASS",
+            draws=np.linspace(15.0, 35.0, 200) if rem and status not in {"LOCKED_USER", "LOCKED_EARLIER", "FINAL"} else np.full(200, score or ev),
+        )
+
+    my_plans = {
+        "lamelo": _mk_plan(
+            "lamelo",
+            "LaMelo Ball",
+            "PG",
+            "LOCKED_USER",
+            26.0,
+            played=[
+                {"date": "2026-12-14", "fpts": 26.0, "label": "12/14 @ UTA"},
+                {"date": "2026-12-16", "fpts": 35.5, "label": "12/16 vs LAL"},
+            ],
+            rem=[{"date": "2026-12-18", "mu": 32.0, "down_sd": 8.0, "up_sd": 9.0, "label": "Fri 12/18 @ BOS"}],
+            ev=26.0,
+        ),
+        "p2": _mk_plan("p2", "Player Two", "SG", "UPCOMING", 0.0, played=[{"date": "2026-12-14", "fpts": 28.0}], rem=[{"date": "2026-12-18", "mu": 24.0, "down_sd": 6.0, "up_sd": 7.0, "label": "Fri 12/18"}]),
+        "p3": _mk_plan("p3", "Player Three", "SF", "UPCOMING", 0.0, played=[{"date": "2026-12-14", "fpts": 22.0}], rem=[{"date": "2026-12-18", "mu": 22.0, "down_sd": 6.0, "up_sd": 7.0, "label": "Fri 12/18"}]),
+    }
+    opp_plans = {
+        "o1": _mk_plan("o1", "Opp One", "PG", "UPCOMING", 0.0, played=[{"date": "2026-12-14", "fpts": 30.0}], rem=[{"date": "2026-12-18", "mu": 26.0, "down_sd": 7.0, "up_sd": 7.0, "label": "Fri 12/18"}]),
+        "o2": _mk_plan("o2", "Opp Two", "SG", "UPCOMING", 0.0, played=[{"date": "2026-12-14", "fpts": 19.0}], rem=[{"date": "2026-12-18", "mu": 21.0, "down_sd": 5.0, "up_sd": 6.0, "label": "Fri 12/18"}]),
+        "o3": _mk_plan("o3", "Opp Three", "C", "UPCOMING", 0.0, played=[{"date": "2026-12-14", "fpts": 15.0}], rem=[{"date": "2026-12-18", "mu": 18.0, "down_sd": 5.0, "up_sd": 6.0, "label": "Fri 12/18"}]),
+    }
+    my_tot = sum(p.draws for p in my_plans.values())
+    opp_tot = sum(p.draws for p in opp_plans.values())
+    wk_sched = pd.DataFrame([
+        {"game_date": pd.Timestamp("2026-12-14")},
+        {"game_date": pd.Timestamp("2026-12-16")},
+        {"game_date": pd.Timestamp("2026-12-18")},
+    ])
+    hist_df = pd.DataFrame([
+        {"game_date": pd.Timestamp("2026-12-10"), "player_key": "lamelo ball", "pts": 20, "reb": 5, "ast": 5, "stl": 1, "blk": 0, "fg3m": 2, "tov": 2},
+        {"game_date": pd.Timestamp("2026-12-16"), "player_key": "lamelo ball", "pts": 40, "reb": 8, "ast": 8, "stl": 2, "blk": 0, "fg3m": 5, "tov": 2},
+    ])
+    traj = compute_weekly_win_trajectory(
+        my_res={"total_draws": my_tot, "plans": my_plans},
+        opp_res={"total_draws": opp_tot, "plans": opp_plans},
+        history_df=hist_df,
+        week_schedule_df=wk_sched,
+        scoring={"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5},
+        team_a_name="Me",
+        team_b_name="Opp",
+    )
+    by_key = {pt["key"]: pt for pt in traj["points"]}
+    # Mon 12/14 should contain LaMelo (locked=True at 26.0) AND other_players (6 total events - 4 shown = 2)
+    mon = by_key["2026-12-14"]
+    lamelo_mon = [c for c in mon["contributors"] if c["player_id"] == "lamelo"]
+    assert len(lamelo_mon) == 1
+    assert lamelo_mon[0]["actual"] == 26.0
+    assert lamelo_mon[0]["locked"] is True
+    assert mon["other_players"] is not None
+    assert mon["other_players"]["count"] == 2
+
+    # Wed 12/16 (post-lock game 35.5) must NOT exist anywhere in past points
+    assert "2026-12-16" not in by_key
+
+    # Fri 12/18 future day must NOT include locked LaMelo
+    fri = by_key["2026-12-18"]
+    assert all(c["player_id"] != "lamelo" for c in fri["contributors"])
+    assert fri["all_contributors_count"] == 5
+    assert fri["other_players"] is not None and fri["other_players"]["count"] == 1
+
+
+def test_analyze_matchup_standalone_and_center_slot():
+    import pytest
+    from sleeper_lockin.config import load_config
+    from sleeper_lockin.engine.lockin_dp import analyze_matchup
+    from sleeper_lockin.model import LockInHybridModel
+
+    cfg = load_config()
+    if not cfg.model_path.exists():
+        pytest.skip("model_v6 artifact not present")
+    model = LockInHybridModel.load(cfg.model_path)
+
+    nba_today = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=11)).tz_localize(None).normalize()
+    g_today = nba_today.strftime("%Y-%m-%d")
+    g_fut = (nba_today + pd.Timedelta(days=2)).strftime("%Y-%m-%d")
+
+    players_db = {
+        "m1": PlayerInfo("m1", "Aday Mara", "aday mara", "DET", ("PF", "C"), None, "ACT"),
+        "f1": PlayerInfo("f1", "Fwd One", "fwd one", "BOS", ("SF", "PF"), None, "ACT"),
+        "f2": PlayerInfo("f2", "Fwd Two", "fwd two", "NYK", ("PF",), None, "ACT"),
+        "o1": PlayerInfo("o1", "Opp Guy", "opp guy", "LAL", ("PF",), None, "ACT"),
+    }
+    hist_rows = []
+    for pid, name, key, tm, pts in [
+        ("m1", "Aday Mara", "aday mara", "DET", 28.0),
+        ("f1", "Fwd One", "fwd one", "BOS", 24.0),
+        ("f2", "Fwd Two", "fwd two", "NYK", 22.0),
+        ("o1", "Opp Guy", "opp guy", "LAL", 24.0),
+    ]:
+        hist_rows.append(
+            {
+                "game_id": f"h_{pid}",
+                "game_date": "2026-12-01",
+                "season": 2026,
+                "player_id": pid,
+                "player_name": name,
+                "player_key": key,
+                "team": tm,
+                "opponent": "CHI",
+                "home": 1.0,
+                "minutes": 30.0,
+                "pts": pts,
+                "reb": 6.0,
+                "ast": 3.0,
+                "stl": 1.0,
+                "blk": 1.0,
+                "fg3m": 1.0,
+                "tov": 1.0,
+                "fgm": 9.0,
+                "fga": 18.0,
+                "ftm": 4.0,
+                "fta": 5.0,
+                "pos_bucket": "F",
+                "starter": 1.0,
+                "vegas_total": 222.0,
+                "team_spread": -2.0,
+            }
+        )
+    hist_df = pd.DataFrame(hist_rows)
+    wk_sched = pd.DataFrame([
+        {"game_id": "gd1", "game_date": pd.Timestamp(g_today), "team": tm, "opponent": "CHI", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 222.0, "team_spread": -2.0}
+        for tm in ("DET", "BOS", "NYK", "LAL")
+    ] + [
+        {"game_id": f"gf_{tm}", "game_date": pd.Timestamp(g_fut), "team": tm, "opponent": "MIA", "home": 0.0, "completed": False, "is_nba_cup": False, "vegas_total": 220.0, "team_spread": 2.0}
+        for tm in ("DET", "BOS", "NYK", "LAL")
+    ])
+    my_team = TeamState(1, "u1", "me", 5, 2, 0, 1000.0, 900.0, ["m1", "f1", "f2"], ["m1", "f1", "f2"], [], {"m1": 52.0}, 1, 52.0)
+    opp_team = TeamState(2, "u2", "opp", 4, 3, 0, 950.0, 940.0, ["o1"], ["o1"], [], {}, 1, 0.0)
+    snap = LeagueSnapshot(
+        league_id="L1",
+        league_name="Test",
+        season="2026",
+        week=9,
+        season_start_date="2026-10-20",
+        playoff_week_start=22,
+        playoff_teams=6,
+        num_teams=2,
+        roster_positions=["PF", "F", "C", "BN"],
+        scoring_settings={"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5, "ff": -2.0, "tf": -2.0},
+        teams={1: my_team, 2: opp_team},
+        players_db=players_db,
+        rostered_ids={"m1", "f1", "f2", "o1"},
+        free_agent_ids=[],
+        injured_out_keys_by_team={},
+        live_week=9,
+        week_player_games={"m1": [{"game_id": "sg1", "date": g_today, "team": "DET", "opponent": "CHI", "fpts": 52.0, "ff": 0.0, "tf": 0.0}]},
+    )
+    ma = analyze_matchup(my_team, opp_team, snap, hist_df, wk_sched, model, n_sims=600, seed=42)
+    m_dec = next(d for d in ma["decisions"] if d["player_id"] == "m1")
+    assert m_dec["recommendation"] == "LOCK"
+    assert m_dec["best_lock_slot"] == "C"
+    assert m_dec["standalone_recommendation"] in {"LOCK", "PASS"}
+    assert m_dec["standalone_best_slot"] in {"PF", "F", "C"}
+    assert m_dec["standalone_win_prob_delta"] is not None
+
+
+

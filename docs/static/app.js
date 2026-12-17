@@ -1212,7 +1212,7 @@
           const wpCls = pl.win_prob_delta_pct > 0 ? "kpi-pos" : (pl.win_prob_delta_pct < 0 ? "kpi-neg" : "");
           const badgeCls = pl.tone === "lock" ? "badge-emerald" : (pl.tone === "pass" ? "badge-amber" : (pl.tone === "neutral" ? "badge-slate" : "badge-cyan"));
           const lockPills = (pl.locks || []).length
-            ? pl.locks.map((l) => `<span class="plan-lock-pill"><span>${escapeHtml(l.player_name)}</span><span class="slot-tag">→ ${escapeHtml(l.slot)}</span><span class="muted">(${Number(l.score).toFixed(0)})</span></span>`).join("")
+            ? pl.locks.map((l) => `<span class="plan-lock-pill"><span>${escapeHtml(l.player_name)}</span><span class="slot-tag">→ ${escapeHtml(l.slot)}</span><span class="muted">(${Number(l.score).toFixed(1)})</span></span>`).join("")
             : `<span class="muted" style="font-size:11.5px;">No new open locks (wait on all upcoming games)</span>`;
           const openTxt = (pl.open_slots || []).length ? pl.open_slots.join(", ") : "None";
           const actionHtml = pl.n_locks > 0
@@ -1278,6 +1278,22 @@
           const btnText = bestSlot
             ? `💾 Lock at ${bestSlot} in Sleeper`
             : "💾 Mark Locked in Sleeper";
+          const planPrefix = d.holistic_action ? "Plan #1 · " : "";
+          const stRec = d.standalone_recommendation ? String(d.standalone_recommendation) : "";
+          const stCls = stRec === "LOCK" ? "badge-emerald" : "badge-amber";
+          const stSlotTxt = d.standalone_best_slot ? ` → ${escapeHtml(d.standalone_best_slot)}` : "";
+          const stDeltaTxt = d.standalone_win_prob_delta_pct != null
+            ? ` (${d.standalone_win_prob_delta_pct >= 0 ? "+" : ""}${Number(d.standalone_win_prob_delta_pct).toFixed(1)}% Win%)`
+            : "";
+          const differsNote = (d.holistic_action && (stRec !== d.recommendation || (d.standalone_best_slot && d.holistic_slot && d.standalone_best_slot !== d.holistic_slot)))
+            ? `<span class="muted"> · Plan #1 adjusts for team-wide slots</span>`
+            : "";
+          const standaloneHtml = stRec
+            ? `<div class="call-standalone-row">
+                <span class="muted">Standalone (on its own):</span>
+                <span class="badge ${stCls}">${escapeHtml(stRec)}${stSlotTxt}${escapeHtml(stDeltaTxt)}</span>${differsNote}
+              </div>`
+            : "";
           return `
             <div class="call-card ${d.tone}">
               <div class="call-head">
@@ -1286,9 +1302,10 @@
                   <span class="call-player"> ${escapeHtml(d.player_name)}</span>
                   <span class="team-tag">${escapeHtml(d.team)}</span>
                 </div>
-                <span class="badge ${pillCls}">${escapeHtml(d.pill)}</span>
+                <span class="badge ${pillCls}" title="${d.holistic_action ? "Default call from Recommended Holistic Plan #1" : "Matchup Win% Lock/Pass Call"}">${planPrefix}${escapeHtml(d.pill)}</span>
               </div>
               <div class="call-why">${d.why_html}</div>
+              ${standaloneHtml}
               ${slotStrip}
               <div class="call-actions">
                 <button class="btn btn-sm sim-lock-btn" data-pid="${escapeHtml(d.player_id)}" data-slot="${escapeHtml(bestSlot)}">
@@ -1567,32 +1584,54 @@
   function renderTrajectoryBreakdown(containerId, traj) {
     const el = document.getElementById(containerId);
     if (!el || !traj || !Array.isArray(traj.points)) return;
+    const legendHtml = `
+      <div class="traj-legend">
+        <span><b>Past days:</b> <code>Win X% · Δ ±Y%</code> = matchup Win% after that day &amp; that day's Win% shift</span>
+        <span><b>Upcoming days:</b> <code>Proj X% · ±SD</code> = expected conditional Win% &amp; remaining margin uncertainty (pts SD)</span>
+        <span><b>Tags:</b> <span class="traj-side-you">(You)</span> / <span class="traj-side-opp">(Opp)</span> · 🔒 locked score (future days excluded)</span>
+      </div>`;
     const dayCols = traj.points
       .filter((p) => p.phase === "past" || p.phase === "future")
       .map((p) => {
         const wpPct = (Number(p.win_prob || 0) * 100).toFixed(1);
-        const dTxt = p.phase === "past"
-          ? `<span class="${p.day_delta_pct >= 0 ? "kpi-pos" : "kpi-neg"}">${p.day_delta_pct >= 0 ? "+" : ""}${p.day_delta_pct}%</span>`
-          : `<span class="muted">±${Number(p.remaining_sd || 0).toFixed(1)} SD</span>`;
+        const headRight = p.phase === "past"
+          ? `<span title="Cumulative matchup Win% after this day">Win <b>${wpPct}%</b></span> · <span class="${p.day_delta_pct >= 0 ? "kpi-pos" : "kpi-neg"}" title="How much this day's games shifted your Win%">Δ ${p.day_delta_pct >= 0 ? "+" : ""}${p.day_delta_pct}%</span>`
+          : `<span title="Expected conditional Win% at end of this day">Proj <b>${wpPct}%</b></span> · <span class="muted" title="Remaining matchup point-margin uncertainty (SD pts) after this day">±${Number(p.remaining_sd || 0).toFixed(1)} SD</span>`;
         const contribs = (p.contributors || []).slice(0, 4).map((c) => {
           const rowStyle = 'style="display:flex;justify-content:space-between;align-items:center;gap:6px;"';
+          const isYou = Number(c.sign || 0) > 0;
+          const sideShort = isYou ? "(You)" : "(Opp)";
+          const sideCls = isYou ? "traj-side-you" : "traj-side-opp";
+          const lockIcon = c.locked ? `<span title="Locked — later games excluded">🔒</span> ` : "";
           if (c.is_past) {
             const cls = c.win_pct_delta >= 0 ? "kpi-pos" : "kpi-neg";
             const sgn = c.win_pct_delta >= 0 ? "+" : "";
-            return `<div class="traj-contrib" ${rowStyle}><span>${escapeHtml(c.player_name)} <span class="muted">(${c.actual})</span></span><b class="${cls}">${sgn}${c.win_pct_delta.toFixed(1)}%</b></div>`;
+            return `<div class="traj-contrib" ${rowStyle} title="Actual ${c.actual} FPTS vs ~${c.baseline} baseline (${escapeHtml(c.side || "")})"><span>${lockIcon}${escapeHtml(c.player_name)} <span class="${sideCls}">${sideShort}</span> <span class="muted">(${c.actual})</span></span><b class="${cls}">${sgn}${Number(c.win_pct_delta || 0).toFixed(1)}%</b></div>`;
           }
-          return `<div class="traj-contrib" ${rowStyle}><span>${escapeHtml(c.player_name)} <span class="muted">(${c.proj})</span></span><span class="badge badge-slate">±${c.win_pct_swing.toFixed(1)}%</span></div>`;
+          return `<div class="traj-contrib" ${rowStyle} title="Projected ${c.proj} FPTS · ${escapeHtml(c.label || "")} (${escapeHtml(c.side || "")})"><span>${escapeHtml(c.player_name)} <span class="${sideCls}">${sideShort}</span> <span class="muted">(${c.proj})</span></span><span class="badge badge-slate">±${Number(c.win_pct_swing || 0).toFixed(1)}%</span></div>`;
         }).join("");
+        let otherHtml = "";
+        if (p.other_players && p.other_players.count > 0) {
+          const namesTip = escapeHtml((p.other_players.names || []).join(", "));
+          if (p.phase === "past") {
+            const od = Number(p.other_players.win_pct_delta || 0);
+            const oCls = od >= 0 ? "kpi-pos" : "kpi-neg";
+            otherHtml = `<div class="traj-other-row" title="${namesTip}"><span>All other players (${p.other_players.count})</span><b class="${oCls}">${od >= 0 ? "+" : ""}${od.toFixed(1)}%</b></div>`;
+          } else {
+            const os = Number(p.other_players.win_pct_swing || 0);
+            otherHtml = `<div class="traj-other-row" title="${namesTip}"><span>All other players (${p.other_players.count})</span><span class="badge badge-slate">±${os.toFixed(1)}%</span></div>`;
+          }
+        }
         return `
-          <div class="glass-card" style="padding:10px 12px;min-width:170px;flex:1 1 180px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <div class="glass-card" style="padding:10px 12px;min-width:190px;flex:1 1 200px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;font-size:12px;">
               <b>${escapeHtml(p.label)}</b>
-              <span>${wpPct}% · ${dTxt}</span>
+              <span style="white-space:nowrap;">${headRight}</span>
             </div>
-            <div style="font-size:11px;display:flex;flex-direction:column;gap:3px;">${contribs || `<span class="muted">No games</span>`}</div>
+            <div style="font-size:11px;display:flex;flex-direction:column;gap:3px;">${contribs || `<span class="muted">No games</span>`}${otherHtml}</div>
           </div>`;
       }).join("");
-    el.innerHTML = `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;">${dayCols}</div>`;
+    el.innerHTML = `${legendHtml}<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px;">${dayCols}</div>`;
   }
 
   function renderMatchups(data) {

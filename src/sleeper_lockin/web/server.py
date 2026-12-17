@@ -778,6 +778,9 @@ def create_app() -> FastAPI:
                     "win_prob_delta_pct": round(float(d["win_prob_delta"] * 100.0), 1)
                     if d.get("win_prob_delta") is not None
                     else None,
+                    "standalone_win_prob_delta_pct": round(float(d["standalone_win_prob_delta"] * 100.0), 1)
+                    if d.get("standalone_win_prob_delta") is not None
+                    else None,
                 }
             )
         decisions_by_pid = {str(d["player_id"]): d for d in decisions_out}

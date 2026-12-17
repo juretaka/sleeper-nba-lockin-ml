@@ -1143,8 +1143,15 @@ def analyze_team_week(
                 and pl.sleeper_score >= pl.ev_cutoff_next
             ]
             if auto_cands and open_slots_now:
+                rem_after_auto_pool = [
+                    q
+                    for q in plans
+                    if q not in locked_pids_now
+                    and q not in reserve_set
+                    and q not in auto_cands
+                ]
                 chosen_auto, rem_after_auto = _assign_tightest_collision_free_slots(
-                    auto_cands, open_slots_now, plans
+                    auto_cands, open_slots_now, plans, remaining_pids=rem_after_auto_pool
                 )
                 if chosen_auto is not None and rem_after_auto is not None:
                     open_slots_now = rem_after_auto
@@ -1475,23 +1482,42 @@ def _assign_tightest_collision_free_slots(
     subset_pids: list[str],
     avail_slots: list[str],
     plans: Mapping[str, PlayerWeekPlan],
+    remaining_pids: Iterable[str] | None = None,
 ) -> tuple[list[tuple[str, str]], list[str]] | tuple[None, None]:
-    """Assign `subset_pids` to distinct legal slots preferring tightest positions first."""
+    """Assign `subset_pids` to distinct legal slots preferring tightest, least-demanded positions first."""
     if not subset_pids:
         return [], list(avail_slots)
     n_s = len(avail_slots)
     n_p = len(subset_pids)
     if n_p > n_s:
         return None, None
+    subset_set = set(subset_pids)
+    rem_pool = (
+        [
+            q
+            for q in remaining_pids
+            if q not in subset_set
+            and q in plans
+            and plans[q].status != "OUT"
+            and float(plans[q].ev_total or 0.0) > 0.0
+        ]
+        if remaining_pids is not None
+        else []
+    )
+    rem_pos_sets = [{str(x).upper() for x in plans[q].positions} for q in rem_pool]
     cost = np.full((n_s, n_p), 1e6, dtype=float)
     for i, sl in enumerate(avail_slots):
         alw = SLOT_ELIGIBILITY.get(sl, SLOT_ELIGIBILITY["UTIL"])
         scarcity = len(alw)
+        # Among equally tight slots (e.g. PF vs C both scarcity=1), close the slot
+        # with FEWER remaining eligible unlocked players first (e.g. lock C, keep PF open).
+        slot_demand = sum(1 for fpos_q in rem_pos_sets if sl == "UTIL" or bool(fpos_q & alw))
+        demand_pen = min(slot_demand, 25) * 0.25
         for j, pid in enumerate(subset_pids):
             p = plans[pid]
             fpos = {str(x).upper() for x in p.positions}
             if sl == "UTIL" or (fpos & alw):
-                cost[i, j] = scarcity * 10.0 + len(fpos) * 0.1 - float(p.sleeper_score) * 0.001
+                cost[i, j] = scarcity * 10.0 + demand_pen + len(fpos) * 0.1 - float(p.sleeper_score) * 0.001
     ri, ci = linear_sum_assignment(cost)
     if len(ri) < n_p or np.any(cost[ri, ci] >= 5e5):
         return None, None
@@ -1595,7 +1621,11 @@ def evaluate_holistic_lock_plans(
     screened: list[dict] = []
     for r in range(len(search_open) + 1):
         for sub in itertools.combinations(search_open, r):
-            chosen, rem_slots = _assign_tightest_collision_free_slots(list(sub), avail_after_base, plans)
+            sub_set = set(sub)
+            rem_unlocked = [q for q in non_ir_pids if q not in base_pinned and q not in sub_set]
+            chosen, rem_slots = _assign_tightest_collision_free_slots(
+                list(sub), avail_after_base, plans, remaining_pids=rem_unlocked
+            )
             if chosen is None or rem_slots is None:
                 continue
             tot_sub, _ = _eval_joint_plan_draws(
@@ -1978,6 +2008,9 @@ def analyze_matchup(
         plan.win_prob_delta = ma["win_prob_delta"]
         holistic_action: str | None = None
         holistic_slot: str | None = None
+        standalone_recommendation = str(ma["recommendation"])
+        standalone_best_slot: str | None = None
+        standalone_win_prob_delta = ma["win_prob_delta"]
         if plan.status == "PLAYED_OPEN":
             slot_eval = evaluate_lock_slot_options(
                 pid,
@@ -1987,6 +2020,7 @@ def analyze_matchup(
                 baseline_win_prob=win_prob,
             )
             best_lock_slot = slot_eval["best_slot"]
+            standalone_best_slot = best_lock_slot
             slot_reason = slot_eval["reason"]
             if my_res.get("slot_sharing_ctx") is not None and best_lock_slot:
                 best_opt = next(
@@ -2000,6 +2034,7 @@ def analyze_matchup(
                     ma["p_win_lock"] = plan.p_win_lock
                     ma["p_win_pass"] = plan.p_win_pass
                     ma["win_prob_delta"] = plan.win_prob_delta
+                    standalone_win_prob_delta = plan.win_prob_delta
             if rec_slot_by_pid or holistic["total_feasible_combos"] > 0:
                 if pid in rec_lock_pids:
                     holistic_action = "LOCK"
@@ -2014,12 +2049,18 @@ def analyze_matchup(
                                 for opid, oslot in rec_slot_by_pid.items()
                                 if opid != pid and oslot == prev_single
                             ),
-                            "another starter",
+                            None,
                         )
-                        slot_reason = (
-                            f"Holistic plan assigns {holistic_slot} "
-                            f"({prev_single} allocated to {claimer_name}) to avoid slot collision."
-                        )
+                        if claimer_name:
+                            slot_reason = (
+                                f"Holistic plan assigns {holistic_slot} "
+                                f"({prev_single} allocated to {claimer_name}) to avoid slot collision."
+                            )
+                        else:
+                            slot_reason = (
+                                f"Holistic plan assigns {holistic_slot} "
+                                f"(keeps {prev_single} open for remaining starters vs standalone {prev_single})."
+                            )
                 else:
                     holistic_action = "PASS"
                     plan.recommendation = "PASS"
@@ -2058,6 +2099,9 @@ def analyze_matchup(
                 "win_prob_delta": ma["win_prob_delta"],
                 "recommendation": plan.recommendation,
                 "best_lock_slot": best_lock_slot,
+                "standalone_recommendation": standalone_recommendation,
+                "standalone_best_slot": standalone_best_slot,
+                "standalone_win_prob_delta": standalone_win_prob_delta,
                 "holistic_action": holistic_action,
                 "holistic_slot": holistic_slot,
                 "slot_posture": slot_eval["posture"] if slot_eval else None,
@@ -2262,28 +2306,57 @@ def compute_weekly_win_trajectory(
         for pid, pl in plans.items():
             if pl.status == "OUT":
                 continue
-            weight = 1.0 if (pl.slot not in {"BN", "IR"} or pl.status in {"LOCKED_USER", "LOCKED_EARLIER", "PLAYED_OPEN"}) else 0.35
+            is_locked_player = pl.status in {"LOCKED_USER", "LOCKED_EARLIER", "FINAL"}
+            weight = 1.0 if (pl.slot not in {"BN", "IR"} or is_locked_player or pl.status == "PLAYED_OPEN") else 0.35
             base_mu = pre_mu_by_key.get(pl.player_key, float(pl.ev_total or 18.0))
+
+            # Merge authoritative Sleeper played_games with history_df fallback by day
+            day_scores: dict[str, float] = {}
             for d_str in all_days:
-                act = past_games_by_key_day.get((pl.player_key, d_str))
-                if act is not None:
-                    delta_pts = (act - base_mu) * weight
-                    wp_without = float(np.mean((diff_now - sign * delta_pts) > 0.0))
-                    wp_contrib = (wp_now - wp_without) * 100.0
-                    past_by_day[d_str].append(
-                        {
-                            "player_id": pid,
-                            "player_name": pl.player_name,
-                            "side": side_label,
-                            "sign": sign,
-                            "actual": round(act, 1),
-                            "baseline": round(base_mu, 1),
-                            "pts_delta": round(delta_pts, 1),
-                            "win_pct_delta": round(wp_contrib, 2),
-                            "status": pl.status,
-                            "is_past": True,
-                        }
-                    )
+                act_hist = past_games_by_key_day.get((pl.player_key, d_str))
+                if act_hist is not None:
+                    day_scores[d_str] = float(act_hist)
+            for pg in (pl.played_games or []):
+                pg_date = str(pg.get("date") or "")[:10]
+                if pg_date and pg.get("fpts") is not None:
+                    day_scores[pg_date] = float(pg["fpts"])
+
+            if is_locked_player and day_scores:
+                # Locked player only impacts the single game day where they locked
+                target_score = float(pl.sleeper_score or 0.0)
+                sorted_days = sorted(day_scores.keys())
+                matched_day = next(
+                    (ds for ds in sorted_days if abs(day_scores[ds] - target_score) <= 0.25),
+                    None,
+                )
+                if matched_day is None:
+                    matched_day = min(sorted_days, key=lambda ds: abs(day_scores[ds] - target_score))
+                day_scores = {matched_day: float(day_scores[matched_day])}
+
+            for d_str in sorted(day_scores.keys()):
+                act = day_scores[d_str]
+                delta_pts = (act - base_mu) * weight
+                wp_without = float(np.mean((diff_now - sign * delta_pts) > 0.0))
+                wp_contrib = (wp_now - wp_without) * 100.0
+                past_by_day[d_str].append(
+                    {
+                        "player_id": pid,
+                        "player_name": pl.player_name,
+                        "side": side_label,
+                        "sign": sign,
+                        "actual": round(act, 1),
+                        "baseline": round(base_mu, 1),
+                        "pts_delta": round(delta_pts, 1),
+                        "win_pct_delta": round(wp_contrib, 2),
+                        "status": pl.status,
+                        "locked": bool(is_locked_player),
+                        "is_past": True,
+                    }
+                )
+
+            if is_locked_player or pl.status == "WEEK_DONE":
+                continue
+
             for g in pl.remaining_games:
                 d_str = str(g.get("date") or "")
                 if not d_str:
@@ -2306,6 +2379,7 @@ def compute_weekly_win_trajectory(
                         "var": eff_sd * eff_sd,
                         "win_pct_swing": round(swing_pct, 2),
                         "label": g.get("label", d_str),
+                        "locked": False,
                         "is_past": False,
                     }
                 )
@@ -2335,6 +2409,16 @@ def compute_weekly_win_trajectory(
         cum_past_pts += day_pts
         cum_past_var += day_var
         day_dt = pd.Timestamp(d_str)
+        rest_past = events[4:] if len(events) > 4 else []
+        other_past = (
+            {
+                "count": len(rest_past),
+                "names": [str(e["player_name"]) for e in rest_past],
+                "win_pct_delta": round(sum(float(e["win_pct_delta"]) for e in rest_past), 1),
+            }
+            if rest_past
+            else None
+        )
         past_points_rev.append(
             {
                 "key": d_str,
@@ -2348,6 +2432,8 @@ def compute_weekly_win_trajectory(
                 "day_delta_pct": round((wp_after - wp_before) * 100.0, 1),
                 "remaining_sd": round(sd_after, 1),
                 "contributors": events[:8],
+                "all_contributors_count": len(events),
+                "other_players": other_past,
                 "highlight": events[0] if events and abs(events[0]["win_pct_delta"]) >= 1.5 else None,
             }
         )
@@ -2430,6 +2516,16 @@ def compute_weekly_win_trajectory(
             p90 = float(np.percentile(cond_wps, 90))
 
         day_dt = pd.Timestamp(d_str)
+        rest_fut = events[4:] if len(events) > 4 else []
+        other_fut = (
+            {
+                "count": len(rest_fut),
+                "names": [str(e["player_name"]) for e in rest_fut],
+                "win_pct_swing": round(sqrt(sum(float(e["win_pct_swing"]) ** 2 for e in rest_fut)), 1),
+            }
+            if rest_fut
+            else None
+        )
         points.append(
             {
                 "key": d_str,
@@ -2443,6 +2539,8 @@ def compute_weekly_win_trajectory(
                 "day_delta_pct": 0.0,
                 "remaining_sd": round(rem_sd, 1),
                 "contributors": events[:8],
+                "all_contributors_count": len(events),
+                "other_players": other_fut,
                 "highlight": events[0] if events and events[0]["win_pct_swing"] >= 2.5 else None,
             }
         )
