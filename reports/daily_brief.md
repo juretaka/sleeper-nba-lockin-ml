@@ -1,48 +1,48 @@
 # Sleeper Lock-In Daily Brief — Week 9
-*Updated 2026-12-18 20:20 UTC | League: FBB League 🏀 (`1411447269626003456`)*
+*Updated 2026-12-19 01:47 UTC | League: FBB League 🏀 (`1411447269626003456`)*
 
 ## Matchup Outlook
-- **jiraka** (5-3): **236.2** +/- 17.8 (10th-90th: 212.9-258.9)
-- **birdkicker** (7-1): **240.0** +/- 17.1 (10th-90th: 218.4-261.1)
-- **Win Probability:** **42.5%** (Range: **29%–57%**, Margin: **-3.8 ± 24.1**)
+- **jiraka** (5-3): **176.4** +/- 24.1 (10th-90th: 145.7-206.4)
+- **birdkicker** (7-1): **199.4** +/- 27.0 (10th-90th: 164.8-233.5)
+- **Win Probability:** **24.7%** (Range: **15%–37%**, Margin: **-23.0 ± 34.8**)
 
 ## Lock-In Decisions (EV vs Win%-Optimal)
 | Slot | Player | Status | Current | Next Game | Next Pred | EV Cut | Win% Cut | Rec (Win% Delta) |
 |---|---|---|---|---|---:|---:|---:|---|
-| SG | LaMelo Ball (MIN) | PLAYED_OPEN | 35.5 | 12/18 vs LAL | 23.7 | 22.7 | 23.3 | **LOCK** (+20.2%) |
-| G | Brayden Burries (MIL) | PLAYED_OPEN | 23.5 | 12/18 vs PHX | 16.7 | 19.0 | 19.5 | **LOCK** (+3.8%) |
-| SF | Jayson Tatum (BOS) | PLAYED_OPEN | 31.0 | 12/18 vs UTA | 29.7 | 31.5 | 31.8 | **PASS** (-6.7%) |
-| PF | Josh Hart (NYK) | PLAYED_OPEN | 16.5 | 12/18 @ WAS | 17.9 | 17.2 | 17.6 | **PASS** (-8.0%) |
-| F | Karl-Anthony Towns (NYK) | PLAYED_OPEN | 24.5 | 12/18 @ WAS | 29.7 | 28.5 | 29.1 | **PASS** (-7.9%) |
-| C | Aday Mara (OKC) | PLAYED_OPEN | 32.5 | 12/18 @ CHA | 19.5 | 22.3 | 23.2 | **LOCK** (+14.2%) |
-| UTIL | Immanuel Quickley (TOR) | PLAYED_OPEN | 15.0 | 12/18 vs GSW | 21.4 | 23.4 | 23.7 | **PASS** (-15.9%) |
-| UTIL | Miles Bridges (PHX) | UPCOMING | - | 12/18 @ MIL | 20.3 | 17.7 | 22.0 | UPCOMING |
+| PG | Stephon Castle (SAS) | PLAYED_OPEN | 5.5 | 12/20 @ NOP | 23.9 | 22.9 | 23.5 | **PASS** (-12.8%) |
+| SG | Immanuel Quickley (TOR) | PLAYED_OPEN | 14.0 | 12/20 vs HOU | 21.3 | 20.4 | 20.7 | **PASS** (-5.4%) |
+| G | Ryan Rollins (MIL) | PLAYED_OPEN | 2.0 | 12/20 vs GSW | 17.5 | 16.8 | 17.1 | **PASS** (-11.9%) |
+| SF | Isaiah Joe (DET) | UPCOMING | - | 12/20 @ BOS | 16.0 | 15.4 | 15.7 | UPCOMING |
+| PF | Jayson Tatum (BOS) | PLAYED_OPEN | 20.0 | 12/20 vs DET | 28.6 | 27.5 | 28.0 | **PASS** (-8.1%) |
+| F | Miles Bridges (PHX) | PLAYED_OPEN | 9.0 | 12/20 @ MEM | 18.5 | 17.7 | 18.2 | **PASS** (-8.0%) |
+| C | Aday Mara (OKC) | PLAYED_OPEN | 5.0 | 12/20 @ ATL | 20.3 | 19.5 | 20.0 | **PASS** (-11.5%) |
+| UTIL | Brayden Burries (MIL) | PLAYED_OPEN | 6.5 | 12/20 vs GSW | 18.4 | 17.7 | 18.0 | **PASS** (-9.7%) |
 
 ## Top Waiver & Streaming Targets
 | Player | Pos | Rem G | Rem EV | Next Wk EV | Win% Gain | Context |
 |---|---|---:|---:|---:|---:|---|
-| Fred VanVleet (HOU) | PG | 2 | 19.0 | 19.3 | +23.3% | - |
-| Dillon Brooks (PHX) | PF/SF/SG | 2 | 18.0 | 18.7 | +0.0% | - |
-| Norman Powell (CHI) | SF/SG | 2 | 17.7 | 19.8 | +0.0% | - |
-| Bones Hyland (MIN) | PG/SG | 1 | 16.9 | 23.0 | +0.0% | - |
-| Goga Bitadze (ORL) | C | 2 | 16.8 | 19.8 | +0.0% | Vacuum +0.90 |
-| Grayson Allen (CHA) | SF/SG | 2 | 16.8 | 18.8 | +0.0% | - |
-| Jordan Goodwin (PHX) | SF/SG | 2 | 16.8 | 17.6 | +0.0% | - |
-| Kingston Flemings (ATL) | PG/SG | 2 | 16.8 | 18.3 | +0.0% | Vacuum +0.84 |
+| Fred VanVleet (HOU) | PG | 2 | 19.2 | 19.6 | +12.4% | - |
+| Goga Bitadze (ORL) | C | 2 | 18.7 | 21.8 | +11.7% | Vacuum +1.52 |
+| Collin Murray-Boyles (TOR) | C/PF | 2 | 18.0 | 20.0 | +11.1% | Vacuum +1.00 |
+| Norman Powell (CHI) | SF/SG | 2 | 17.9 | 20.0 | +10.9% | - |
+| Kyle Kuzma (MIL) | PF/SF | 2 | 17.5 | 19.0 | +10.7% | Vacuum +0.67 |
+| Kingston Flemings (ATL) | PG/SG | 2 | 17.5 | 18.9 | +10.6% | Vacuum +0.84 |
+| Tristan da Silva (ORL) | PF/SF | 2 | 17.1 | 20.3 | +10.2% | Vacuum +1.52 |
+| Ja'Kobe Walter (TOR) | SF/SG | 2 | 16.9 | 18.6 | +10.0% | Vacuum +1.00 |
 
 ## League Power Rankings & Playoff Odds
 | # | Team | Rec | Weekly EV | Proj W | Playoff% | Bye% | Champ% |
 |---:|---|---|---:|---:|---:|---:|---:|
-| 1 | birdkicker | 7-1 | 252.1 | 16.3 | 99.9% | 95.8% | 38.5% |
-| 2 | aishika | 3-5 | 253.5 | 12.3 | 93.6% | 29.8% | 27.1% |
-| 3 | maksach | 5-3 | 240.0 | 11.8 | 77.5% | 10.7% | 8.2% |
-| 4 | wembyatt | 6-2 | 237.5 | 12.2 | 88.8% | 19.3% | 7.1% |
-| 5 | jiraka | 5-3 | 238.3 | 11.8 | 86.2% | 14.2% | 7.0% |
-| 6 | gpillai24 | 3-5 | 241.5 | 10.5 | 57.1% | 3.1% | 6.8% |
-| 7 | lcworldpeace | 7-1 | 233.0 | 12.7 | 92.2% | 27.1% | 5.1% |
-| 8 | neenahee | 3-5 | 226.9 | 7.5 | 4.4% | 0.0% | 0.2% |
-| 9 | SkilluminAdi | 0-8 | 229.9 | 5.0 | 0.2% | 0.0% | 0.0% |
-| 10 | antonzheng | 1-7 | 223.8 | 4.8 | 0.1% | 0.0% | 0.0% |
+| 1 | birdkicker | 7-1 | 255.0 | 16.4 | 100.0% | 95.9% | 41.1% |
+| 2 | aishika | 3-5 | 250.4 | 11.2 | 82.3% | 11.6% | 14.5% |
+| 3 | maksach | 5-3 | 245.7 | 12.4 | 86.0% | 15.7% | 12.4% |
+| 4 | jiraka | 5-3 | 242.6 | 12.1 | 89.1% | 16.8% | 9.2% |
+| 5 | lcworldpeace | 7-1 | 239.1 | 13.3 | 95.8% | 40.8% | 9.0% |
+| 6 | gpillai24 | 3-5 | 244.0 | 10.5 | 55.4% | 2.6% | 7.0% |
+| 7 | wembyatt | 6-2 | 239.6 | 12.1 | 87.8% | 16.4% | 6.5% |
+| 8 | neenahee | 3-5 | 228.3 | 7.2 | 3.3% | 0.0% | 0.2% |
+| 9 | SkilluminAdi | 0-8 | 232.8 | 5.1 | 0.3% | 0.0% | 0.0% |
+| 10 | antonzheng | 1-7 | 226.5 | 4.8 | 0.1% | 0.0% | 0.0% |
 
 ## Draft & ADP Value Snapshot
 - **jiraka Draft Grade:** **B-** (Healthy Talent Grade: **C+**) | Combined Surplus: **-59.8** | Avg Avail: 84.9% | Injury Drag: -74.4
