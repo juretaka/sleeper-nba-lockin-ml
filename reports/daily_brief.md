@@ -1,53 +1,45 @@
 # Sleeper Lock-In Daily Brief — Week 9
-*Updated 2026-12-20 19:48 UTC | League: FBB League 🏀 (`1411447269626003456`)*
+*Updated 2026-12-21 01:41 UTC | League: FBB League 🏀 (`1411447269626003456`)*
 
 ## Matchup Outlook
-- **jiraka** (5-3): **170.2** +/- 23.9 (10th-90th: 137.7-199.7)
-- **birdkicker** (7-1): **170.6** +/- 23.9 (10th-90th: 139.6-200.2)
-- **Win Probability:** **50.4%** (Range: **35%–65%**, Margin: **-0.4 ± 32.8**)
+- **jiraka** (5-3): **150.0** +/- 0.0 (10th-90th: 150.0-150.0)
+- **birdkicker** (7-1): **208.0** +/- 0.0 (10th-90th: 208.0-208.0)
+- **Win Probability:** **0.0%** (Range: **0%–0%**, Margin: **-58.0 ± 0.0**)
 
 ## Lock-In Decisions (EV vs Win%-Optimal)
-| Slot | Player | Status | Current | Next Game | Next Pred | EV Cut | Win% Cut | Rec (Win% Delta) |
-|---|---|---|---|---|---:|---:|---:|---|
-| PG | Immanuel Quickley (TOR) | PLAYED_OPEN | 21.0 | 12/20 vs HOU | 21.2 | 20.3 | 20.1 | **LOCK** (+0.4%) |
-| G | Brayden Burries (MIL) | PLAYED_OPEN | 23.5 | 12/20 vs GSW | 18.3 | 17.6 | 17.6 | **LOCK** (+7.7%) |
-| SF | Jayson Tatum (BOS) | PLAYED_OPEN | 41.0 | 12/20 vs DET | 28.7 | 27.6 | 29.0 | **LOCK** (+15.7%) |
-| PF | Miles Bridges (PHX) | UPCOMING | - | 12/20 @ MEM | 19.4 | 18.6 | 18.6 | UPCOMING |
-| F | Stephon Castle (SAS) | PLAYED_OPEN | 26.5 | 12/20 @ NOP | 24.2 | 23.2 | 23.2 | **LOCK** (+3.5%) |
-| UTIL | Ryan Rollins (MIL) | PLAYED_OPEN | 21.0 | 12/20 vs GSW | 17.1 | 16.4 | 16.3 | **LOCK** (+6.3%) |
-| UTIL | Danny Wolf (BKN) | PLAYED_OPEN | 18.0 | 12/20 vs WAS | 13.6 | 13.1 | 12.9 | **LOCK** (+6.2%) |
+No open Lock-In decisions remaining this week.
 
 ## Top Waiver & Streaming Targets
 | Player | Pos | Rem G | Rem EV | Next Wk EV | Win% Gain | Context |
 |---|---|---:|---:|---:|---:|---|
-| Fred VanVleet (HOU) | PG | 1 | 17.0 | 20.1 | +0.0% | - |
-| Kyle Kuzma (MIL) | PF/SF | 1 | 15.4 | 19.4 | +0.0% | High O/U 232 |
-| Precious Achiuwa (SAC) | C/PF | 1 | 15.2 | 20.0 | +0.0% | High O/U 232 |
-| Kingston Flemings (ATL) | PG/SG | 1 | 14.4 | 18.3 | +0.0% | Vacuum +0.84 |
-| Aaron Nesmith (IND) | SF/SG | 1 | 14.3 | 19.8 | +0.0% | Vacuum +0.79 |
-| Charles Bassey (GSW) | C | 1 | 14.3 | 19.0 | +0.0% | High O/U 232 |
-| Julian Champagnie (SAS) | PF/SF/SG | 1 | 14.3 | 19.0 | +0.0% | - |
-| Peyton Watson (CLE) | PF/SF | 1 | 14.3 | 17.5 | +0.0% | High O/U 238 |
+| Jeremiah Fears (NOP) | PG/SG | 1 | 16.6 | 21.6 | +0.0% | - |
+| Kyle Kuzma (MIL) | PF/SF | 1 | 16.4 | 20.6 | +0.0% | Vacuum +0.67 |
+| Charles Bassey (GSW) | C | 1 | 14.5 | 19.3 | +0.0% | - |
+| Jared McCain (OKC) | PG/SG | 1 | 14.5 | 19.8 | +0.0% | - |
+| Kingston Flemings (ATL) | PG/SG | 1 | 14.4 | 18.4 | +0.0% | Vacuum +0.84 |
+| Aaron Nesmith (IND) | SF/SG | 1 | 14.3 | 19.7 | +0.0% | Vacuum +0.79 |
+| Julian Champagnie (SAS) | PF/SF/SG | 1 | 14.0 | 19.0 | +0.0% | - |
+| Corey Kispert (ATL) | SF/SG | 1 | 13.6 | 17.3 | +0.0% | Vacuum +0.84 |
 
 ## League Power Rankings & Playoff Odds
 | # | Team | Rec | Weekly EV | Proj W | Playoff% | Bye% | Champ% |
 |---:|---|---|---:|---:|---:|---:|---:|
-| 1 | birdkicker | 7-1 | 249.2 | 16.1 | 100.0% | 93.8% | 36.5% |
-| 2 | aishika | 3-5 | 250.8 | 12.0 | 92.5% | 22.2% | 24.2% |
-| 3 | wembyatt | 6-2 | 237.7 | 12.4 | 92.6% | 22.2% | 9.8% |
-| 4 | maksach | 5-3 | 240.4 | 12.1 | 84.0% | 11.9% | 9.4% |
-| 5 | jiraka | 5-3 | 237.7 | 12.0 | 89.4% | 14.6% | 8.2% |
-| 6 | lcworldpeace | 7-1 | 234.1 | 13.1 | 95.9% | 33.9% | 7.5% |
-| 7 | gpillai24 | 3-5 | 237.0 | 9.9 | 42.4% | 1.4% | 4.2% |
-| 8 | neenahee | 3-5 | 223.0 | 7.0 | 2.6% | 0.0% | 0.1% |
-| 9 | SkilluminAdi | 0-8 | 232.6 | 5.7 | 0.6% | 0.0% | 0.0% |
-| 10 | antonzheng | 1-7 | 222.4 | 4.8 | 0.1% | 0.0% | 0.0% |
+| 1 | birdkicker | 7-1 | 249.7 | 15.5 | 99.8% | 88.5% | 31.1% |
+| 2 | aishika | 3-5 | 252.5 | 11.7 | 88.0% | 17.3% | 20.5% |
+| 3 | jiraka | 5-3 | 244.7 | 12.7 | 93.8% | 27.3% | 14.1% |
+| 4 | maksach | 5-3 | 245.8 | 12.4 | 85.5% | 16.6% | 12.3% |
+| 5 | lcworldpeace | 7-1 | 237.2 | 13.0 | 94.0% | 32.0% | 7.9% |
+| 6 | wembyatt | 6-2 | 238.9 | 12.1 | 85.8% | 16.0% | 7.4% |
+| 7 | gpillai24 | 3-5 | 243.0 | 10.4 | 50.7% | 2.3% | 6.7% |
+| 8 | neenahee | 3-5 | 225.7 | 6.9 | 1.8% | 0.0% | 0.0% |
+| 9 | SkilluminAdi | 0-8 | 235.6 | 5.7 | 0.5% | 0.0% | 0.0% |
+| 10 | antonzheng | 1-7 | 224.6 | 4.6 | 0.0% | 0.0% | 0.0% |
 
 ## Draft & ADP Value Snapshot
-- **jiraka Draft Grade:** **B-** (Healthy Talent Grade: **C+**) | Combined Surplus: **-61.8** | Avg Avail: 84.9% | Injury Drag: -72.3
-- **Best Pick:** Stephon Castle (#53, +38.5) | **Biggest Miss:** Andrew Wiggins (#108, -58.7)
-- **League Steals:** Jamal Murray (#36, +73.2), Cedric Coward (#111, +70.3), Anthony Davis (#19, +70.2)
-- **League Busts:** Nikola Vučević (#97, -86.7), Deandre Ayton (#124, -74.2), DeMar DeRozan (#119, -61.7)
+- **jiraka Draft Grade:** **B-** (Healthy Talent Grade: **C+**) | Combined Surplus: **-70.0** | Avg Avail: 84.9% | Injury Drag: -68.1
+- **Best Pick:** Stephon Castle (#53, +37.2) | **Biggest Miss:** Andrew Wiggins (#108, -59.2)
+- **League Steals:** Jamal Murray (#36, +71.9), Cedric Coward (#111, +69.8), Anthony Davis (#19, +69.3)
+- **League Busts:** Nikola Vučević (#97, -87.2), Deandre Ayton (#124, -74.6), DeMar DeRozan (#119, -62.2)
 
 ---
 *Tip for Gemini mobile: paste this brief and ask follow-ups like 'Should I lock X or stream Y?'*
