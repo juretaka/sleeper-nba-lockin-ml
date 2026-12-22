@@ -92,6 +92,7 @@
   function badgeClassFor(raw) {
     const t = String(raw || "").trim().toUpperCase();
     if (!t || t === "—" || t === "-") return "badge-slate";
+    if (t === "SIM" || t === "SIM UNLOCK" || t.startsWith("SIM ")) return "badge-violet";
     if (
       t.includes("LOCK") && !t.includes("PASS") ||
       t === "SAVED" ||
@@ -559,7 +560,7 @@
       } else {
         filtered.forEach((row) => {
           const tr = document.createElement("tr");
-          tr.className = "st-tr";
+          tr.className = row.sim_modified ? "st-tr st-tr-sim" : "st-tr";
           activeCols.forEach((col) => {
             const td = document.createElement("td");
             const raw = row[col.key];

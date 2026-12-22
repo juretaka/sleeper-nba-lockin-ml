@@ -7,6 +7,7 @@
   const IS_STATIC = Boolean(window.LOCKIN_STATIC_MODE);
   const DEFAULT_ACTIONS_URL = "https://github.com/juretaka/sleeper-nba-lockin-ml/actions/workflows/daily_update.yml";
   const STATIC_LOCK_TIP = "Static GitHub Pages snapshot — run locally (sleeper-lockin serve) to save locks & re-simulate";
+  const LOCK_INTERACTIVE_SELECTOR = ".sim-lock-btn, .whatif-lock-btn, .slot-chip-btn, .apply-plan-btn, .sim-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn, .lock-mode-btn, #sim-commit-btn, #sim-discard-btn, .sim-revert-chip-btn";
 
   const ALLOWED_SIM_WORLDS = [600, 1500, 3000, 5000, 10000];
   function _readSavedSimWorlds() {
@@ -32,6 +33,19 @@
     activeTab: "gameday",
     myLocks: {},
     oppLocks: {},
+    lockMode: "save",
+    savedLockState: {
+      myLocks: {},
+      oppLocks: {},
+      mySlots: {},
+      oppSlots: {},
+      myScores: {},
+      oppScores: {},
+      myLabels: {},
+      oppLabels: {},
+    },
+    simDraft: null,
+    simMatchupData: null,
     myRosterId: null,
     oppRosterId: null,
     simBusy: false,
@@ -141,6 +155,15 @@
         "Updating Win Odds & uncertainty range...",
       ],
     },
+    simulate: {
+      title: "Simulating What-If Locks (Not Saved)",
+      estMs: 2600,
+      stages: [
+        "Applying temporary lock overrides in memory...",
+        "Re-optimizing remaining starter slots...",
+        "Computing Win%, EV, Floor/Ceiling & SD deltas...",
+      ],
+    },
     league_matchups: {
       title: "Simulating All League Matchups",
       estMs: 5000,
@@ -245,7 +268,7 @@
   function _simEstMs(profileKey, worlds = state.simWorlds) {
     const prof = ACTION_PROFILES[profileKey];
     const baseMs = (prof && prof.estMs) || 4000;
-    if (["matchup", "lock", "league_matchups", "guide", "waivers"].includes(profileKey)) {
+    if (["matchup", "lock", "simulate", "league_matchups", "guide", "waivers"].includes(profileKey)) {
       return Math.max(1500, Math.round(baseMs * (Number(worlds || 1500) / 1500)));
     }
     return baseMs;
@@ -258,7 +281,7 @@
     const seasonSims = Number(sc.season_sims || 10000);
     const nTeams = Number((state.bootstrap && state.bootstrap.num_teams) || 10);
     const frac = isFinal ? 1 : Math.min(0.96, Math.max(0.05, pct / 98));
-    if (profileKey === "matchup" || profileKey === "lock") {
+    if (profileKey === "matchup" || profileKey === "lock" || profileKey === "simulate") {
       const curW = Math.round(slotSims * frac);
       return `⚡ ${curW.toLocaleString()} / ${slotSims.toLocaleString()} correlated worlds · ${dpSims.toLocaleString()} DP trials`;
     }
@@ -648,6 +671,7 @@
       ["Two-Stage v6 Projection Model", "Stage 1 predicts minutes from rolling role, starter status, B2B/rest & Vegas blowout spread; Stage 2 multiplies predicted minutes by smoothed efficiency + opponent Defense-vs-Position (DvP) + Vegas implied points."],
       ["Skew Dynamic Programming & Lineups", "EV Cutoff uses backward induction V[i] = E[max(Game_i, V[i+1])] using conformal 16th/84th percentile tails; Win% Cutoff optimizes H2H win probability. Starters use Hungarian bipartite assignment."],
       ["Holistic Multi-Player Lock Optimization", "Jointly evaluates all feasible collision-free subsets of open players x starting slots across 40,000 correlated simulations vs your opponent, preventing two players from both claiming the same slot (e.g. C) and contrasting Max Win%, Next Best count, Max Floor (Safest), Max EV, and High Ceiling approaches."],
+      ["What-If Lock Simulation (No-Save Sandbox)", "Switch to Simulate mode (or click Simulate on any plan/call card) to test locking/unlocking players, pinning slots, or picking earlier-game FPTS against the saved baseline without modifying data/lock_states.json. Save Simulated Locks commits all staged changes atomically via /api/locks/batch."],
     ],
     matchups: [
       ["All-League Game-Correlated Simulation", "Evaluates every roster in the league simultaneously using a shared NBA game-environment shock matrix and your saved locks/slots, guaranteeing accurate pairwise H2H odds and All-Play percentages."],
@@ -727,6 +751,16 @@
       return;
     }
     const wp = matchupData.win_prob * 100;
+    const simDelta = matchupData.simulation_delta;
+    if (matchupData.is_simulated && simDelta && simDelta.has_changes) {
+      const dTxt = simDelta.win_prob_delta_pct != null
+        ? ` (${simDelta.win_prob_delta_pct >= 0 ? "+" : ""}${Number(simDelta.win_prob_delta_pct).toFixed(1)}%)`
+        : "";
+      pill.textContent = `🧪 SIM WIN ${wp.toFixed(1)}%${dTxt}`;
+      pill.className = "win-pill sim";
+      pill.title = `Simulated (not saved) · Base: ${simDelta.win_prob_before != null ? `${(simDelta.win_prob_before * 100).toFixed(1)}%` : "—"}`;
+      return;
+    }
     pill.textContent = `WIN ${wp.toFixed(1)}%`;
     pill.className = `win-pill${wp >= 58 ? "" : (wp >= 42 ? " mid" : " low")}`;
     if (matchupData.win_prob_low != null && matchupData.win_prob_high != null) {
@@ -889,13 +923,240 @@
   }
 
   // ------------------------------------------------------------------ TAB 1: GAME-DAY CENTER
+  function _savedGameDayKey() {
+    return `gameday:${state.leagueId}:${state.week}:${state.user}`;
+  }
+
+  function _cleanSlot(val) {
+    if (typeof val !== "string") return null;
+    const s = val.trim().toUpperCase();
+    return (!s || s === "AUTO") ? null : s;
+  }
+
+  function _cleanScore(val) {
+    if (val === null || val === undefined || typeof val === "boolean" || val === "") return null;
+    const n = Number(val);
+    return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+  }
+
+  function _cleanLabel(val) {
+    if (typeof val !== "string") return null;
+    const s = val.trim();
+    return s || null;
+  }
+
+  function cloneLockBundle(src) {
+    const b = src || {};
+    return {
+      myLocks: { ...(b.myLocks || {}) },
+      oppLocks: { ...(b.oppLocks || {}) },
+      mySlots: { ...(b.mySlots || {}) },
+      oppSlots: { ...(b.oppSlots || {}) },
+      myScores: { ...(b.myScores || {}) },
+      oppScores: { ...(b.oppScores || {}) },
+      myLabels: { ...(b.myLabels || {}) },
+      oppLabels: { ...(b.oppLabels || {}) },
+    };
+  }
+
+  function extractSavedLockBundle(data) {
+    const d = data || {};
+    return {
+      myLocks: { ...(d.my_saved_locks || {}) },
+      oppLocks: { ...(d.opp_saved_locks || {}) },
+      mySlots: { ...(d.my_saved_slots || {}) },
+      oppSlots: { ...(d.opp_saved_slots || {}) },
+      myScores: { ...(d.my_saved_scores || {}) },
+      oppScores: { ...(d.opp_saved_scores || {}) },
+      myLabels: { ...(d.my_saved_game_labels || {}) },
+      oppLabels: { ...(d.opp_saved_game_labels || {}) },
+    };
+  }
+
+  function ensureSimDraft() {
+    if (!state.simDraft) {
+      state.simDraft = cloneLockBundle(state.savedLockState);
+    }
+    return state.simDraft;
+  }
+
+  function resetSimulationState() {
+    state.lockMode = "save";
+    state.simDraft = null;
+    state.simMatchupData = null;
+  }
+
+  function _sideKeys(side) {
+    return side === "opp"
+      ? { locks: "oppLocks", slots: "oppSlots", scores: "oppScores", labels: "oppLabels" }
+      : { locks: "myLocks", slots: "mySlots", scores: "myScores", labels: "myLabels" };
+  }
+
+  function applyLockUpdateToDraft(draft, side, playerId, checked, slotVal, explicitUnlock, scoreVal, gameLabelVal) {
+    const keys = _sideKeys(side);
+    const pid = String(playerId);
+    const slotClean = _cleanSlot(slotVal);
+    const scoreClean = checked ? _cleanScore(scoreVal) : null;
+    const labelClean = (checked && scoreClean !== null) ? _cleanLabel(gameLabelVal) : null;
+
+    if (checked) {
+      draft[keys.locks][pid] = true;
+      if (slotClean) draft[keys.slots][pid] = slotClean;
+      else delete draft[keys.slots][pid];
+      if (scoreClean !== null) {
+        draft[keys.scores][pid] = scoreClean;
+        if (labelClean) draft[keys.labels][pid] = labelClean;
+        else delete draft[keys.labels][pid];
+      } else {
+        delete draft[keys.scores][pid];
+        delete draft[keys.labels][pid];
+      }
+    } else if (explicitUnlock) {
+      draft[keys.locks][pid] = false;
+      delete draft[keys.slots][pid];
+      delete draft[keys.scores][pid];
+      delete draft[keys.labels][pid];
+    } else {
+      delete draft[keys.locks][pid];
+      delete draft[keys.slots][pid];
+      delete draft[keys.scores][pid];
+      delete draft[keys.labels][pid];
+    }
+    return draft;
+  }
+
+  function _playerEntryDiffers(draft, saved, side, pid) {
+    const keys = _sideKeys(side);
+    const dLocks = draft[keys.locks] || {};
+    const sLocks = saved[keys.locks] || {};
+    const dL = Object.prototype.hasOwnProperty.call(dLocks, pid) ? dLocks[pid] : null;
+    const sL = Object.prototype.hasOwnProperty.call(sLocks, pid) ? sLocks[pid] : null;
+    const dLocked = dL === true;
+    const sLocked = sL === true;
+    const dSlot = dLocked ? _cleanSlot((draft[keys.slots] || {})[pid]) : null;
+    const sSlot = sLocked ? _cleanSlot((saved[keys.slots] || {})[pid]) : null;
+    const dScore = dLocked ? _cleanScore((draft[keys.scores] || {})[pid]) : null;
+    const sScore = sLocked ? _cleanScore((saved[keys.scores] || {})[pid]) : null;
+    const dLabel = (dLocked && dScore !== null) ? _cleanLabel((draft[keys.labels] || {})[pid]) : null;
+    const sLabel = (sLocked && sScore !== null) ? _cleanLabel((saved[keys.labels] || {})[pid]) : null;
+    return dL !== sL || dSlot !== sSlot || dScore !== sScore || dLabel !== sLabel;
+  }
+
+  function _sideHasDiffs(draft, saved, side) {
+    if (!draft || !saved) return false;
+    const keys = _sideKeys(side);
+    const pids = new Set([
+      ...Object.keys(draft[keys.locks] || {}),
+      ...Object.keys(saved[keys.locks] || {}),
+      ...Object.keys(draft[keys.slots] || {}),
+      ...Object.keys(saved[keys.slots] || {}),
+      ...Object.keys(draft[keys.scores] || {}),
+      ...Object.keys(saved[keys.scores] || {}),
+      ...Object.keys(draft[keys.labels] || {}),
+      ...Object.keys(saved[keys.labels] || {}),
+    ]);
+    for (const pid of pids) {
+      if (_playerEntryDiffers(draft, saved, side, pid)) return true;
+    }
+    return false;
+  }
+
+  function draftHasDiffs(draft, saved) {
+    return _sideHasDiffs(draft, saved, "my") || _sideHasDiffs(draft, saved, "opp");
+  }
+
+  function buildBatchItemsFromDraft(draft, saved, side) {
+    const keys = _sideKeys(side);
+    const dLocks = draft[keys.locks] || {};
+    const dSlots = draft[keys.slots] || {};
+    const dScores = draft[keys.scores] || {};
+    const dLabels = draft[keys.labels] || {};
+    const pids = new Set([
+      ...Object.keys(dLocks),
+      ...Object.keys((saved && saved[keys.locks]) || {}),
+      ...Object.keys(dSlots),
+      ...Object.keys((saved && saved[keys.slots]) || {}),
+      ...Object.keys(dScores),
+      ...Object.keys((saved && saved[keys.scores]) || {}),
+      ...Object.keys(dLabels),
+      ...Object.keys((saved && saved[keys.labels]) || {}),
+    ]);
+    const items = [];
+    for (const pid of pids) {
+      if (!_playerEntryDiffers(draft, saved, side, pid)) continue;
+      const dL = Object.prototype.hasOwnProperty.call(dLocks, pid) ? dLocks[pid] : null;
+      const dLocked = dL === true;
+      const sc = dLocked ? _cleanScore(dScores[pid]) : null;
+      items.push({
+        player_id: String(pid),
+        locked: dL,
+        slot: dLocked ? _cleanSlot(dSlots[pid]) : null,
+        score: sc,
+        game_label: (dLocked && sc !== null) ? _cleanLabel(dLabels[pid]) : null,
+      });
+    }
+    return items;
+  }
+
+  function setLockControlsDisabled(view, disabled) {
+    if (!view) return;
+    view.querySelectorAll(LOCK_INTERACTIVE_SELECTOR).forEach((el) => {
+      if (disabled) {
+        el.disabled = true;
+      } else if (IS_STATIC) {
+        el.disabled = true;
+        el.title = STATIC_LOCK_TIP;
+      } else if ((!el.title || !el.title.includes("Auto-locked")) && el.dataset.noOptions !== "1") {
+        el.disabled = false;
+      }
+    });
+  }
+
+  function _restoreDetailsState(view, openStates) {
+    if (view && openStates && openStates.length) {
+      [...view.querySelectorAll("details")].forEach((d, i) => {
+        if (openStates[i]) d.open = true;
+      });
+    }
+  }
+
+  function _fmtSigned(val, decimals = 1, suffix = "") {
+    if (val === null || val === undefined || !Number.isFinite(Number(val))) return "—";
+    const n = Number(val);
+    const sign = n > 0 ? "+" : "";
+    return `${sign}${n.toFixed(decimals)}${suffix}`;
+  }
+
+  function _deltaPillHtml(val, decimals = 1, suffix = "", opts = {}) {
+    if (val === null || val === undefined || !Number.isFinite(Number(val))) return "";
+    const n = Number(val);
+    const eps = Math.pow(10, -decimals) * 0.4;
+    let cls = "neutral";
+    if (Math.abs(n) > eps) {
+      if (opts.mode === "sd") {
+        cls = n < 0 ? "tight" : "neutral";
+      } else if (opts.invert) {
+        cls = n < 0 ? "pos" : "neg";
+      } else {
+        cls = n > 0 ? "pos" : "neg";
+      }
+    }
+    const label = opts.prefix ? `${opts.prefix} ` : "";
+    return `<span class="kpi-delta-pill ${cls}">${escapeHtml(label + _fmtSigned(n, decimals, suffix))}</span>`;
+  }
+
   async function loadGameDay(force = false) {
-    const key = `gameday:${state.leagueId}:${state.week}:${state.user}`;
+    const key = _savedGameDayKey();
+    if (!force && state.lockMode === "simulate" && state.simMatchupData) {
+      renderGameDay(state.simMatchupData);
+      return;
+    }
     if (!force && state.cache[key]) {
       renderGameDay(state.cache[key]);
       return;
     }
     if (!force && state.simBusy) return;
+    if (force) resetSimulationState();
     const seq = ++state.gamedaySeq;
     state.simBusy = true;
 
@@ -910,7 +1171,7 @@
       if (pill) pill.textContent = "⏳ Loading...";
     } else {
       if (pill) pill.textContent = "⏳ Updating...";
-      view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => { el.disabled = true; });
+      setLockControlsDisabled(view, true);
     }
     const openStates = hasExisting && !force
       ? [...view.querySelectorAll("details")].map((d) => d.open)
@@ -926,11 +1187,7 @@
       if (seq !== state.gamedaySeq) return;
       state.cache[key] = data;
       renderGameDay(data);
-      if (openStates.length) {
-        [...view.querySelectorAll("details")].forEach((d, i) => {
-          if (openStates[i]) d.open = true;
-        });
-      }
+      _restoreDetailsState(view, openStates);
     } catch (err) {
       if (seq !== state.gamedaySeq) return;
       if (pill) {
@@ -939,11 +1196,7 @@
       }
       if (hasExisting && state.cache[key]) {
         renderGameDay(state.cache[key]);
-        if (openStates.length) {
-          [...view.querySelectorAll("details")].forEach((d, i) => {
-            if (openStates[i]) d.open = true;
-          });
-        }
+        _restoreDetailsState(view, openStates);
       } else if (view) {
         view.innerHTML = `<div class="glass-card"><div class="kpi-lbl kpi-neg">Load Error</div><div class="call-why">${escapeHtml(err.message)}</div></div>`;
       }
@@ -952,17 +1205,281 @@
     } finally {
       if (seq === state.gamedaySeq) {
         state.simBusy = false;
-        if (view) {
-          view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => {
-            if (IS_STATIC) {
-              el.disabled = true;
-              el.title = STATIC_LOCK_TIP;
-            } else if ((!el.title || !el.title.includes("Auto-locked")) && el.dataset.noOptions !== "1") {
-              el.disabled = false;
-            }
-          });
-        }
+        setLockControlsDisabled(view, false);
       }
+    }
+  }
+
+  async function runLockSimulation(nextDraft, opts = {}) {
+    if (state.simBusy) return;
+    const view = document.getElementById("view-gameday");
+    const openStates = view ? [...view.querySelectorAll("details")].map((d) => d.open) : [];
+    const savedKey = _savedGameDayKey();
+    const prevMode = opts.prevMode ?? state.lockMode;
+    const prevDraft = opts.prevDraft ?? (state.simDraft ? cloneLockBundle(state.simDraft) : null);
+    const prevSimData = opts.prevSimData ?? state.simMatchupData;
+
+    state.lockMode = "simulate";
+
+    if (!draftHasDiffs(nextDraft, state.savedLockState)) {
+      state.simDraft = cloneLockBundle(nextDraft);
+      state.simMatchupData = null;
+      if (state.cache[savedKey]) {
+        renderGameDay(state.cache[savedKey]);
+        _restoreDetailsState(view, openStates);
+      }
+      if (opts.revertedToBaseToast) {
+        showToast("No simulated changes remaining — showing saved baseline.");
+      }
+      return;
+    }
+
+    state.simBusy = true;
+    const pill = document.getElementById("top-win-pill");
+    const prevPillText = pill ? pill.textContent : "";
+    const prevPillClass = pill ? pill.className : "win-pill hidden";
+    if (pill) {
+      pill.textContent = "🧪 Simulating...";
+      pill.className = "win-pill sim";
+    }
+    setLockControlsDisabled(view, true);
+
+    try {
+      const data = await apiPost(
+        "/api/matchup",
+        {
+          league_id: state.leagueId,
+          week: state.week || null,
+          user: state.user,
+          slot_sims: state.simWorlds,
+          simulate: true,
+          locked_overrides: nextDraft.myLocks,
+          opp_locked_overrides: nextDraft.oppLocks,
+          locked_slots: nextDraft.mySlots,
+          opp_locked_slots: nextDraft.oppSlots,
+          locked_scores: nextDraft.myScores,
+          opp_locked_scores: nextDraft.oppScores,
+          locked_game_labels: nextDraft.myLabels,
+          opp_locked_game_labels: nextDraft.oppLabels,
+        },
+        { progressKey: "simulate" }
+      );
+      state.simDraft = cloneLockBundle(nextDraft);
+      state.simMatchupData = data;
+      renderGameDay(data);
+      _restoreDetailsState(view, openStates);
+      if (opts.successToast) showToast(opts.successToast);
+    } catch (err) {
+      state.lockMode = prevMode;
+      state.simDraft = prevDraft;
+      state.simMatchupData = prevSimData;
+      if (pill) {
+        pill.textContent = prevPillText || "WIN —";
+        pill.className = prevPillClass;
+      }
+      const fallback = prevSimData || state.cache[savedKey];
+      if (view && fallback) {
+        renderGameDay(fallback);
+        _restoreDetailsState(view, openStates);
+      }
+      showErrorBanner(err.message, () => runLockSimulation(nextDraft, opts));
+      showToast(err.message, true);
+    } finally {
+      state.simBusy = false;
+      setLockControlsDisabled(view, false);
+    }
+  }
+
+  function simulateSingleLock(
+    side,
+    playerId,
+    checked,
+    cbEl = null,
+    slotVal = null,
+    selEl = null,
+    explicitUnlock = false,
+    scoreVal = null,
+    gameLabelVal = null
+  ) {
+    if (state.simBusy) {
+      if (cbEl) cbEl.checked = !checked;
+      return;
+    }
+    const prevMode = state.lockMode;
+    const prevDraft = state.simDraft ? cloneLockBundle(state.simDraft) : null;
+    const prevSimData = state.simMatchupData;
+    const nextDraft = cloneLockBundle(ensureSimDraft());
+    applyLockUpdateToDraft(nextDraft, side, playerId, checked, slotVal, explicitUnlock, scoreVal, gameLabelVal);
+    runLockSimulation(nextDraft, {
+      prevMode,
+      prevDraft,
+      prevSimData,
+      revertedToBaseToast: true,
+    });
+  }
+
+  function simulateHolisticPlan(locksList, planLabel) {
+    if (!Array.isArray(locksList) || locksList.length === 0 || state.simBusy) return;
+    const prevMode = state.lockMode;
+    const prevDraft = state.simDraft ? cloneLockBundle(state.simDraft) : null;
+    const prevSimData = state.simMatchupData;
+    const nextDraft = cloneLockBundle(ensureSimDraft());
+    // Reset only my team's simulated overrides to saved disk state so prior plan sims don't linger
+    nextDraft.myLocks = { ...(state.savedLockState.myLocks || {}) };
+    nextDraft.mySlots = { ...(state.savedLockState.mySlots || {}) };
+    nextDraft.myScores = { ...(state.savedLockState.myScores || {}) };
+    nextDraft.myLabels = { ...(state.savedLockState.myLabels || {}) };
+    locksList.forEach((l) => {
+      applyLockUpdateToDraft(
+        nextDraft,
+        "my",
+        String(l.player_id),
+        true,
+        l.slot || null,
+        false,
+        l.score !== undefined ? l.score : null,
+        l.game_label || null
+      );
+    });
+    runLockSimulation(nextDraft, {
+      prevMode,
+      prevDraft,
+      prevSimData,
+      successToast: `Simulated ${planLabel || "lock plan"} (not saved).`,
+    });
+  }
+
+  function revertSingleSimChange(side, playerId) {
+    if (state.simBusy) return;
+    const pid = String(playerId);
+    const keys = _sideKeys(side);
+    const prevMode = state.lockMode;
+    const prevDraft = state.simDraft ? cloneLockBundle(state.simDraft) : null;
+    const prevSimData = state.simMatchupData;
+    const nextDraft = cloneLockBundle(ensureSimDraft());
+    const saved = state.savedLockState || {};
+    ["locks", "slots", "scores", "labels"].forEach((k) => {
+      const prop = keys[k];
+      if (Object.prototype.hasOwnProperty.call(saved[prop] || {}, pid)) {
+        nextDraft[prop][pid] = saved[prop][pid];
+      } else {
+        delete nextDraft[prop][pid];
+      }
+    });
+    runLockSimulation(nextDraft, {
+      prevMode,
+      prevDraft,
+      prevSimData,
+      revertedToBaseToast: true,
+    });
+  }
+
+  function resetOppSimulation() {
+    if (state.simBusy) return;
+    const prevMode = state.lockMode;
+    const prevDraft = state.simDraft ? cloneLockBundle(state.simDraft) : null;
+    const prevSimData = state.simMatchupData;
+    const nextDraft = cloneLockBundle(ensureSimDraft());
+    nextDraft.oppLocks = { ...(state.savedLockState.oppLocks || {}) };
+    nextDraft.oppSlots = { ...(state.savedLockState.oppSlots || {}) };
+    nextDraft.oppScores = { ...(state.savedLockState.oppScores || {}) };
+    nextDraft.oppLabels = { ...(state.savedLockState.oppLabels || {}) };
+    runLockSimulation(nextDraft, {
+      prevMode,
+      prevDraft,
+      prevSimData,
+      revertedToBaseToast: true,
+      successToast: "Cleared simulated opponent locks.",
+    });
+  }
+
+  function discardSimulation(exitMode = true) {
+    const view = document.getElementById("view-gameday");
+    const openStates = view ? [...view.querySelectorAll("details")].map((d) => d.open) : [];
+    const hadDiffs = Boolean(state.simMatchupData && state.simMatchupData.simulation_delta && state.simMatchupData.simulation_delta.has_changes);
+    state.simMatchupData = null;
+    if (exitMode) {
+      state.lockMode = "save";
+      state.simDraft = null;
+    } else {
+      state.simDraft = cloneLockBundle(state.savedLockState);
+    }
+    const baseData = state.cache[_savedGameDayKey()];
+    if (baseData) {
+      renderGameDay(baseData);
+      _restoreDetailsState(view, openStates);
+    } else {
+      loadGameDay(true);
+    }
+    if (hadDiffs) {
+      showToast(exitMode ? "Discarded unsaved simulation — back to Save mode." : "Reset simulated locks to saved baseline.");
+    }
+  }
+
+  async function commitSimulatedLocks() {
+    if (state.simBusy || !state.simDraft) return;
+    const myItems = buildBatchItemsFromDraft(state.simDraft, state.savedLockState, "my");
+    const oppItems = state.oppRosterId != null ? buildBatchItemsFromDraft(state.simDraft, state.savedLockState, "opp") : [];
+    const totalCount = myItems.length + oppItems.length;
+    if (totalCount === 0) {
+      discardSimulation(true);
+      return;
+    }
+    state.simBusy = true;
+    const view = document.getElementById("view-gameday");
+    const pill = document.getElementById("top-win-pill");
+    const prevPillText = pill ? pill.textContent : "";
+    const prevPillClass = pill ? pill.className : "win-pill hidden";
+    if (pill) {
+      pill.textContent = "💾 Saving Simulated Locks...";
+      pill.className = "win-pill";
+    }
+    setLockControlsDisabled(view, true);
+    const openStates = view ? [...view.querySelectorAll("details")].map((d) => d.open) : [];
+
+    try {
+      if (myItems.length > 0 && state.myRosterId != null) {
+        await apiPostOrPutLocks(
+          "PUT",
+          { league_id: state.leagueId, week: state.week || null, roster_id: state.myRosterId, locks: myItems },
+          "/api/locks/batch"
+        );
+      }
+      if (oppItems.length > 0 && state.oppRosterId != null) {
+        await apiPostOrPutLocks(
+          "PUT",
+          { league_id: state.leagueId, week: state.week || null, roster_id: state.oppRosterId, locks: oppItems },
+          "/api/locks/batch"
+        );
+      }
+      invalidateLockDependentCaches();
+      resetSimulationState();
+      const key = _savedGameDayKey();
+      const data = await apiPost("/api/matchup", {
+        league_id: state.leagueId,
+        week: state.week || null,
+        user: state.user,
+        slot_sims: state.simWorlds,
+      });
+      state.cache[key] = data;
+      renderGameDay(data);
+      _restoreDetailsState(view, openStates);
+      showToast(`Saved ${totalCount} simulated lock change${totalCount === 1 ? "" : "s"}.`);
+    } catch (err) {
+      if (pill) {
+        pill.textContent = prevPillText || "WIN —";
+        pill.className = prevPillClass;
+      }
+      const fallback = state.simMatchupData || state.cache[_savedGameDayKey()];
+      if (view && fallback) {
+        renderGameDay(fallback);
+        _restoreDetailsState(view, openStates);
+      }
+      showErrorBanner(err.message, () => commitSimulatedLocks());
+      showToast(err.message, true);
+    } finally {
+      state.simBusy = false;
+      setLockControlsDisabled(view, false);
     }
   }
 
@@ -984,9 +1501,9 @@
     const prevPillText = pill ? pill.textContent : "";
     const prevPillClass = pill ? pill.className : "win-pill hidden";
     if (pill) pill.textContent = "💾 Saving...";
-    if (view) view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => { el.disabled = true; });
+    setLockControlsDisabled(view, true);
     const openStates = view ? [...view.querySelectorAll("details")].map((d) => d.open) : [];
-    const slotClean = slotVal ? String(slotVal).trim().toUpperCase() : null;
+    const slotClean = _cleanSlot(slotVal);
     const lockedPayload = checked ? true : (explicitUnlock ? false : null);
     const hasScore = checked && scoreVal !== null && scoreVal !== undefined && Number.isFinite(Number(scoreVal));
     const scorePayload = hasScore ? Number(scoreVal) : null;
@@ -1004,7 +1521,8 @@
         game_label: labelPayload,
       });
       invalidateLockDependentCaches();
-      const key = `gameday:${state.leagueId}:${state.week}:${state.user}`;
+      resetSimulationState();
+      const key = _savedGameDayKey();
       const data = await apiPost("/api/matchup", {
         league_id: state.leagueId,
         week: state.week || null,
@@ -1013,37 +1531,32 @@
       });
       state.cache[key] = data;
       renderGameDay(data);
-      if (openStates.length && view) {
-        [...view.querySelectorAll("details")].forEach((d, i) => {
-          if (openStates[i]) d.open = true;
-        });
-      }
+      _restoreDetailsState(view, openStates);
     } catch (err) {
       if (cbEl) cbEl.checked = !checked;
       if (pill) {
         pill.textContent = prevPillText || "WIN —";
         pill.className = prevPillClass;
       }
-      const key = `gameday:${state.leagueId}:${state.week}:${state.user}`;
+      const key = _savedGameDayKey();
       if (view && state.cache[key]) renderGameDay(state.cache[key]);
       showErrorBanner(err.message, () => persistAndReloadLock(rosterId, playerId, checked, cbEl, slotVal, selEl, explicitUnlock, scoreVal, gameLabelVal));
       showToast(err.message, true);
     } finally {
       state.simBusy = false;
-      if (view) {
-        view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => {
-          if (IS_STATIC) {
-            el.disabled = true;
-            el.title = STATIC_LOCK_TIP;
-          } else if ((!el.title || !el.title.includes("Auto-locked")) && el.dataset.noOptions !== "1") {
-            el.disabled = false;
-          }
-        });
-      }
+      setLockControlsDisabled(view, false);
     }
   }
 
-  function handleLockSelectChange(rosterId, row, val, selEl, col) {
+  function handleLockSelectChange(side, rosterId, row, val, selEl, col) {
+    const dispatch = (checked, slotVal, scoreVal, labelVal) => {
+      if (state.lockMode === "simulate") {
+        simulateSingleLock(side, row.player_id, checked, null, slotVal, selEl, false, scoreVal, labelVal);
+      } else {
+        persistAndReloadLock(rosterId, row.player_id, checked, null, slotVal, selEl, false, scoreVal, labelVal);
+      }
+    };
+
     if (col && col.key === "lock_game_value") {
       if (val === "__CUSTOM__") {
         const defaultTxt = row.locked_score != null
@@ -1064,74 +1577,24 @@
           return;
         }
         const rounded = Math.round(parsed * 10) / 10;
-        persistAndReloadLock(
-          rosterId,
-          row.player_id,
-          true,
-          null,
-          row.locked_slot || null,
-          selEl,
-          false,
-          rounded,
-          "Earlier Game"
-        );
+        dispatch(true, row.locked_slot || null, rounded, "Earlier Game");
         return;
       }
       if (val && val.includes("|")) {
         const idx = val.indexOf("|");
         const sc = Number(val.slice(0, idx));
         const lbl = val.slice(idx + 1);
-        persistAndReloadLock(
-          rosterId,
-          row.player_id,
-          true,
-          null,
-          row.locked_slot || null,
-          selEl,
-          false,
-          Number.isFinite(sc) ? sc : null,
-          lbl || "Earlier Game"
-        );
+        dispatch(true, row.locked_slot || null, Number.isFinite(sc) ? sc : null, lbl || "Earlier Game");
         return;
       }
-      persistAndReloadLock(
-        rosterId,
-        row.player_id,
-        Boolean(row.saved_locked),
-        null,
-        row.locked_slot || null,
-        selEl,
-        false,
-        null,
-        null
-      );
+      dispatch(Boolean(row.saved_locked), row.locked_slot || null, null, null);
       return;
     }
 
     if (val) {
-      persistAndReloadLock(
-        rosterId,
-        row.player_id,
-        true,
-        null,
-        val,
-        selEl,
-        false,
-        row.locked_score,
-        row.locked_game_label
-      );
+      dispatch(true, val, row.locked_score, row.locked_game_label);
     } else {
-      persistAndReloadLock(
-        rosterId,
-        row.player_id,
-        Boolean(row.saved_locked),
-        null,
-        null,
-        selEl,
-        false,
-        row.locked_score,
-        row.locked_game_label
-      );
+      dispatch(Boolean(row.saved_locked), null, row.locked_score, row.locked_game_label);
     }
   }
 
@@ -1143,7 +1606,7 @@
     const prevPillText = pill ? pill.textContent : "";
     const prevPillClass = pill ? pill.className : "win-pill hidden";
     if (pill) pill.textContent = "💾 Applying Plan...";
-    if (view) view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => { el.disabled = true; });
+    setLockControlsDisabled(view, true);
     const openStates = view ? [...view.querySelectorAll("details")].map((d) => d.open) : [];
 
     try {
@@ -1158,7 +1621,8 @@
         })),
       }, "/api/locks/batch");
       invalidateLockDependentCaches();
-      const key = `gameday:${state.leagueId}:${state.week}:${state.user}`;
+      resetSimulationState();
+      const key = _savedGameDayKey();
       const data = await apiPost("/api/matchup", {
         league_id: state.leagueId,
         week: state.week || null,
@@ -1167,33 +1631,20 @@
       });
       state.cache[key] = data;
       renderGameDay(data);
-      if (openStates.length && view) {
-        [...view.querySelectorAll("details")].forEach((d, i) => {
-          if (openStates[i]) d.open = true;
-        });
-      }
+      _restoreDetailsState(view, openStates);
       showToast(`Applied ${planLabel || "lock plan"} (${locksList.length} locks saved).`);
     } catch (err) {
       if (pill) {
         pill.textContent = prevPillText || "WIN —";
         pill.className = prevPillClass;
       }
-      const key = `gameday:${state.leagueId}:${state.week}:${state.user}`;
+      const key = _savedGameDayKey();
       if (view && state.cache[key]) renderGameDay(state.cache[key]);
       showErrorBanner(err.message, () => applyHolisticPlan(rosterId, locksList, planLabel));
       showToast(err.message, true);
     } finally {
       state.simBusy = false;
-      if (view) {
-        view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn").forEach((el) => {
-          if (IS_STATIC) {
-            el.disabled = true;
-            el.title = STATIC_LOCK_TIP;
-          } else if ((!el.title || !el.title.includes("Auto-locked")) && el.dataset.noOptions !== "1") {
-            el.disabled = false;
-          }
-        });
-      }
+      setLockControlsDisabled(view, false);
     }
   }
 
@@ -1229,6 +1680,7 @@
     const prevPillText = pill ? pill.textContent : "";
     const prevPillClass = pill ? pill.className : "win-pill hidden";
     if (pill) pill.textContent = "⏳ Clearing...";
+    setLockControlsDisabled(view, true);
     const openStates = view ? [...view.querySelectorAll("details")].map((d) => d.open) : [];
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 25000);
@@ -1238,7 +1690,8 @@
       if (!res.ok) throw new Error(await _parseFetchError(res));
       clearErrorBanner();
       invalidateLockDependentCaches();
-      const key = `gameday:${state.leagueId}:${state.week}:${state.user}`;
+      resetSimulationState();
+      const key = _savedGameDayKey();
       const data = await apiPost("/api/matchup", {
         league_id: state.leagueId,
         week: state.week || null,
@@ -1247,11 +1700,7 @@
       });
       state.cache[key] = data;
       renderGameDay(data);
-      if (openStates.length && view) {
-        [...view.querySelectorAll("details")].forEach((d, i) => {
-          if (openStates[i]) d.open = true;
-        });
-      }
+      _restoreDetailsState(view, openStates);
       showToast(`Cleared saved locks (${label}).`);
     } catch (err) {
       if (pill) {
@@ -1263,15 +1712,128 @@
     } finally {
       clearTimeout(timer);
       state.simBusy = false;
+      setLockControlsDisabled(view, false);
     }
+  }
+
+  function _renderSimWorkbenchBanner(simDelta, data) {
+    if (!simDelta || !simDelta.has_changes) return "";
+    const nChanges = Number(simDelta.n_changes || 0);
+    const wpB = simDelta.win_prob_before != null ? `${(simDelta.win_prob_before * 100).toFixed(1)}%` : "—";
+    const wpA = simDelta.win_prob_after != null ? `${(simDelta.win_prob_after * 100).toFixed(1)}%` : "—";
+    const rngB = (simDelta.win_prob_low_before != null && simDelta.win_prob_high_before != null)
+      ? `${Math.round(simDelta.win_prob_low_before * 100)}–${Math.round(simDelta.win_prob_high_before * 100)}%`
+      : null;
+    const rngA = (simDelta.win_prob_low_after != null && simDelta.win_prob_high_after != null)
+      ? `${Math.round(simDelta.win_prob_low_after * 100)}–${Math.round(simDelta.win_prob_high_after * 100)}%`
+      : null;
+
+    const cards = [
+      `
+        <div class="sim-delta-card">
+          <div class="sim-delta-lbl">Win Probability</div>
+          <div class="sim-delta-row">
+            <span class="sim-delta-vals">${wpB}<span class="sim-arrow">→</span>${wpA}</span>
+            ${_deltaPillHtml(simDelta.win_prob_delta_pct, 1, "%")}
+          </div>
+          ${(rngB && rngA) ? `<div class="sim-delta-sub">Range: ${rngB} → ${rngA}</div>` : ""}
+        </div>`,
+      `
+        <div class="sim-delta-card">
+          <div class="sim-delta-lbl">${escapeHtml(data.my.display_name)} EV</div>
+          <div class="sim-delta-row">
+            <span class="sim-delta-vals">${Number(simDelta.my_ev_before).toFixed(1)}<span class="sim-arrow">→</span>${Number(simDelta.my_ev_after).toFixed(1)}</span>
+            ${_deltaPillHtml(simDelta.my_ev_delta, 1)}
+          </div>
+          <div class="sim-delta-sub">P10–P90: ${Number(simDelta.my_p10_before).toFixed(0)}–${Number(simDelta.my_p90_before).toFixed(0)} → ${Number(simDelta.my_p10_after).toFixed(0)}–${Number(simDelta.my_p90_after).toFixed(0)}</div>
+        </div>`,
+      `
+        <div class="sim-delta-card">
+          <div class="sim-delta-lbl">Your Volatility (SD)</div>
+          <div class="sim-delta-row">
+            <span class="sim-delta-vals">${Number(simDelta.my_sd_before).toFixed(1)}<span class="sim-arrow">→</span>${Number(simDelta.my_sd_after).toFixed(1)}</span>
+            ${_deltaPillHtml(simDelta.my_sd_delta, 1, "", { mode: "sd" })}
+          </div>
+          <div class="sim-delta-sub">Lower SD = tighter locked floor</div>
+        </div>`,
+    ];
+
+    if (data.opp && simDelta.margin_before != null && simDelta.margin_after != null) {
+      cards.push(`
+        <div class="sim-delta-card">
+          <div class="sim-delta-lbl">Expected Margin</div>
+          <div class="sim-delta-row">
+            <span class="sim-delta-vals">${_fmtSigned(simDelta.margin_before, 1)}<span class="sim-arrow">→</span>${_fmtSigned(simDelta.margin_after, 1)}</span>
+            ${_deltaPillHtml(simDelta.margin_delta, 1)}
+          </div>
+          ${(simDelta.margin_sd_before != null && simDelta.margin_sd_after != null)
+            ? `<div class="sim-delta-sub">Margin SD: ±${Number(simDelta.margin_sd_before).toFixed(1)} → ±${Number(simDelta.margin_sd_after).toFixed(1)}</div>`
+            : ""}
+        </div>`);
+      cards.push(`
+        <div class="sim-delta-card">
+          <div class="sim-delta-lbl">${escapeHtml(data.opp.display_name)} EV</div>
+          <div class="sim-delta-row">
+            <span class="sim-delta-vals">${Number(simDelta.opp_ev_before).toFixed(1)}<span class="sim-arrow">→</span>${Number(simDelta.opp_ev_after).toFixed(1)}</span>
+            ${_deltaPillHtml(simDelta.opp_ev_delta, 1, "", { invert: true })}
+          </div>
+          <div class="sim-delta-sub">SD: ${Number(simDelta.opp_sd_before).toFixed(1)} → ${Number(simDelta.opp_sd_after).toFixed(1)}</div>
+        </div>`);
+    }
+
+    const changePills = (simDelta.changes || []).map((c) => {
+      const sideTag = c.side === "opp" ? "Opp · " : "";
+      let meta = "";
+      if (c.action === "unlock") {
+        meta = "Unlock";
+      } else {
+        const slotTxt = c.display_slot ? `→ ${c.display_slot}` : "";
+        const scoreTxt = c.display_score != null ? `(${Number(c.display_score).toFixed(1)})` : "";
+        const lblTxt = c.game_label ? ` ${c.game_label}` : "";
+        meta = `${c.action === "modify" ? "Update" : "Lock"} ${slotTxt} ${scoreTxt}${lblTxt}`.replace(/\s+/g, " ").trim();
+      }
+      return `
+        <span class="sim-change-pill">
+          <span>${escapeHtml(sideTag + c.player_name)}</span>
+          <span class="sim-ch-meta">${escapeHtml(meta)}</span>
+          <button type="button" class="sim-revert-chip-btn" data-side="${escapeHtml(c.side)}" data-pid="${escapeHtml(c.player_id)}" aria-label="Revert simulated change for ${escapeHtml(c.player_name)}" title="Revert ${escapeHtml(c.player_name)} to saved state">×</button>
+        </span>`;
+    }).join("");
+
+    return `
+      <div class="sim-workbench-banner" role="status" aria-live="polite">
+        <div class="sim-wb-head">
+          <div class="sim-wb-title-row">
+            <span class="badge badge-violet">🧪 SIMULATED — NOT SAVED</span>
+            <span class="sim-wb-title">What-If Impact (${nChanges} staged change${nChanges === 1 ? "" : "s"})</span>
+            <span class="sim-wb-sub">Nothing has been written to disk</span>
+          </div>
+          <div class="sim-wb-actions">
+            <button type="button" class="btn btn-sm btn-emerald" id="sim-commit-btn">💾 Save Simulated Locks (${nChanges})</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="sim-discard-btn">↩️ Discard &amp; Reset</button>
+          </div>
+        </div>
+        <div class="sim-delta-grid">${cards.join("")}</div>
+        <div class="sim-changes-list">
+          <span class="sim-changes-lbl">Staged:</span>
+          ${changePills}
+        </div>
+      </div>`;
   }
 
   function renderGameDay(data) {
     state.myRosterId = data.my_roster_id;
     state.oppRosterId = data.opp_roster_id;
-    state.myLocks = data.my_saved_locks || {};
-    state.oppLocks = data.opp_saved_locks || {};
-    mirrorLocksToStorage(data);
+    state.savedLockState = extractSavedLockBundle(data);
+    state.myLocks = state.savedLockState.myLocks;
+    state.oppLocks = state.savedLockState.oppLocks;
+    if (!data.is_simulated) {
+      mirrorLocksToStorage(data);
+    }
+
+    const isSimMode = state.lockMode === "simulate";
+    const simDelta = data.simulation_delta || null;
+    const isSimActive = Boolean(data.is_simulated && simDelta && simDelta.has_changes);
 
     updateTopbarFromMatchup(data);
     const view = document.getElementById("view-gameday");
@@ -1280,6 +1842,28 @@
 
     const mySavedCount = Object.values(state.myLocks).filter(Boolean).length;
     const oppSavedCount = Object.values(state.oppLocks).filter(Boolean).length;
+    const simChangesCount = isSimActive ? Number(simDelta.n_changes || 0) : 0;
+    const oppSimCount = isSimActive ? Number(simDelta.n_opp_changes || 0) : 0;
+
+    const lockModeBarHtml = `
+      <div class="lock-mode-bar${isSimMode ? " is-sim-mode" : ""}">
+        <div class="lock-mode-left">
+          <div class="segmented" role="group" aria-label="Lock interaction mode">
+            <button type="button" class="seg-btn lock-mode-btn${!isSimMode ? " active" : ""}" data-mode="save" aria-pressed="${!isSimMode ? "true" : "false"}">💾 Save Locks</button>
+            <button type="button" class="seg-btn lock-mode-btn${isSimMode ? " sim-active" : ""}" data-mode="simulate" aria-pressed="${isSimMode ? "true" : "false"}">🧪 Simulate (What-If)</button>
+          </div>
+          <span class="lock-mode-hint">${isSimMode
+            ? "Sandbox active — lock toggles, slots, games & plans preview Win% / EV / SD changes without saving."
+            : "Live save mode — changes persist to disk. Switch to Simulate or click 🧪 Simulate to test first."}</span>
+        </div>
+        <div class="lock-mode-right">
+          <span class="badge badge-cyan">💾 Saved Wk ${data.week}: ${mySavedCount} yours · ${oppSavedCount} opp</span>
+          ${isSimActive ? `<span class="badge badge-violet">🧪 ${simChangesCount} unsaved sim</span>` : ""}
+          ${(!isSimMode && mySavedCount) ? `<button type="button" class="btn btn-sm lock-clear-btn" id="clear-my-locks-btn">Clear My Locks (${mySavedCount})</button>` : ""}
+        </div>
+      </div>`;
+
+    const simBannerHtml = isSimActive ? _renderSimWorkbenchBanner(simDelta, data) : "";
 
     const holisticPlans = Array.isArray(data.holistic_plans) ? data.holistic_plans : [];
     const holisticMeta = data.holistic_meta || {};
@@ -1289,10 +1873,6 @@
         <div>
           <div class="section-title">Holistic Locking Approaches (Collision-Free Plans)</div>
           <div class="section-sub">${Number(holisticMeta.total_combos || 0)} feasible joint slot plans evaluated • resolves multi-player C/PF/F/G overlaps against opponent odds</div>
-        </div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span class="badge badge-cyan">💾 Saved Wk ${data.week}: ${mySavedCount} yours · ${oppSavedCount} opp</span>
-          ${mySavedCount ? `<button class="btn btn-sm lock-clear-btn" id="clear-my-locks-btn">Clear My Locks (${mySavedCount})</button>` : ""}
         </div>
       </div>
       <div class="plans-grid">
@@ -1306,7 +1886,12 @@
             : `<span class="muted" style="font-size:11.5px;">No new open locks (wait on all upcoming games)</span>`;
           const openTxt = (pl.open_slots || []).length ? pl.open_slots.join(", ") : "None";
           const actionHtml = pl.n_locks > 0
-            ? `<button class="btn btn-sm ${pl.is_recommended ? "btn-primary " : ""}apply-plan-btn" data-plan-idx="${idx}">💾 Apply Plan (Lock ${pl.n_locks})</button>`
+            ? (isSimMode
+              ? `<button type="button" class="btn btn-sm btn-sim sim-plan-btn" data-plan-idx="${idx}">🧪 Simulate Plan (Lock ${pl.n_locks})</button>`
+              : `<div class="plan-foot-btns">
+                  <button type="button" class="btn btn-sm ${pl.is_recommended ? "btn-primary " : ""}apply-plan-btn" data-plan-idx="${idx}">💾 Apply Plan (Lock ${pl.n_locks})</button>
+                  <button type="button" class="btn btn-sm btn-sim sim-plan-btn" data-plan-idx="${idx}">🧪 Simulate</button>
+                </div>`)
             : `<span class="badge badge-slate">Baseline (Wait on All)</span>`;
           return `
             <div class="plan-card ${escapeHtml(pl.tone || "cyan")}">
@@ -1359,8 +1944,8 @@
                   const lbl = o.is_best
                     ? `★ ${o.slot} · Flex ${o.flex_ev.toFixed(1)}${winTxt}`
                     : `${o.slot} · ${o.flex_ev_vs_best >= 0 ? "+" : ""}${o.flex_ev_vs_best.toFixed(1)} EV`;
-                  const tip = `Posture: ${d.slot_posture_label || "Balanced EV"} | Static EV ${o.static_ev.toFixed(1)}, Flex EV ${o.flex_ev.toFixed(1)}, P10 ${o.flex_p10.toFixed(1)}, P90 ${o.flex_p90.toFixed(1)}${o.bench_rescue_pct > 0 ? ` | Bench rescue ${o.bench_rescue_pct.toFixed(0)}%` : ""}`;
-                  return `<button class="slot-chip slot-chip-btn${o.is_best ? " best" : ""}" data-pid="${escapeHtml(d.player_id)}" data-slot="${escapeHtml(o.slot)}" title="${escapeHtml(tip)}">${escapeHtml(lbl)}</button>`;
+                  const tip = `${isSimMode ? "[Simulate Only] " : ""}Posture: ${d.slot_posture_label || "Balanced EV"} | Static EV ${o.static_ev.toFixed(1)}, Flex EV ${o.flex_ev.toFixed(1)}, P10 ${o.flex_p10.toFixed(1)}, P90 ${o.flex_p90.toFixed(1)}${o.bench_rescue_pct > 0 ? ` | Bench rescue ${o.bench_rescue_pct.toFixed(0)}%` : ""}`;
+                  return `<button type="button" class="slot-chip slot-chip-btn${o.is_best ? " best" : ""}" data-pid="${escapeHtml(d.player_id)}" data-slot="${escapeHtml(o.slot)}" title="${escapeHtml(tip)}">${escapeHtml(lbl)}</button>`;
                 }).join("")}
               </div>`
             : "";
@@ -1368,6 +1953,13 @@
           const btnText = bestSlot
             ? `💾 Lock at ${bestSlot} in Sleeper`
             : "💾 Mark Locked in Sleeper";
+          const simBtnText = bestSlot
+            ? `🧪 Simulate Lock at ${bestSlot}`
+            : "🧪 Simulate Lock";
+          const actionsHtml = isSimMode
+            ? `<button type="button" class="btn btn-sm btn-sim whatif-lock-btn" data-pid="${escapeHtml(d.player_id)}" data-slot="${escapeHtml(bestSlot)}">${escapeHtml(simBtnText)}</button>`
+            : `<button type="button" class="btn btn-sm sim-lock-btn" data-pid="${escapeHtml(d.player_id)}" data-slot="${escapeHtml(bestSlot)}">${escapeHtml(btnText)}</button>
+               <button type="button" class="btn btn-sm btn-sim whatif-lock-btn" data-pid="${escapeHtml(d.player_id)}" data-slot="${escapeHtml(bestSlot)}">🧪 Simulate</button>`;
           const planPrefix = d.holistic_action ? "Plan #1 · " : "";
           const stRec = d.standalone_recommendation ? String(d.standalone_recommendation) : "";
           const stCls = stRec === "LOCK" ? "badge-emerald" : "badge-amber";
@@ -1397,31 +1989,39 @@
               <div class="call-why">${d.why_html}</div>
               ${standaloneHtml}
               ${slotStrip}
-              <div class="call-actions">
-                <button class="btn btn-sm sim-lock-btn" data-pid="${escapeHtml(d.player_id)}" data-slot="${escapeHtml(bestSlot)}">
-                  ${escapeHtml(btnText)}
-                </button>
-              </div>
+              <div class="call-actions">${actionsHtml}</div>
             </div>`;
         }).join("")
       : `<div class="glass-card muted">No open post-game Lock/Pass decisions right now — upcoming schedule &amp; saved locks are shown below.</div>`;
 
+    const myEvDeltaHtml = isSimActive ? _deltaPillHtml(simDelta.my_ev_delta, 1) : "";
+    const mySdDeltaSub = isSimActive && simDelta.my_sd_delta != null
+      ? ` · SD ${_fmtSigned(simDelta.my_sd_delta, 1)}`
+      : "";
+    const oppEvDeltaHtml = (isSimActive && data.opp) ? _deltaPillHtml(simDelta.opp_ev_delta, 1, "", { invert: true }) : "";
+    const oppSdDeltaSub = (isSimActive && data.opp && simDelta.opp_sd_delta != null)
+      ? ` · SD ${_fmtSigned(simDelta.opp_sd_delta, 1)}`
+      : "";
+    const marginDeltaHtml = (isSimActive && margin !== null) ? _deltaPillHtml(simDelta.margin_delta, 1) : "";
+
     view.innerHTML = `
+      ${lockModeBarHtml}
+      ${simBannerHtml}
       <div class="hero-grid">
         <div class="glass-card gauge-card" id="gd-gauge"></div>
         <div class="kpi-card">
-          <div class="kpi-lbl">${escapeHtml(data.my.display_name)} Projected</div>
-          <div class="kpi-val kpi-cyan">${data.my.mean.toFixed(1)}</div>
-          <div class="kpi-sub">10th–90th: ${data.my.p10.toFixed(0)} – ${data.my.p90.toFixed(0)} (SD ${data.my.sd.toFixed(1)})</div>
+          <div class="kpi-lbl">${escapeHtml(data.my.display_name)} Projected${isSimActive ? " (Sim)" : ""}</div>
+          <div class="kpi-val kpi-cyan">${data.my.mean.toFixed(1)}${myEvDeltaHtml}</div>
+          <div class="kpi-sub">10th–90th: ${data.my.p10.toFixed(0)} – ${data.my.p90.toFixed(0)} (SD ${data.my.sd.toFixed(1)}${escapeHtml(mySdDeltaSub)})</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-lbl">${data.opp ? `${escapeHtml(data.opp.display_name)} Projected` : "Opponent"}</div>
-          <div class="kpi-val">${data.opp ? data.opp.mean.toFixed(1) : "—"}</div>
-          <div class="kpi-sub">${data.opp ? `10th–90th: ${data.opp.p10.toFixed(0)} – ${data.opp.p90.toFixed(0)} (SD ${data.opp.sd.toFixed(1)})` : "Bye week"}</div>
+          <div class="kpi-lbl">${data.opp ? `${escapeHtml(data.opp.display_name)} Projected${isSimActive ? " (Sim)" : ""}` : "Opponent"}</div>
+          <div class="kpi-val">${data.opp ? data.opp.mean.toFixed(1) : "—"}${oppEvDeltaHtml}</div>
+          <div class="kpi-sub">${data.opp ? `10th–90th: ${data.opp.p10.toFixed(0)} – ${data.opp.p90.toFixed(0)} (SD ${data.opp.sd.toFixed(1)}${escapeHtml(oppSdDeltaSub)})` : "Bye week"}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-lbl">Expected Margin</div>
-          <div class="kpi-val ${mCls}">${margin !== null ? `${margin >= 0 ? "+" : ""}${margin.toFixed(1)}` : "—"}</div>
+          <div class="kpi-lbl">Expected Margin${isSimActive ? " (Sim)" : ""}</div>
+          <div class="kpi-val ${mCls}">${margin !== null ? `${margin >= 0 ? "+" : ""}${margin.toFixed(1)}` : "—"}${marginDeltaHtml}</div>
           <div class="kpi-sub">Across 40,000 correlated game simulations</div>
         </div>
       </div>
@@ -1431,20 +2031,15 @@
       <div class="section-header">
         <div>
           <div class="section-title">Your Top Lock-In Calls Right Now</div>
-          <div class="section-sub">Reconciled with #1 Holistic Plan (collision-free slots) • Sleeper doesn't expose active-week lock flags, so saved locks persist across sessions</div>
+          <div class="section-sub">Reconciled with #1 Holistic Plan (collision-free slots) • ${isSimMode ? "Click any slot chip or Simulate button to test without saving" : "Sleeper doesn't expose active-week lock flags, so saved locks persist across sessions"}</div>
         </div>
-        ${!holisticPlans.length ? `
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="badge badge-cyan">💾 Saved Wk ${data.week}: ${mySavedCount} yours · ${oppSavedCount} opp</span>
-            ${mySavedCount ? `<button class="btn btn-sm lock-clear-btn" id="clear-my-locks-btn">Clear My Locks (${mySavedCount})</button>` : ""}
-          </div>` : ""}
       </div>
       <div class="calls-grid">${cardsHtml}</div>
 
       <div class="section-header">
         <div>
           <div class="section-title">Your Roster Lock-In Tracker &amp; Decision Matrix</div>
-          <div class="section-sub">Check "Lock?" and pick a "Lock Slot" (PG..UTIL or Auto) — bench &amp; new waiver adds cannot lock prior games</div>
+          <div class="section-sub">${isSimMode ? "SIMULATE MODE: Checking Lock? or picking Slot / Game previews changes without saving to disk" : "Check \"Lock?\" and pick a \"Lock Slot\" (PG..UTIL or Auto) — bench & new waiver adds cannot lock prior games"}</div>
         </div>
       </div>
       <div id="gd-matrix-table"></div>
@@ -1453,9 +2048,11 @@
         <div class="section-header" style="margin-top:18px;">
           <div>
             <div class="section-title">Opponent Lock-In Tracker (${escapeHtml(data.opp.display_name)})</div>
-            <div class="section-sub">Mark locked opponent players &amp; their slot to tighten Win Odds, Uncertainty Range &amp; your Win% Cutoffs</div>
+            <div class="section-sub">${isSimMode ? "SIMULATE MODE: Toggle opponent locks to test their impact without saving" : "Mark locked opponent players & their slot to tighten Win Odds, Uncertainty Range & your Win% Cutoffs"}</div>
           </div>
-          ${oppSavedCount ? `<button class="btn btn-sm lock-clear-btn" id="clear-opp-locks-btn">Clear Opp Locks (${oppSavedCount})</button>` : ""}
+          ${isSimMode
+            ? (oppSimCount > 0 ? `<button type="button" class="btn btn-sm btn-ghost lock-clear-btn" id="reset-opp-sim-btn">Reset Opp Sim (${oppSimCount})</button>` : "")
+            : (oppSavedCount ? `<button type="button" class="btn btn-sm lock-clear-btn" id="clear-opp-locks-btn">Clear Opp Locks (${oppSavedCount})</button>` : "")}
         </div>
         <div id="gd-opp-table"></div>
         <div class="chart-card"><div id="gd-dist-chart" class="chart-box"></div></div>
@@ -1472,7 +2069,19 @@
       ${renderMethodologyHtml("gameday")}
     `;
 
-    Charts.renderWinGauge("#gd-gauge", data.win_prob, data.win_prob_low, data.win_prob_high, data.margin_sd);
+    const gaugeTitle = isSimActive ? "Simulated Win Odds (Not Saved)" : "Matchup Win Odds & Uncertainty";
+    Charts.renderWinGauge("#gd-gauge", data.win_prob, data.win_prob_low, data.win_prob_high, data.margin_sd, gaugeTitle);
+    if (isSimActive && simDelta.win_prob_before != null && simDelta.win_prob_after != null) {
+      const gaugeEl = document.getElementById("gd-gauge");
+      if (gaugeEl) {
+        const sub = document.createElement("div");
+        sub.className = "gauge-sd-sub";
+        sub.style.color = "#DDD6FE";
+        sub.style.marginTop = "4px";
+        sub.textContent = `Base: ${(simDelta.win_prob_before * 100).toFixed(1)}% → ${(simDelta.win_prob_after * 100).toFixed(1)}% (${_fmtSigned(simDelta.win_prob_delta_pct, 1, "%")})`;
+        gaugeEl.appendChild(sub);
+      }
+    }
     if (data.opp) {
       Charts.plotMatchupDist("gd-dist-chart", data);
       if (data.win_trajectory) {
@@ -1481,9 +2090,69 @@
       }
     }
 
-    view.querySelectorAll(".sim-lock-btn, .slot-chip-btn").forEach((btn) => {
+    view.querySelectorAll(".lock-mode-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (state.simBusy) return;
+        const targetMode = btn.dataset.mode;
+        if (targetMode === state.lockMode) return;
+        if (targetMode === "simulate") {
+          state.lockMode = "simulate";
+          state.simDraft = cloneLockBundle(state.savedLockState);
+          const openStates = [...view.querySelectorAll("details")].map((d) => d.open);
+          const base = state.simMatchupData || state.cache[_savedGameDayKey()];
+          if (base) {
+            renderGameDay(base);
+            _restoreDetailsState(view, openStates);
+          }
+        } else {
+          if (isSimActive) {
+            discardSimulation(true);
+          } else {
+            state.lockMode = "save";
+            state.simDraft = null;
+            state.simMatchupData = null;
+            const openStates = [...view.querySelectorAll("details")].map((d) => d.open);
+            const base = state.cache[_savedGameDayKey()];
+            if (base) {
+              renderGameDay(base);
+              _restoreDetailsState(view, openStates);
+            }
+          }
+        }
+      });
+    });
+
+    const simCommitBtn = document.getElementById("sim-commit-btn");
+    if (simCommitBtn) {
+      simCommitBtn.addEventListener("click", () => commitSimulatedLocks());
+    }
+    const simDiscardBtn = document.getElementById("sim-discard-btn");
+    if (simDiscardBtn) {
+      simDiscardBtn.addEventListener("click", () => discardSimulation(true));
+    }
+    view.querySelectorAll(".sim-revert-chip-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        revertSingleSimChange(btn.dataset.side || "my", btn.dataset.pid);
+      });
+    });
+
+    view.querySelectorAll(".sim-lock-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         persistAndReloadLock(state.myRosterId, btn.dataset.pid, true, null, btn.dataset.slot || null, null);
+      });
+    });
+    view.querySelectorAll(".whatif-lock-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        simulateSingleLock("my", btn.dataset.pid, true, null, btn.dataset.slot || null, null);
+      });
+    });
+    view.querySelectorAll(".slot-chip-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (state.lockMode === "simulate") {
+          simulateSingleLock("my", btn.dataset.pid, true, null, btn.dataset.slot || null, null);
+        } else {
+          persistAndReloadLock(state.myRosterId, btn.dataset.pid, true, null, btn.dataset.slot || null, null);
+        }
       });
     });
     view.querySelectorAll(".apply-plan-btn").forEach((btn) => {
@@ -1491,6 +2160,14 @@
         const pl = holisticPlans[Number(btn.dataset.planIdx)];
         if (pl && Array.isArray(pl.locks)) {
           applyHolisticPlan(state.myRosterId, pl.locks, pl.label);
+        }
+      });
+    });
+    view.querySelectorAll(".sim-plan-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pl = holisticPlans[Number(btn.dataset.planIdx)];
+        if (pl && Array.isArray(pl.locks)) {
+          simulateHolisticPlan(pl.locks, pl.label);
         }
       });
     });
@@ -1502,8 +2179,12 @@
     if (clearOppBtn) {
       clearOppBtn.addEventListener("click", () => clearSavedLocks(state.oppRosterId, data.opp.display_name));
     }
+    const resetOppSimBtn = document.getElementById("reset-opp-sim-btn");
+    if (resetOppSimBtn) {
+      resetOppSimBtn.addEventListener("click", () => resetOppSimulation());
+    }
     if (IS_STATIC) {
-      view.querySelectorAll(".sim-lock-btn, .slot-chip-btn, .apply-plan-btn, .lock-clear-btn").forEach((el) => {
+      view.querySelectorAll(".sim-lock-btn, .whatif-lock-btn, .slot-chip-btn, .apply-plan-btn, .sim-plan-btn, .lock-clear-btn, .lock-mode-btn, #sim-commit-btn, #sim-discard-btn, .sim-revert-chip-btn").forEach((el) => {
         el.disabled = true;
         el.title = STATIC_LOCK_TIP;
       });
@@ -1514,8 +2195,8 @@
       rows: data.my_lock_rows || data.decisions || [],
       searchPlaceholder: "Filter player, slot, call...",
       columns: [
-        { key: "locked", label: "Lock?", type: "checkbox", disabledKey: "auto_locked", disabledAll: IS_STATIC, disabledTooltip: IS_STATIC ? STATIC_LOCK_TIP : null, help: "Check if locked in Sleeper (persists across reloads; AUTO rows locked by Sleeper rules)" },
-        { key: "lock_source", label: "State", type: "badge", help: "DONE = finished week (swappable for remaining-game players) • AUTO = entire week ended / earlier game locked • SAVED = locked by you • OPEN = playable" },
+        { key: "locked", label: "Lock?", type: "checkbox", disabledKey: "auto_locked", disabledAll: IS_STATIC, disabledTooltip: IS_STATIC ? STATIC_LOCK_TIP : null, help: "Check if locked in Sleeper (in Simulate mode, previews impact without saving; AUTO rows locked by Sleeper rules)" },
+        { key: "lock_source", label: "State", type: "badge", help: "SIM / SIM UNLOCK = unsaved What-If change • DONE = finished week (swappable) • AUTO = week ended / earlier game locked • SAVED = persisted on disk • OPEN = playable" },
         { key: "locked_slot", label: "Lock Slot", type: "select", optionsKey: "eligible_slots", autoLabelKey: "slot", disabledKey: "auto_locked", disabledAll: IS_STATIC, disabledTooltip: IS_STATIC ? STATIC_LOCK_TIP : null, sortable: false, help: "Choose exact starting slot (PG..UTIL) when locking, or leave Auto for optimal assignment" },
         {
           key: "lock_game_value",
@@ -1551,29 +2232,43 @@
       ],
       onCheckboxChange: (row, checked, cbEl) => {
         const explicitUnlock = !checked && Boolean(row.detected_earlier_lock);
-        persistAndReloadLock(
-          state.myRosterId,
-          row.player_id,
-          checked,
-          cbEl,
-          checked ? (row.locked_slot || null) : null,
-          null,
-          explicitUnlock,
-          checked ? row.locked_score : null,
-          checked ? row.locked_game_label : null
-        );
+        if (state.lockMode === "simulate") {
+          simulateSingleLock(
+            "my",
+            row.player_id,
+            checked,
+            cbEl,
+            checked ? (row.locked_slot || null) : null,
+            null,
+            explicitUnlock,
+            checked ? row.locked_score : null,
+            checked ? row.locked_game_label : null
+          );
+        } else {
+          persistAndReloadLock(
+            state.myRosterId,
+            row.player_id,
+            checked,
+            cbEl,
+            checked ? (row.locked_slot || null) : null,
+            null,
+            explicitUnlock,
+            checked ? row.locked_score : null,
+            checked ? row.locked_game_label : null
+          );
+        }
       },
       onSelectChange: (row, val, selEl, col) => {
-        handleLockSelectChange(state.myRosterId, row, val, selEl, col);
+        handleLockSelectChange("my", state.myRosterId, row, val, selEl, col);
       },
       legend: [
-        ["Lock? / State", "SAVED = persisted on disk • DONE = player finished week (swappable!) • AUTO = week over or locked earlier game • OPEN = live decision"],
+        ["Lock? / State", "SIM / SIM UNLOCK = unsaved What-If • SAVED = persisted on disk • DONE = finished week (swappable!) • AUTO = week over or earlier game locked • OPEN = live decision"],
         ["Lock Slot / Lock Game", "Pin a locked player to an exact slot (PG..UTIL) and/or pick an earlier game score from this week"],
         ["Cur", "Current week score eligible to lock (or locked FPTS)"],
         ["EV Cut vs Win% Cut", "Expected-value threshold vs H2H Win%-optimal threshold"],
         ["Win% Δ", "Matchup Win% swing from locking immediately"],
       ],
-      colorKey: "Blue → Emerald marks higher Cur/Pred; Emerald/Rose highlights Win% Δ; Green Lock Slot / Lock Game = pinned.",
+      colorKey: "Blue → Emerald marks higher Cur/Pred; Emerald/Rose highlights Win% Δ; Violet marks unsaved SIM rows; Green Lock Slot / Lock Game = pinned.",
     });
 
     if (data.opp) {
@@ -1582,8 +2277,8 @@
         rows: data.opp_lock_rows || [],
         searchPlaceholder: "Filter opponent player...",
         columns: [
-          { key: "locked", label: "Lock?", type: "checkbox", disabledKey: "auto_locked", disabledAll: IS_STATIC, disabledTooltip: IS_STATIC ? STATIC_LOCK_TIP : null, help: "Mark if opponent locked this player in Sleeper (updates Win Odds & Uncertainty Range)" },
-          { key: "lock_source", label: "State", type: "badge", help: "DONE = finished week (opponent can still swap) • AUTO = detected lock • SAVED = marked by you • OPEN / UPCOMING = unlocked" },
+          { key: "locked", label: "Lock?", type: "checkbox", disabledKey: "auto_locked", disabledAll: IS_STATIC, disabledTooltip: IS_STATIC ? STATIC_LOCK_TIP : null, help: "Mark if opponent locked this player in Sleeper (in Simulate mode, previews impact without saving)" },
+          { key: "lock_source", label: "State", type: "badge", help: "SIM / SIM UNLOCK = unsaved What-If • DONE = finished week (opponent can still swap) • AUTO = detected lock • SAVED = marked by you • OPEN / UPCOMING = unlocked" },
           { key: "locked_slot", label: "Lock Slot", type: "select", optionsKey: "eligible_slots", autoLabelKey: "slot", disabledKey: "auto_locked", disabledAll: IS_STATIC, disabledTooltip: IS_STATIC ? STATIC_LOCK_TIP : null, sortable: false, help: "Select opponent's exact locked slot (PG..UTIL) or leave Auto" },
           {
             key: "lock_game_value",
@@ -1614,25 +2309,39 @@
         ],
         onCheckboxChange: (row, checked, cbEl) => {
           const explicitUnlock = !checked && Boolean(row.detected_earlier_lock);
-          persistAndReloadLock(
-            state.oppRosterId,
-            row.player_id,
-            checked,
-            cbEl,
-            checked ? (row.locked_slot || null) : null,
-            null,
-            explicitUnlock,
-            checked ? row.locked_score : null,
-            checked ? row.locked_game_label : null
-          );
+          if (state.lockMode === "simulate") {
+            simulateSingleLock(
+              "opp",
+              row.player_id,
+              checked,
+              cbEl,
+              checked ? (row.locked_slot || null) : null,
+              null,
+              explicitUnlock,
+              checked ? row.locked_score : null,
+              checked ? row.locked_game_label : null
+            );
+          } else {
+            persistAndReloadLock(
+              state.oppRosterId,
+              row.player_id,
+              checked,
+              cbEl,
+              checked ? (row.locked_slot || null) : null,
+              null,
+              explicitUnlock,
+              checked ? row.locked_score : null,
+              checked ? row.locked_game_label : null
+            );
+          }
         },
         onSelectChange: (row, val, selEl, col) => {
-          handleLockSelectChange(state.oppRosterId, row, val, selEl, col);
+          handleLockSelectChange("opp", state.oppRosterId, row, val, selEl, col);
         },
         legend: [
           ["Lock? / Lock Slot / Lock Game (Opponent)", "Check when opponent locks a player, pick their slot and/or earlier game so remaining variance collapses to that exact score"],
         ],
-        colorKey: "Blue → Emerald highlights higher Opponent Cur, Next Pred & Slot EV.",
+        colorKey: "Blue → Emerald highlights higher Opponent Cur, Next Pred & Slot EV; Violet marks unsaved SIM rows.",
       });
     }
 
@@ -3529,6 +4238,7 @@
       state.user = e.target.value;
       state.tradeGiveA.clear();
       state.tradeGiveB.clear();
+      resetSimulationState();
       invalidateLockDependentCaches();
       initBootstrap()
         .then(() => loadTab(state.activeTab, true))
@@ -3542,6 +4252,7 @@
       const clamped = Math.max(1, Math.min(state.maxWeek || 26, Math.round(Number(targetWeek) || state.liveWeek || 1)));
       state.week = (state.liveWeek && clamped === state.liveWeek) ? 0 : clamped;
       state.cache = {};
+      resetSimulationState();
       state.guideDayIdx = 0;
       state.compareRosterIds = [];
 
@@ -3631,6 +4342,7 @@
       state.leagueId = lid;
       if (leagueChanged) state.user = null;
       state.cache = {};
+      resetSimulationState();
       settingsPop.classList.add("hidden");
       const afterBoot = leagueChanged ? initBootstrap() : Promise.resolve();
       afterBoot
@@ -3690,6 +4402,7 @@
       try {
         await apiPost(`/api/refresh?${qs({ league_id: state.leagueId })}`, {}, { timeoutMs: 90000 });
         state.cache = {};
+        resetSimulationState();
         await initBootstrap();
         await loadTab(state.activeTab, true);
         showToast("Live Sleeper & ESPN boxscores refreshed.");

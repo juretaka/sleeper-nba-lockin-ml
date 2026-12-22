@@ -372,6 +372,9 @@ class MatchupRequest(BaseModel):
     opp_locked_slots: dict[str, str] | None = None
     locked_scores: dict[str, float] | None = None
     opp_locked_scores: dict[str, float] | None = None
+    locked_game_labels: dict[str, str] | None = None
+    opp_locked_game_labels: dict[str, str] | None = None
+    simulate: bool = False
     slot_sims: int | None = None
 
 
@@ -533,6 +536,138 @@ def _compute_matchup_object(
         ),
     )
     return snap, wk_sched, my_team, opp_team, matchup, my_locks, opp_locks, my_slots, opp_slots
+
+
+def _resolve_matchup_odds(matchup_obj: dict[str, Any]) -> tuple[float | None, float | None, float | None, float | None, float | None]:
+    """Extract (win_prob, win_prob_low, win_prob_high, margin_mean, margin_sd) with odds fallback."""
+    wp = matchup_obj.get("win_prob")
+    wp_low = matchup_obj.get("win_prob_low")
+    wp_high = matchup_obj.get("win_prob_high")
+    margin_mean = matchup_obj.get("margin_mean")
+    margin_sd = matchup_obj.get("margin_sd")
+    my_res = matchup_obj.get("my")
+    opp_res = matchup_obj.get("opp")
+    if opp_res and wp is not None and (wp_low is None or wp_high is None or margin_sd is None):
+        odds_fb = _compute_matchup_odds(_canonical_eval_draws(my_res), _canonical_eval_draws(opp_res))
+        wp_low = odds_fb["win_prob_low"]
+        wp_high = odds_fb["win_prob_high"]
+        margin_sd = round(float(odds_fb["margin_sd"]), 1)
+    return wp, wp_low, wp_high, margin_mean, margin_sd
+
+
+def _norm_slot(val: Any) -> str | None:
+    if not isinstance(val, str):
+        return None
+    s = val.strip().upper()
+    return None if (not s or s == "AUTO") else s
+
+
+def _norm_score(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        v = float(val)
+    except (TypeError, ValueError):
+        return None
+    return round(v, 2) if math.isfinite(v) else None
+
+
+def _norm_label(val: Any) -> str | None:
+    if not isinstance(val, str):
+        return None
+    s = val.strip()
+    return s or None
+
+
+def _diff_lock_states(
+    eff_locks: dict[str, bool],
+    eff_slots: dict[str, str],
+    eff_scores: dict[str, float],
+    eff_labels: dict[str, str],
+    disk_locks: dict[str, bool],
+    disk_slots: dict[str, str],
+    disk_scores: dict[str, float],
+    disk_labels: dict[str, str],
+    res_obj: dict[str, Any] | None,
+    snap: Any,
+    side: str,
+    roster_id: int | None,
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Compute per-player diffs between simulated effective lock state and persisted disk state."""
+    all_pids = sorted(
+        set(eff_locks.keys())
+        | set(disk_locks.keys())
+        | set(eff_slots.keys())
+        | set(disk_slots.keys())
+        | set(eff_scores.keys())
+        | set(disk_scores.keys())
+        | set(eff_labels.keys())
+        | set(disk_labels.keys())
+    )
+    plans = res_obj.get("plans", {}) if res_obj else {}
+    changes: list[dict[str, Any]] = []
+    mod_map: dict[str, str] = {}
+
+    for pid in all_pids:
+        e_l = eff_locks.get(pid)
+        d_l = disk_locks.get(pid)
+        e_locked = e_l is True
+        d_locked = d_l is True
+        e_slot = _norm_slot(eff_slots.get(pid)) if e_locked else None
+        d_slot = _norm_slot(disk_slots.get(pid)) if d_locked else None
+        e_score = _norm_score(eff_scores.get(pid)) if e_locked else None
+        d_score = _norm_score(disk_scores.get(pid)) if d_locked else None
+        e_label = _norm_label(eff_labels.get(pid)) if (e_locked and e_score is not None) else None
+        d_label = _norm_label(disk_labels.get(pid)) if (d_locked and d_score is not None) else None
+
+        if (
+            e_l == d_l
+            and e_slot == d_slot
+            and e_score == d_score
+            and e_label == d_label
+        ):
+            continue
+
+        if e_locked and not d_locked:
+            action = "lock"
+        elif not e_locked and d_locked:
+            action = "unlock"
+        elif e_l is False and d_l is None:
+            action = "unlock"
+        else:
+            action = "modify"
+
+        plan = plans.get(pid)
+        if plan is not None:
+            p_name = str(plan.player_name)
+            disp_score = round(float(e_score if e_score is not None else plan.sleeper_score), 1)
+            eff_slot_disp = e_slot or str(plan.slot or "") or None
+        else:
+            p_info = snap.players_db.get(pid) if snap is not None else None
+            p_name = str(p_info.full_name) if p_info is not None else str(pid)
+            disp_score = round(float(e_score), 1) if e_score is not None else None
+            eff_slot_disp = e_slot
+
+        mod_map[pid] = action
+        changes.append(
+            {
+                "side": side,
+                "roster_id": roster_id,
+                "player_id": pid,
+                "player_name": p_name,
+                "action": action,
+                "slot": e_slot,
+                "display_slot": eff_slot_disp,
+                "score": round(float(e_score), 1) if e_score is not None else None,
+                "display_score": disp_score,
+                "game_label": e_label,
+                "prev_locked": d_l,
+                "prev_slot": d_slot,
+                "prev_score": round(float(d_score), 1) if d_score is not None else None,
+                "prev_game_label": d_label,
+            }
+        )
+    return changes, mod_map
 
 
 def create_app() -> FastAPI:
@@ -777,29 +912,171 @@ def create_app() -> FastAPI:
             req.slot_sims,
         )
         store = _get_lock_store(cfg)
-        my_scores_eff = (
-            {str(k): float(v) for k, v in req.locked_scores.items() if v is not None}
-            if req.locked_scores is not None
-            else store.get_roster_locked_scores(snap.league_id, snap.season, snap.week, my_team.roster_id)
+        disk_my_locks = store.get_roster_locks(snap.league_id, snap.season, snap.week, my_team.roster_id)
+        disk_opp_locks = (
+            store.get_roster_locks(snap.league_id, snap.season, snap.week, opp_team.roster_id)
+            if opp_team
+            else {}
         )
-        opp_scores_eff = (
-            {str(k): float(v) for k, v in req.opp_locked_scores.items() if v is not None}
-            if req.opp_locked_scores is not None
-            else (
-                store.get_roster_locked_scores(snap.league_id, snap.season, snap.week, opp_team.roster_id)
-                if opp_team
-                else {}
-            )
+        disk_my_slots = store.get_roster_locked_slots(snap.league_id, snap.season, snap.week, my_team.roster_id)
+        disk_opp_slots = (
+            store.get_roster_locked_slots(snap.league_id, snap.season, snap.week, opp_team.roster_id)
+            if opp_team
+            else {}
         )
-        my_labels_eff = store.get_roster_locked_game_labels(snap.league_id, snap.season, snap.week, my_team.roster_id)
-        opp_labels_eff = (
+        disk_my_scores = store.get_roster_locked_scores(snap.league_id, snap.season, snap.week, my_team.roster_id)
+        disk_opp_scores = (
+            store.get_roster_locked_scores(snap.league_id, snap.season, snap.week, opp_team.roster_id)
+            if opp_team
+            else {}
+        )
+        disk_my_labels = store.get_roster_locked_game_labels(snap.league_id, snap.season, snap.week, my_team.roster_id)
+        disk_opp_labels = (
             store.get_roster_locked_game_labels(snap.league_id, snap.season, snap.week, opp_team.roster_id)
             if opp_team
             else {}
         )
+
+        my_scores_eff = (
+            {str(k): float(v) for k, v in req.locked_scores.items() if v is not None}
+            if req.locked_scores is not None
+            else dict(disk_my_scores)
+        )
+        opp_scores_eff = (
+            {str(k): float(v) for k, v in req.opp_locked_scores.items() if v is not None}
+            if req.opp_locked_scores is not None
+            else dict(disk_opp_scores)
+        )
+        my_labels_eff = (
+            {str(k): str(v).strip() for k, v in req.locked_game_labels.items() if v is not None and str(v).strip()}
+            if req.locked_game_labels is not None
+            else dict(disk_my_labels)
+        )
+        opp_labels_eff = (
+            {str(k): str(v).strip() for k, v in req.opp_locked_game_labels.items() if v is not None and str(v).strip()}
+            if req.opp_locked_game_labels is not None
+            else dict(disk_opp_labels)
+        )
+
         my_res = matchup["my"]
         opp_res = matchup["opp"]
-        wp = matchup["win_prob"]
+        wp, wp_low, wp_high, margin_mean, margin_sd = _resolve_matchup_odds(matchup)
+
+        is_sim = bool(req.simulate)
+        my_sim_mod: dict[str, str] = {}
+        opp_sim_mod: dict[str, str] = {}
+        simulation_delta: dict[str, Any] | None = None
+        if is_sim:
+            my_changes, my_sim_mod = _diff_lock_states(
+                my_locks_eff, my_slots_eff, my_scores_eff, my_labels_eff,
+                disk_my_locks, disk_my_slots, disk_my_scores, disk_my_labels,
+                my_res, snap, "my", my_team.roster_id,
+            )
+            opp_changes, opp_sim_mod = (
+                _diff_lock_states(
+                    opp_locks_eff, opp_slots_eff, opp_scores_eff, opp_labels_eff,
+                    disk_opp_locks, disk_opp_slots, disk_opp_scores, disk_opp_labels,
+                    opp_res, snap, "opp", opp_team.roster_id,
+                )
+                if opp_team
+                else ([], {})
+            )
+            all_changes = my_changes + opp_changes
+            if all_changes:
+                _, _, _, _, base_matchup, _, _, _, _ = _compute_matchup_object(
+                    cfg, req.week, req.user, slot_sims=req.slot_sims
+                )
+            else:
+                base_matchup = matchup
+
+            base_my_res = base_matchup["my"]
+            base_opp_res = base_matchup["opp"]
+            b_wp, b_wp_low, b_wp_high, b_margin, b_margin_sd = _resolve_matchup_odds(base_matchup)
+
+            my_ev_b = round(float(base_my_res["mean"]), 1)
+            my_ev_a = round(float(my_res["mean"]), 1)
+            my_sd_b = round(float(base_my_res["sd"]), 1)
+            my_sd_a = round(float(my_res["sd"]), 1)
+            my_p10_b = round(float(base_my_res["p10"]), 1)
+            my_p10_a = round(float(my_res["p10"]), 1)
+            my_p90_b = round(float(base_my_res["p90"]), 1)
+            my_p90_a = round(float(my_res["p90"]), 1)
+
+            if opp_res and base_opp_res:
+                opp_ev_b = round(float(base_opp_res["mean"]), 1)
+                opp_ev_a = round(float(opp_res["mean"]), 1)
+                opp_ev_d: float | None = round(opp_ev_a - opp_ev_b, 1)
+                opp_sd_b = round(float(base_opp_res["sd"]), 1)
+                opp_sd_a = round(float(opp_res["sd"]), 1)
+                opp_sd_d: float | None = round(opp_sd_a - opp_sd_b, 1)
+                opp_p10_b = round(float(base_opp_res["p10"]), 1)
+                opp_p10_a = round(float(opp_res["p10"]), 1)
+                opp_p10_d: float | None = round(opp_p10_a - opp_p10_b, 1)
+                opp_p90_b = round(float(base_opp_res["p90"]), 1)
+                opp_p90_a = round(float(opp_res["p90"]), 1)
+                opp_p90_d: float | None = round(opp_p90_a - opp_p90_b, 1)
+            else:
+                opp_ev_b = opp_ev_a = opp_ev_d = None
+                opp_sd_b = opp_sd_a = opp_sd_d = None
+                opp_p10_b = opp_p10_a = opp_p10_d = None
+                opp_p90_b = opp_p90_a = opp_p90_d = None
+
+            m_b = round(float(b_margin), 1) if b_margin is not None else None
+            m_a = round(float(margin_mean), 1) if margin_mean is not None else None
+            m_d = round(m_a - m_b, 1) if (m_a is not None and m_b is not None) else None
+            msd_b = round(float(b_margin_sd), 1) if b_margin_sd is not None else None
+            msd_a = round(float(margin_sd), 1) if margin_sd is not None else None
+            msd_d = round(msd_a - msd_b, 1) if (msd_a is not None and msd_b is not None) else None
+            wp_d_pct = (
+                round((float(wp) - float(b_wp)) * 100.0, 1)
+                if (wp is not None and b_wp is not None)
+                else None
+            )
+
+            simulation_delta = {
+                "has_changes": bool(all_changes),
+                "n_changes": len(all_changes),
+                "n_my_changes": len(my_changes),
+                "n_opp_changes": len(opp_changes),
+                "win_prob_before": b_wp,
+                "win_prob_after": wp,
+                "win_prob_delta_pct": wp_d_pct,
+                "win_prob_low_before": b_wp_low,
+                "win_prob_high_before": b_wp_high,
+                "win_prob_low_after": wp_low,
+                "win_prob_high_after": wp_high,
+                "my_ev_before": my_ev_b,
+                "my_ev_after": my_ev_a,
+                "my_ev_delta": round(my_ev_a - my_ev_b, 1),
+                "my_sd_before": my_sd_b,
+                "my_sd_after": my_sd_a,
+                "my_sd_delta": round(my_sd_a - my_sd_b, 1),
+                "my_p10_before": my_p10_b,
+                "my_p10_after": my_p10_a,
+                "my_p10_delta": round(my_p10_a - my_p10_b, 1),
+                "my_p90_before": my_p90_b,
+                "my_p90_after": my_p90_a,
+                "my_p90_delta": round(my_p90_a - my_p90_b, 1),
+                "opp_ev_before": opp_ev_b,
+                "opp_ev_after": opp_ev_a,
+                "opp_ev_delta": opp_ev_d,
+                "opp_sd_before": opp_sd_b,
+                "opp_sd_after": opp_sd_a,
+                "opp_sd_delta": opp_sd_d,
+                "opp_p10_before": opp_p10_b,
+                "opp_p10_after": opp_p10_a,
+                "opp_p10_delta": opp_p10_d,
+                "opp_p90_before": opp_p90_b,
+                "opp_p90_after": opp_p90_a,
+                "opp_p90_delta": opp_p90_d,
+                "margin_before": m_b,
+                "margin_after": m_a,
+                "margin_delta": m_d,
+                "margin_sd_before": msd_b,
+                "margin_sd_after": msd_a,
+                "margin_sd_delta": msd_d,
+                "changes": all_changes,
+            }
 
         decisions_out = []
         for d in matchup["decisions"]:
@@ -831,6 +1108,7 @@ def create_app() -> FastAPI:
             saved_scores_map: dict[str, float],
             saved_labels_map: dict[str, str],
             is_mine: bool,
+            sim_mod_map: dict[str, str] | None = None,
         ) -> list[dict]:
             if not res_obj:
                 return []
@@ -853,7 +1131,11 @@ def create_app() -> FastAPI:
                 auto_locked = final_locked
                 saved_locked = bool(saved_map.get(pid) is True)
                 is_locked = bool(final_locked or detected_earlier or saved_locked)
-                if final_locked or detected_earlier:
+                sim_action = (sim_mod_map or {}).get(pid)
+                sim_modified = bool(sim_action)
+                if sim_modified:
+                    lock_source = "SIM" if saved_locked else "SIM UNLOCK"
+                elif final_locked or detected_earlier:
                     lock_source = "AUTO"
                 elif saved_locked:
                     lock_source = "SAVED"
@@ -970,6 +1252,8 @@ def create_app() -> FastAPI:
                         "detected_earlier_lock": detected_earlier,
                         "saved_locked": saved_locked,
                         "lock_source": lock_source,
+                        "sim_modified": sim_modified,
+                        "sim_action": sim_action,
                         "current_score": cur_val,
                         "next_game": d["next_game"] if d else (next_g0["label"] if next_g0 else ("Done (Swappable)" if p.status == "WEEK_DONE" else "Week Complete")),
                         "next_pred": round(float(d["next_pred"]), 1) if d else (round(float(next_g0["mu"]), 1) if next_g0 else None),
@@ -996,10 +1280,10 @@ def create_app() -> FastAPI:
             return rows_out
 
         my_lock_rows = _build_lock_rows(
-            my_res, my_team, my_locks_eff, my_slots_eff, my_scores_eff, my_labels_eff, is_mine=True
+            my_res, my_team, my_locks_eff, my_slots_eff, my_scores_eff, my_labels_eff, is_mine=True, sim_mod_map=my_sim_mod
         )
         opp_lock_rows = _build_lock_rows(
-            opp_res, opp_team, opp_locks_eff, opp_slots_eff, opp_scores_eff, opp_labels_eff, is_mine=False
+            opp_res, opp_team, opp_locks_eff, opp_slots_eff, opp_scores_eff, opp_labels_eff, is_mine=False, sim_mod_map=opp_sim_mod
         )
 
         lineup_out = []
@@ -1019,15 +1303,6 @@ def create_app() -> FastAPI:
                 }
             )
 
-        wp_low = matchup.get("win_prob_low")
-        wp_high = matchup.get("win_prob_high")
-        margin_sd = matchup.get("margin_sd")
-        if opp_res and opp_team and wp is not None and (wp_low is None or wp_high is None or margin_sd is None):
-            odds_fb = _compute_matchup_odds(_canonical_eval_draws(my_res), _canonical_eval_draws(opp_res))
-            wp_low = odds_fb["win_prob_low"]
-            wp_high = odds_fb["win_prob_high"]
-            margin_sd = round(float(odds_fb["margin_sd"]), 1)
-
         return _sanitize(
             {
                 "league_id": snap.league_id,
@@ -1035,14 +1310,28 @@ def create_app() -> FastAPI:
                 "week": snap.week,
                 "my_roster_id": my_team.roster_id,
                 "opp_roster_id": opp_team.roster_id if opp_team else None,
-                "my_saved_locks": my_locks_eff,
-                "opp_saved_locks": opp_locks_eff,
-                "my_saved_slots": my_slots_eff,
-                "opp_saved_slots": opp_slots_eff,
+                "my_saved_locks": disk_my_locks if is_sim else my_locks_eff,
+                "opp_saved_locks": disk_opp_locks if is_sim else opp_locks_eff,
+                "my_saved_slots": disk_my_slots if is_sim else my_slots_eff,
+                "opp_saved_slots": disk_opp_slots if is_sim else opp_slots_eff,
+                "my_saved_scores": disk_my_scores if is_sim else my_scores_eff,
+                "opp_saved_scores": disk_opp_scores if is_sim else opp_scores_eff,
+                "my_saved_game_labels": disk_my_labels if is_sim else my_labels_eff,
+                "opp_saved_game_labels": disk_opp_labels if is_sim else opp_labels_eff,
+                "is_simulated": is_sim,
+                "simulation_delta": simulation_delta if is_sim else None,
+                "my_sim_locks": my_locks_eff if is_sim else None,
+                "opp_sim_locks": opp_locks_eff if is_sim else None,
+                "my_sim_slots": my_slots_eff if is_sim else None,
+                "opp_sim_slots": opp_slots_eff if is_sim else None,
+                "my_sim_scores": my_scores_eff if is_sim else None,
+                "opp_sim_scores": opp_scores_eff if is_sim else None,
+                "my_sim_game_labels": my_labels_eff if is_sim else None,
+                "opp_sim_game_labels": opp_labels_eff if is_sim else None,
                 "win_prob": wp,
                 "win_prob_low": wp_low,
                 "win_prob_high": wp_high,
-                "margin_mean": matchup["margin_mean"],
+                "margin_mean": margin_mean,
                 "margin_sd": margin_sd,
                 "win_trajectory": matchup.get("win_trajectory"),
                 "my": {

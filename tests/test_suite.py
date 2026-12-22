@@ -1900,6 +1900,150 @@ def test_api_put_earlier_game_lock_updates_matchup_row(monkeypatch, tmp_path):
     assert [o["label"] for o in row["game_options"]] == ["12/14 @ UTA (28.0)", "12/16 vs LAL (35.5)", "Custom FPTS..."]
 
 
+def test_api_matchup_simulate_calculates_deltas_without_saving_locks(monkeypatch, tmp_path):
+    import pytest
+    from fastapi.testclient import TestClient
+
+    from sleeper_lockin.config import load_config
+    from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
+    from sleeper_lockin.lock_store import LockStateStore
+    from sleeper_lockin.model import LockInHybridModel
+    from sleeper_lockin.web import server
+
+    cfg = load_config()
+    if not cfg.model_path.exists():
+        pytest.skip("model_v6 artifact not present")
+    model = LockInHybridModel.load(cfg.model_path)
+
+    store = LockStateStore(tmp_path / "lock_states_sim.json")
+    players_db = {
+        "melo": PlayerInfo("melo", "LaMelo Ball", "lamelo ball", "MIN", ("PG", "SG"), None, "ACT"),
+        "opp1": PlayerInfo("opp1", "Opp Guard", "opp guard", "LAL", ("PG", "SG"), None, "ACT"),
+    }
+    team_a = TeamState(2, "u2", "jiraka", 5, 3, 0, 1200.0, 1100.0, ["melo"], ["melo"], [], {"melo": 35.5}, 1, 35.5)
+    team_b = TeamState(4, "u4", "opp", 6, 2, 0, 1250.0, 1120.0, ["opp1"], ["opp1"], [], {"opp1": 22.0}, 1, 22.0)
+    snap = LeagueSnapshot(
+        league_id="L_SIM",
+        league_name="Sim League",
+        season="2026",
+        week=9,
+        season_start_date="2026-10-20",
+        playoff_week_start=22,
+        playoff_teams=6,
+        num_teams=2,
+        roster_positions=["PG", "UTIL", "BN"],
+        scoring_settings={"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5},
+        teams={2: team_a, 4: team_b},
+        players_db=players_db,
+        rostered_ids={"melo", "opp1"},
+        free_agent_ids=[],
+        injured_out_keys_by_team={},
+        live_week=9,
+    )
+    hist_df = pd.DataFrame([
+        {"game_id": "g1", "game_date": "2026-12-14", "season": 2026, "player_id": "melo", "player_name": "LaMelo Ball", "player_key": "lamelo ball", "team": "MIN", "opponent": "UTA", "home": 0.0, "minutes": 30, "pts": 29, "reb": 4, "ast": 7, "stl": 0, "blk": 0, "fg3m": 7, "tov": 1, "fgm": 10, "fga": 20, "ftm": 2, "fta": 2, "pos_bucket": "G", "starter": 1, "vegas_total": 225.0, "team_spread": -3.0},
+        {"game_id": "g2", "game_date": "2026-12-16", "season": 2026, "player_id": "melo", "player_name": "LaMelo Ball", "player_key": "lamelo ball", "team": "MIN", "opponent": "LAL", "home": 1.0, "minutes": 39, "pts": 22, "reb": 5, "ast": 17, "stl": 1, "blk": 0, "fg3m": 5, "tov": 3, "fgm": 8, "fga": 18, "ftm": 1, "fta": 2, "pos_bucket": "G", "starter": 1, "vegas_total": 224.0, "team_spread": -2.0},
+        {"game_id": "go1", "game_date": "2026-12-14", "season": 2026, "player_id": "opp1", "player_name": "Opp Guard", "player_key": "opp guard", "team": "LAL", "opponent": "MIN", "home": 1.0, "minutes": 31, "pts": 18, "reb": 4, "ast": 6, "stl": 1, "blk": 0, "fg3m": 2, "tov": 2, "fgm": 7, "fga": 15, "ftm": 2, "fta": 2, "pos_bucket": "G", "starter": 1, "vegas_total": 224.0, "team_spread": 2.0},
+    ])
+    wk_sched = pd.DataFrame([
+        {"game_id": "g1", "game_date": pd.Timestamp("2026-12-14"), "team": "MIN", "opponent": "UTA", "home": 0.0, "completed": True, "is_nba_cup": False, "vegas_total": 225.0, "team_spread": -3.0},
+        {"game_id": "g2", "game_date": pd.Timestamp("2026-12-16"), "team": "MIN", "opponent": "LAL", "home": 1.0, "completed": True, "is_nba_cup": False, "vegas_total": 224.0, "team_spread": -2.0},
+        {"game_id": "g4", "game_date": pd.Timestamp("2026-12-18"), "team": "MIN", "opponent": "LAL", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 226.0, "team_spread": -2.0},
+        {"game_id": "g5", "game_date": pd.Timestamp("2026-12-18"), "team": "LAL", "opponent": "MIN", "home": 0.0, "completed": False, "is_nba_cup": False, "vegas_total": 226.0, "team_spread": 2.0},
+    ])
+    monkeypatch.setattr(server, "_get_lock_store", lambda c: store)
+    monkeypatch.setattr(server, "_load_snapshot_bundles", lambda c, w: (snap, wk_sched, pd.DataFrame(), pd.DataFrame(), "2027-03-15", "2027-04-04"))
+    monkeypatch.setattr(server, "_load_model_cached", lambda c: model)
+    monkeypatch.setattr(server, "_load_logs_cached", lambda c: hist_df)
+
+    client = TestClient(server.app)
+    assert store.get_week_locks("L_SIM", "2026", 9) == {}
+
+    r_base = client.post("/api/matchup", json={"league_id": "L_SIM", "week": 9, "user": "jiraka"})
+    assert r_base.status_code == 200
+    base = r_base.json()
+    assert base["is_simulated"] is False
+    assert base["simulation_delta"] is None
+
+    # Simulate locking both my player (with slot + earlier-game score + label) and opponent player
+    r_sim = client.post(
+        "/api/matchup",
+        json={
+            "league_id": "L_SIM",
+            "week": 9,
+            "user": "jiraka",
+            "simulate": True,
+            "locked_overrides": {"melo": True},
+            "locked_slots": {"melo": "PG"},
+            "locked_scores": {"melo": 28.0},
+            "locked_game_labels": {"melo": "12/14 @ UTA"},
+            "opp_locked_overrides": {"opp1": True},
+            "opp_locked_slots": {"opp1": "PG"},
+        },
+    )
+    assert r_sim.status_code == 200
+    sim = r_sim.json()
+    assert sim["is_simulated"] is True
+    assert sim["my_saved_locks"] == {}
+    assert sim["opp_saved_locks"] == {}
+    assert sim["my_sim_locks"] == {"melo": True}
+    assert sim["opp_sim_locks"] == {"opp1": True}
+    assert store.get_week_locks("L_SIM", "2026", 9) == {}
+
+    sd = sim["simulation_delta"]
+    assert sd["has_changes"] is True
+    assert sd["n_changes"] == 2
+    assert sd["n_my_changes"] == 1
+    assert sd["n_opp_changes"] == 1
+    assert round(sd["my_ev_after"] - sd["my_ev_before"], 1) == sd["my_ev_delta"]
+    assert round(sd["my_sd_after"] - sd["my_sd_before"], 1) == sd["my_sd_delta"]
+    assert round(sd["my_p10_after"] - sd["my_p10_before"], 1) == sd["my_p10_delta"]
+    assert round(sd["my_p90_after"] - sd["my_p90_before"], 1) == sd["my_p90_delta"]
+    assert round(sd["opp_ev_after"] - sd["opp_ev_before"], 1) == sd["opp_ev_delta"]
+    assert round(sd["margin_after"] - sd["margin_before"], 1) == sd["margin_delta"]
+    assert round(sd["margin_sd_after"] - sd["margin_sd_before"], 1) == sd["margin_sd_delta"]
+    assert sd["my_ev_after"] == 28.0
+    assert sd["opp_ev_after"] == 22.0
+    assert round((sd["win_prob_after"] - sd["win_prob_before"]) * 100.0, 1) == sd["win_prob_delta_pct"]
+
+    my_row = sim["my_lock_rows"][0]
+    assert my_row["lock_source"] == "SIM"
+    assert my_row["sim_modified"] is True
+    assert my_row["sim_action"] == "lock"
+    assert my_row["locked_score"] == 28.0
+    assert my_row["locked_game_label"] == "12/14 @ UTA"
+    assert my_row["ev_total"] == 28.0
+    opp_row = sim["opp_lock_rows"][0]
+    assert opp_row["lock_source"] == "SIM"
+    assert opp_row["sim_modified"] is True
+    assert opp_row["sim_action"] == "lock"
+
+    # Now persist a real lock on disk, then simulate unlocking it without modifying disk
+    store.set_player_lock("L_SIM", "2026", 9, 2, "melo", True, slot="PG", score=28.0, game_label="12/14 @ UTA")
+    r_unlock = client.post(
+        "/api/matchup",
+        json={
+            "league_id": "L_SIM",
+            "week": 9,
+            "user": "jiraka",
+            "simulate": True,
+            "locked_overrides": {},
+            "locked_slots": {},
+            "locked_scores": {},
+            "locked_game_labels": {},
+        },
+    )
+    assert r_unlock.status_code == 200
+    un = r_unlock.json()
+    assert un["is_simulated"] is True
+    assert un["my_saved_locks"] == {"melo": True}
+    u_row = un["my_lock_rows"][0]
+    assert u_row["lock_source"] == "SIM UNLOCK"
+    assert u_row["sim_modified"] is True
+    assert u_row["sim_action"] == "unlock"
+    assert store.get_roster_locks("L_SIM", "2026", 9, 2) == {"melo": True}
+
+
 def test_sleeper_week_player_stats_applies_flagrant_technical_and_bonuses(monkeypatch, tmp_path):
     from sleeper_lockin.data.sleeper import SleeperClient
 
