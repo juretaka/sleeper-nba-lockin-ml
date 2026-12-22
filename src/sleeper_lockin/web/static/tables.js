@@ -560,7 +560,8 @@
       } else {
         filtered.forEach((row) => {
           const tr = document.createElement("tr");
-          tr.className = row.sim_modified ? "st-tr st-tr-sim" : "st-tr";
+          tr.className = `st-tr${row.sim_modified ? " st-tr-sim" : ""}${row._dirty ? (row._dirtySim ? " st-row-sim-dirty" : " st-row-dirty") : ""}`;
+          if (row.player_id != null) tr.dataset.pid = String(row.player_id);
           activeCols.forEach((col) => {
             const td = document.createElement("td");
             const raw = row[col.key];
@@ -591,6 +592,7 @@
             } else if (col.type === "select") {
               const sel = document.createElement("select");
               sel.className = "st-cell-select";
+              sel.dataset.colKey = col.key;
               const autoLbl = col.autoTextKey
                 ? String(row[col.autoTextKey] || "—")
                 : (col.autoLabelKey && row[col.autoLabelKey]

@@ -1965,3 +1965,225 @@ html, body {
 .plan-foot { flex-wrap: wrap; }
 .plan-foot-btns { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 
+/* Staged Save & Recalculate / Pending What-If Edits */
+.smart-table tbody tr.st-tr.st-row-dirty td {
+  background-color: rgba(245, 158, 11, 0.10) !important;
+}
+.smart-table tbody tr.st-tr.st-row-dirty td:first-child,
+.smart-table tbody tr.st-tr.st-row-dirty td.st-pinned {
+  box-shadow: inset 3px 0 0 #F59E0B;
+}
+.smart-table tbody tr.st-tr.st-row-sim-dirty td {
+  background-color: rgba(139, 92, 246, 0.16) !important;
+}
+.smart-table tbody tr.st-tr.st-row-sim-dirty td:first-child,
+.smart-table tbody tr.st-tr.st-row-sim-dirty td.st-pinned {
+  box-shadow: inset 3px 0 0 #A78BFA;
+}
+.lock-save-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pending-locks-bar {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 55;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.96);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(12px);
+}
+.pending-locks-bar.is-sim {
+  border-color: rgba(167, 139, 250, 0.55);
+}
+.pending-locks-bar.hidden {
+  display: none;
+}
+.pending-locks-msg {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #FDE68A;
+}
+.pending-locks-bar.is-sim .pending-locks-msg {
+  color: #DDD6FE;
+}
+
+/* Simulation Comparison Tray & Expandable Scenario Table */
+.sim-compare-card {
+  margin: 12px 0 16px;
+  border: 1px solid rgba(139, 92, 246, 0.34);
+  background: rgba(15, 23, 42, 0.78);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.sim-compare-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+.sim-compare-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sim-compare-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #F1F5F9;
+}
+.sim-compare-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sim-compare-body.hidden {
+  display: none;
+}
+.sim-compare-table-wrap {
+  overflow-x: auto;
+}
+.sim-compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.2px;
+  font-variant-numeric: tabular-nums;
+}
+.sim-compare-table th {
+  text-align: left;
+  padding: 8px 10px;
+  font-size: 10.8px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  background: rgba(11, 17, 32, 0.55);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  white-space: nowrap;
+}
+.sim-compare-table th.num,
+.sim-compare-table td.num {
+  text-align: right;
+  white-space: nowrap;
+}
+.sim-compare-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.10);
+  color: var(--text-secondary);
+  vertical-align: middle;
+}
+.sim-cmp-row:hover {
+  background: rgba(139, 92, 246, 0.08);
+}
+.sim-cmp-row.is-viewing {
+  background: rgba(139, 92, 246, 0.14);
+}
+.sim-cmp-row.is-viewing td:first-child {
+  box-shadow: inset 3px 0 0 #A78BFA;
+}
+.sim-cmp-row.is-baseline.is-viewing td:first-child {
+  box-shadow: inset 3px 0 0 #38BDF8;
+}
+.sim-cmp-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sim-cmp-name {
+  font-weight: 600;
+  color: #F8FAFC;
+}
+.sim-cmp-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.sim-cmp-expand-btn,
+.sim-cmp-rename-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.6);
+  color: #CBD5E1;
+  border-radius: 5px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  font-size: 11px;
+  cursor: pointer;
+}
+.sim-cmp-expand-btn:hover,
+.sim-cmp-rename-btn:hover {
+  border-color: rgba(167, 139, 250, 0.6);
+  color: #F8FAFC;
+}
+.sim-cmp-sub {
+  display: block;
+  font-size: 10.6px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+.sim-cmp-win-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 4px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(16, 185, 129, 0.16);
+  color: #6EE7B7;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+}
+.sim-cmp-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+.sim-cmp-actions .btn-xs {
+  padding: 3px 7px;
+  font-size: 11px;
+  border-radius: 6px;
+}
+.sim-cmp-detail-row td {
+  background: rgba(11, 17, 32, 0.62);
+  padding: 9px 14px 10px 38px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+}
+.sim-cmp-detail-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  align-items: center;
+  font-size: 11.6px;
+}
+.sim-cmp-detail-lbl {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #94A3B8;
+  margin-right: 4px;
+}
+

@@ -203,9 +203,72 @@
       </div>`;
   }
 
-  function plotMatchupDist(elId, matchup) {
+  function plotMatchupDist(elId, matchup, overlayScenarios = []) {
     const el = document.getElementById(elId);
-    if (!el || !matchup.opp) return;
+    if (!el || !matchup || !matchup.opp) return;
+    const overlays = Array.isArray(overlayScenarios) ? overlayScenarios.filter((s) => s && Array.isArray(s.draws) && s.draws.length > 0) : [];
+
+    if (overlays.length > 0 && global.Plotly) {
+      const allPts = [...(matchup.opp.draws || [])];
+      overlays.forEach((s) => allPts.push(...s.draws));
+      const cleanPts = allPts.map(Number).filter(Number.isFinite);
+      const minX = cleanPts.length ? Math.min(...cleanPts) - 10 : 120;
+      const maxX = cleanPts.length ? Math.max(...cleanPts) + 10 : 280;
+      const cOpp = computeDensityCurve(matchup.opp.draws, minX, maxX);
+      const traces = [
+        {
+          x: cOpp.x,
+          y: cOpp.y,
+          type: "scatter",
+          mode: "lines",
+          fill: "tozeroy",
+          fillcolor: "rgba(249, 115, 22, 0.10)",
+          line: { color: "#F97316", width: 2.0, dash: "dot", shape: "spline" },
+          name: `${matchup.opp.display_name} (${Number(matchup.opp.mean).toFixed(1)})`,
+          hovertemplate: "%{fullData.name}<br>Score: %{x:.1f} FPTS<br>Density: %{y:.2f}%<extra></extra>",
+        },
+      ];
+      const shapes = [
+        { type: "line", x0: matchup.opp.mean, x1: matchup.opp.mean, y0: 0, y1: 1, yref: "paper", line: { color: "#F97316", width: 1.4, dash: "dot" } },
+      ];
+      overlays.forEach((s) => {
+        const c = computeDensityCurve(s.draws, minX, maxX);
+        const col = s.color || "#38BDF8";
+        const wpTxt = s.winProbTxt ? `${s.winProbTxt} · ` : "";
+        traces.push({
+          x: c.x,
+          y: c.y,
+          type: "scatter",
+          mode: "lines",
+          fill: "tozeroy",
+          fillcolor: hexToRgba(col, s.isActive ? 0.16 : 0.08),
+          line: { color: col, width: s.isActive ? 3.0 : 2.2, shape: "spline" },
+          name: `${s.label} (${wpTxt}EV ${Number(s.mean).toFixed(1)})`,
+          hovertemplate: `${s.label}<br>Score: %{x:.1f} FPTS<br>Density: %{y:.2f}%<extra></extra>`,
+        });
+        shapes.push({
+          type: "line",
+          x0: s.mean,
+          x1: s.mean,
+          y0: 0,
+          y1: 1,
+          yref: "paper",
+          line: { color: col, width: s.isActive ? 2.0 : 1.4, dash: "dash" },
+        });
+      });
+      const layout = makeLayout({
+        title: { text: `Scenario Distribution Overlay (${overlays.length} Scenarios vs ${matchup.opp.display_name})`, font: { size: 14, color: "#F1F5F9" }, x: 0.02 },
+        xaxis: { type: "linear", title: "Final Weekly FPTS" },
+        yaxis: { type: "linear", title: "Probability Density (%)" },
+        height: 390,
+        margin: { t: 48, b: 96, l: 54, r: 18 },
+        legend: { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11.5 } },
+        shapes,
+      });
+      global.Plotly.newPlot(elId, traces, layout, PLOTLY_CFG);
+      return;
+    }
+
     const allPts = [...(matchup.my.draws || []), ...(matchup.opp.draws || [])].map(Number).filter(Number.isFinite);
     const minX = allPts.length ? Math.min(...allPts) - 10 : 120;
     const maxX = allPts.length ? Math.max(...allPts) + 10 : 280;
