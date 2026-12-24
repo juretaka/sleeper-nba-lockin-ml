@@ -2,12 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Sleeper NBA Lock-In Pro Suite</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./static/styles.css?v=0.7.9" />
+  <link rel="stylesheet" href="./static/styles.css?v=0.7.12" />
   <script src="./static/plotly.min.js" defer></script>
 </head>
 <body>
@@ -84,7 +84,7 @@
         <div class="topbar-controls">
           <label class="ctrl-group" title="Select Team">
             <span class="ctrl-lbl">Team</span>
-            <select id="user-select" class="ctrl-select"></select>
+            <select id="user-select" class="ctrl-select" aria-label="Select Team"></select>
           </label>
           <div class="ctrl-group week-ctrl" title="Switch fantasy week">
             <span class="ctrl-lbl">Week</span>
@@ -93,7 +93,7 @@
             <button id="week-next-btn" class="week-step-btn" type="button" title="Next week" aria-label="Next week">›</button>
           </div>
           <div class="popover-wrap">
-            <button id="settings-btn" class="btn btn-ghost" title="League ID & Simulation Settings">⚙️ Settings</button>
+            <button id="settings-btn" class="btn btn-ghost" title="League ID & Simulation Settings" aria-label="League and Simulation Settings"><span class="btn-ic" aria-hidden="true">⚙️</span><span class="btn-lbl">Settings</span></button>
             <div id="settings-popover" class="popover hidden">
               <div class="popover-title">Suite Settings</div>
               <label class="field-lbl" for="league-id-input">Sleeper League ID</label>
@@ -112,12 +112,24 @@
               </div>
             </div>
           </div>
-          <button id="refresh-btn" class="btn btn-primary">
+          <button id="refresh-btn" class="btn btn-primary" aria-label="Refresh Data">
             <span id="refresh-spin" class="btn-ic">🔄</span>
-            <span>Refresh Data</span>
+            <span class="btn-lbl">Refresh Data</span>
           </button>
         </div>
       </header>
+
+      <nav id="mobile-tab-strip" class="mobile-tab-strip" aria-label="Quick Tab Navigation">
+        <button type="button" class="mobile-tab-pill active" data-tab="gameday">🎯 Game-Day</button>
+        <button type="button" class="mobile-tab-pill" data-tab="matchups">⚔️ Matchups</button>
+        <button type="button" class="mobile-tab-pill" data-tab="guide">📖 Guide</button>
+        <button type="button" class="mobile-tab-pill" data-tab="waivers">🌊 Waivers</button>
+        <button type="button" class="mobile-tab-pill" data-tab="trade">🔁 Trade</button>
+        <button type="button" class="mobile-tab-pill" data-tab="rankings">🏆 Rankings</button>
+        <button type="button" class="mobile-tab-pill" data-tab="history">📈 History</button>
+        <button type="button" class="mobile-tab-pill" data-tab="draft">📋 Draft</button>
+        <button type="button" class="mobile-tab-pill" data-tab="backtest">🧪 Model Lab</button>
+      </nav>
 
       <div id="static-mode-banner" class="static-banner hidden" role="status" aria-live="polite"></div>
 
@@ -164,8 +176,8 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script>window.LOCKIN_STATIC_MODE = true;</script>
-  <script src="./static/tables.js?v=0.7.9" defer></script>
-  <script src="./static/charts.js?v=0.7.10" defer></script>
-  <script src="./static/app.js?v=0.7.9" defer></script>
+  <script src="./static/tables.js?v=0.7.12" defer></script>
+  <script src="./static/charts.js?v=0.7.12" defer></script>
+  <script src="./static/app.js?v=0.7.12" defer></script>
 </body>
 </html>

@@ -156,61 +156,131 @@
   function computeSmartWidths(cols, rows, availPx) {
     const headerFont = "700 11px Inter, sans-serif";
     const numFont = "500 12.2px 'JetBrains Mono', monospace";
+    const subFont = "500 10.5px 'JetBrains Mono', monospace";
     const textFont = "500 12.5px Inter, sans-serif";
+    const badgeFont = "700 11px Inter, sans-serif";
     const sampleRows = rows.slice(0, 45);
 
     const specs = cols.map((col) => {
       if (col.type === "checkbox") {
-        return { min: 52, ideal: 56, max: 64, flex: 0 };
+        return {
+          min: col.minWidth || 44,
+          ideal: col.idealWidth || 48,
+          max: col.maxWidth || 58,
+          flex: col.flex ?? 0,
+        };
+      }
+      if (col.type === "lock_controls") {
+        return {
+          min: col.minWidth || 146,
+          ideal: col.idealWidth || 154,
+          max: col.maxWidth || 176,
+          flex: col.flex ?? 0.12,
+        };
       }
       if (col.type === "select") {
         return {
           min: col.minWidth || 92,
           ideal: col.idealWidth || 106,
           max: col.maxWidth || 128,
-          flex: 0,
+          flex: col.flex ?? 0,
         };
       }
-      const hdrW = measureTextPx(String(col.label || "").toUpperCase(), headerFont) + 32;
-      const cFont = (col.type === "num" || col.type === "pct" || col.type === "rank" || col.type === "code") ? numFont : textFont;
+      const hdrW = measureTextPx(String(col.label || "").toUpperCase(), headerFont) + 22;
+      const cFont = (col.type === "num" || col.type === "pct" || col.type === "rank" || col.type === "code")
+        ? numFont
+        : (col.type === "badge" ? badgeFont : textFont);
       let maxValW = 0;
+      let maxSubW = 0;
       for (const r of sampleRows) {
         let disp = formatCellValue(r[col.key], col, r);
+        if (col.type === "badge") disp = disp.toUpperCase();
         if (col.teamKey && r[col.teamKey]) disp += ` ${r[col.teamKey]} `;
         const w = measureTextPx(disp, cFont);
         if (w > maxValW) maxValW = w;
+        if ((col.type === "num" || col.type === "pct") && (col.subKey || typeof col.subFormat === "function")) {
+          const sv = typeof col.subFormat === "function" ? col.subFormat(r[col.subKey], r) : r[col.subKey];
+          if (sv !== null && sv !== undefined && sv !== "" && sv !== "—") {
+            const sw = measureTextPx(String(sv), subFont);
+            if (sw > maxSubW) maxSubW = sw;
+          }
+        }
       }
 
       if (col.type === "rank") {
-        const w = Math.max(54, Math.ceil(Math.max(hdrW, maxValW + 18)));
-        return { min: w, ideal: w, max: Math.max(w, 72), flex: 0 };
+        const w = Math.max(col.minWidth || 50, Math.ceil(Math.max(hdrW, maxValW + 18)));
+        return {
+          min: col.minWidth || w,
+          ideal: col.idealWidth || w,
+          max: col.maxWidth || Math.max(w, 72),
+          flex: col.flex ?? 0,
+        };
       }
       if (col.type === "code") {
-        const w = Math.max(54, Math.ceil(Math.max(hdrW, maxValW + 20)));
-        return { min: w, ideal: Math.min(w + 4, 110), max: 128, flex: 0.08 };
+        const w = Math.max(col.minWidth || 52, Math.ceil(Math.max(hdrW, maxValW + 20)));
+        return {
+          min: col.minWidth || w,
+          ideal: col.idealWidth || Math.min(w + 4, 110),
+          max: col.maxWidth || 128,
+          flex: col.flex ?? 0.08,
+        };
       }
       if (col.type === "num" || col.type === "pct") {
-        const w = Math.max(54, Math.ceil(Math.max(hdrW, maxValW + 22)));
-        return { min: w, ideal: Math.min(w + 6, 132), max: 165, flex: 0.12 };
+        const cappedSubW = Math.min(maxSubW, 74);
+        const w = Math.max(col.minWidth || 54, Math.ceil(Math.max(hdrW, maxValW + 20, cappedSubW + 18)));
+        return {
+          min: col.minWidth || Math.min(w, 68),
+          ideal: col.idealWidth || Math.min(w + 4, 132),
+          max: col.maxWidth || 165,
+          flex: col.flex ?? 0.12,
+        };
       }
       if (col.type === "bar") {
-        const w = Math.max(96, Math.ceil(Math.max(hdrW, maxValW + 64)));
-        return { min: 92, ideal: Math.min(w, 136), max: 170, flex: 0.20 };
+        const w = Math.max(col.minWidth || 96, Math.ceil(Math.max(hdrW, maxValW + 64)));
+        return {
+          min: col.minWidth || 92,
+          ideal: col.idealWidth || Math.min(w, 136),
+          max: col.maxWidth || 170,
+          flex: col.flex ?? 0.20,
+        };
       }
       if (col.type === "badge") {
-        const w = Math.max(68, Math.ceil(Math.max(hdrW, maxValW + 28)));
-        return { min: 64, ideal: Math.min(w, 165), max: 195, flex: 0.15 };
+        const w = Math.max(col.minWidth || 72, Math.ceil(Math.max(hdrW, maxValW + 26)));
+        return {
+          min: col.minWidth || Math.min(w, 96),
+          ideal: col.idealWidth || Math.min(w, 165),
+          max: col.maxWidth || 195,
+          flex: col.flex ?? 0.12,
+        };
       }
       if (col.type === "player" || col.pinned) {
-        const w = Math.max(158, Math.min(250, Math.ceil(Math.max(hdrW, maxValW + 30))));
-        return { min: 148, ideal: w, max: 360, flex: 1.0 };
+        if (availPx > 0 && availPx < 560) {
+          return { min: 110, ideal: 122, max: 138, flex: 0.3 };
+        }
+        const measured = Math.ceil(Math.max(hdrW, maxValW + 26));
+        const min = col.minWidth || 148;
+        const max = col.maxWidth || 300;
+        const ideal = col.idealWidth
+          ? Math.max(min, Math.min(col.idealWidth, Math.max(min, measured)))
+          : Math.max(min, Math.min(230, measured));
+        return { min, ideal, max, flex: col.flex ?? 0.9 };
       }
       if (col.type === "schedule") {
-        return { min: 185, ideal: 235, max: 380, flex: 1.5 };
+        return {
+          min: col.minWidth || 195,
+          ideal: col.idealWidth || 215,
+          max: col.maxWidth || 380,
+          flex: col.flex ?? 1.8,
+        };
       }
       // Flexible context/note column
-      const w = Math.max(96, Math.min(260, Math.ceil(Math.max(hdrW, maxValW + 22))));
-      return { min: 88, ideal: w, max: 480, flex: 1.35 };
+      const w = Math.max(col.minWidth || 92, Math.min(260, Math.ceil(Math.max(hdrW, maxValW + 22))));
+      return {
+        min: col.minWidth || 84,
+        ideal: col.idealWidth || w,
+        max: col.maxWidth || 480,
+        flex: col.flex ?? 1.35,
+      };
     });
 
     const sumIdeal = specs.reduce((acc, s) => acc + s.ideal, 0);
@@ -233,15 +303,60 @@
         if (used <= 0.5) break;
         remaining -= used;
       }
+    } else if (availPx >= 760 && sumIdeal > availPx) {
+      const sumMin = specs.reduce((acc, s) => acc + s.min, 0);
+      if (sumMin <= availPx - 2) {
+        const excess = sumIdeal - (availPx - 2);
+        const totalSlack = specs.reduce((acc, s) => acc + Math.max(0, s.ideal - s.min), 0);
+        if (totalSlack > 0) {
+          let trimmed = 0;
+          specs.forEach((s, i) => {
+            const slack = Math.max(0, s.ideal - s.min);
+            if (slack > 0) {
+              const cut = Math.min(slack, Math.floor((excess * slack) / totalSlack));
+              widths[i] = s.ideal - cut;
+              trimmed += cut;
+            }
+          });
+          // Trim remaining rounding pixels one by one from columns still above min
+          let rem = (sumIdeal - trimmed) - (availPx - 2);
+          for (let i = specs.length - 1; i >= 0 && rem > 0; i--) {
+            const canCut = widths[i] - specs[i].min;
+            if (canCut > 0) {
+              const take = Math.min(canCut, rem);
+              widths[i] -= take;
+              rem -= take;
+            }
+          }
+        }
+      }
     }
     return widths;
   }
 
-  // Tooltip controller bound cleanly once
+  // Tooltip controller bound cleanly once (supports hover + touch tap-to-toggle)
   let _ttEl = null;
+  let _ttPinnedTarget = null;
+  let _ttGlobalBound = false;
   function getTooltipEl() {
     if (!_ttEl) _ttEl = document.getElementById("floating-tooltip");
     return _ttEl;
+  }
+  function _ensureTooltipGlobalListeners() {
+    if (_ttGlobalBound) return;
+    _ttGlobalBound = true;
+    document.addEventListener("click", (e) => {
+      if (!_ttPinnedTarget) return;
+      if (_ttPinnedTarget.contains(e.target)) return;
+      _ttPinnedTarget = null;
+      hideTooltip();
+    });
+    window.addEventListener("scroll", () => {
+      if (_ttPinnedTarget) {
+        _ttPinnedTarget = null;
+        hideTooltip();
+      }
+    }, true);
   }
   function showTooltip(target, text) {
     const el = getTooltipEl();
@@ -266,6 +381,25 @@
     el.classList.remove("visible");
     el.setAttribute("aria-hidden", "true");
   }
+  function bindTooltip(el, text) {
+    if (!el || !text) return;
+    _ensureTooltipGlobalListeners();
+    el.addEventListener("mouseenter", () => showTooltip(el, text));
+    el.addEventListener("mouseleave", () => {
+      if (_ttPinnedTarget !== el) hideTooltip();
+    });
+    el.addEventListener("click", (e) => {
+      if (e.target && e.target.closest("input, select, button, a")) return;
+      e.stopPropagation();
+      if (_ttPinnedTarget === el) {
+        _ttPinnedTarget = null;
+        hideTooltip();
+      } else {
+        _ttPinnedTarget = el;
+        showTooltip(el, text);
+      }
+    });
+  }
 
   function renderSmartTable(opts) {
     const container = typeof opts.container === "string"
@@ -282,7 +416,9 @@
       sortKey: opts.defaultSort ? opts.defaultSort.key : null,
       sortAsc: opts.defaultSort ? Boolean(opts.defaultSort.asc) : true,
       filters: {},
+      quickFilterId: (Array.isArray(opts.quickFilters) && opts.quickFilters[0]) ? opts.quickFilters[0].id : null,
       manualWidths: {},
+      viewMode: opts.defaultViewMode || "auto",
     };
 
     if (opts.presets && opts.presets[state.presetIdx]) {
@@ -374,6 +510,37 @@
       tbRight.appendChild(lbl);
     }
 
+    let btnCards = null;
+    let btnTable = null;
+    if (opts.responsiveCards !== false) {
+      const vt = document.createElement("div");
+      vt.className = "st-view-toggle";
+      vt.setAttribute("role", "group");
+      vt.setAttribute("aria-label", "Display layout");
+
+      btnCards = document.createElement("button");
+      btnCards.type = "button";
+      btnCards.className = "st-view-btn";
+      btnCards.textContent = "Cards";
+      btnCards.addEventListener("click", () => {
+        state.viewMode = "cards";
+        drawTable();
+      });
+
+      btnTable = document.createElement("button");
+      btnTable.type = "button";
+      btnTable.className = "st-view-btn";
+      btnTable.textContent = "Table";
+      btnTable.addEventListener("click", () => {
+        state.viewMode = "table";
+        drawTable();
+      });
+
+      vt.appendChild(btnCards);
+      vt.appendChild(btnTable);
+      tbRight.appendChild(vt);
+    }
+
     const rowCountSpan = document.createElement("span");
     rowCountSpan.className = "st-row-count";
     tbRight.appendChild(rowCountSpan);
@@ -381,10 +548,22 @@
     toolbar.appendChild(tbLeft);
     toolbar.appendChild(tbRight);
 
+    let quickFilterBar = null;
+    if (Array.isArray(opts.quickFilters) && opts.quickFilters.length > 0) {
+      quickFilterBar = document.createElement("div");
+      quickFilterBar.className = "st-quick-filters";
+      quickFilterBar.setAttribute("role", "group");
+      quickFilterBar.setAttribute("aria-label", "Quick row filters");
+    }
+
     const scrollBox = document.createElement("div");
     scrollBox.className = "smart-table-scroll";
+    scrollBox.tabIndex = 0;
+    scrollBox.setAttribute("role", "region");
+    scrollBox.setAttribute("aria-label", opts.ariaLabel || opts.searchPlaceholder || "Interactive data table");
 
     shell.appendChild(toolbar);
+    if (quickFilterBar) shell.appendChild(quickFilterBar);
     shell.appendChild(scrollBox);
 
     if (Array.isArray(opts.legend) && opts.legend.length > 0) {
@@ -416,17 +595,219 @@
 
     container.appendChild(shell);
 
+    function _buildCheckbox(row, col, wrap = true) {
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.className = "st-checkbox";
+      cb.checked = Boolean(row[col.key]);
+      const isLockedOut = Boolean(col.disabledAll) || Boolean(col.disabledKey && row[col.disabledKey]);
+      if (isLockedOut) {
+        cb.disabled = true;
+        cb.title = col.disabledTooltip || "Auto-locked by Sleeper (week finished or earlier game locked)";
+      }
+      cb.addEventListener("change", () => {
+        if (typeof opts.onCheckboxChange === "function") {
+          opts.onCheckboxChange(row, cb.checked, cb);
+        }
+      });
+      if (!wrap) return cb;
+      const lbl = document.createElement("label");
+      lbl.className = "st-check-wrap";
+      lbl.title = cb.title || col.help || col.label || "Toggle lock";
+      lbl.appendChild(cb);
+      return lbl;
+    }
+
+    function _buildSelect(row, col) {
+      const raw = row[col.key];
+      const sel = document.createElement("select");
+      sel.className = "st-cell-select";
+      sel.dataset.colKey = col.key;
+      const autoLbl = col.autoTextKey
+        ? String(row[col.autoTextKey] || "—")
+        : (col.autoLabelKey && row[col.autoLabelKey]
+          ? `Auto (${row[col.autoLabelKey]})`
+          : "Auto");
+      const optAuto = document.createElement("option");
+      optAuto.value = "";
+      optAuto.textContent = autoLbl;
+      sel.appendChild(optAuto);
+
+      const optsList = Array.isArray(col.optionsKey ? row[col.optionsKey] : null)
+        ? row[col.optionsKey]
+        : [];
+      optsList.forEach((v) => {
+        const o = document.createElement("option");
+        if (v && typeof v === "object") {
+          o.value = String(v.value ?? "");
+          o.textContent = String(v.label ?? v.value ?? "");
+        } else {
+          o.value = String(v);
+          o.textContent = String(v);
+        }
+        sel.appendChild(o);
+      });
+
+      const curVal = raw ? String(raw) : "";
+      sel.value = curVal;
+      if (curVal) sel.classList.add("pinned-slot");
+      if (optsList.length === 0) sel.dataset.noOptions = "1";
+      if (Boolean(col.disabledAll) || (col.disabledKey && row[col.disabledKey]) || optsList.length === 0) {
+        sel.disabled = true;
+      }
+      sel.title = col.disabledTooltip
+        || (typeof col.titleFn === "function"
+          ? col.titleFn(row, curVal)
+          : (curVal
+            ? `Locked in ${curVal} slot (change or set Auto)`
+            : `Optimal slot: ${row[col.autoLabelKey] || "—"} (pick a slot to lock & pin)`));
+      sel.addEventListener("change", () => {
+        if (typeof opts.onSelectChange === "function") {
+          opts.onSelectChange(row, sel.value, sel, col);
+        }
+      });
+      return sel;
+    }
+
+    function _buildLockControls(row, col) {
+      const wrap = document.createElement("div");
+      wrap.className = "st-lock-ctrls-stack";
+      let slotSel = null;
+      if (col.slotCol) {
+        slotSel = _buildSelect(row, col.slotCol);
+      }
+      let gameSel = null;
+      if (col.gameCol) {
+        const gOpts = Array.isArray(col.gameCol.optionsKey ? row[col.gameCol.optionsKey] : null)
+          ? row[col.gameCol.optionsKey]
+          : [];
+        if (gOpts.length > 0 || Boolean(row[col.gameCol.key])) {
+          gameSel = _buildSelect(row, col.gameCol);
+        }
+      }
+      const noSlot = !slotSel || (slotSel.disabled && slotSel.dataset.noOptions === "1");
+      if (noSlot && !gameSel && !row.locked) {
+        const na = document.createElement("span");
+        na.className = "st-ctrl-na";
+        na.textContent = row.lock_source === "OUT" ? "Out" : "Bench / N/A";
+        wrap.appendChild(na);
+        return wrap;
+      }
+      if (slotSel) wrap.appendChild(slotSel);
+      if (gameSel) wrap.appendChild(gameSel);
+      return wrap;
+    }
+
+    function _buildBadge(row, col) {
+      const raw = row[col.key];
+      const txt = raw === null || raw === undefined || raw === "" ? "—" : String(raw);
+      const sp = document.createElement("span");
+      const tipTxt = col.tooltipKey && row[col.tooltipKey] ? String(row[col.tooltipKey]) : "";
+      sp.className = `badge ${badgeClassFor(txt)}${tipTxt ? " has-tip" : ""}`;
+      sp.textContent = txt;
+      if (tipTxt) {
+        bindTooltip(sp, tipTxt);
+      }
+      return sp;
+    }
+
+    function _buildSchedule(row, col, tipHost) {
+      const raw = row[col.key];
+      const games = Array.isArray(col.detailKey ? row[col.detailKey] : null) ? row[col.detailKey] : [];
+      const wrap = document.createElement("div");
+      wrap.className = "sched-pills-wrap";
+      if (games.length === 0) {
+        const sp = document.createElement("span");
+        sp.className = "sched-pill muted";
+        sp.textContent = raw ? String(raw) : "Week Complete";
+        wrap.appendChild(sp);
+      } else {
+        const curScore = row.current_score != null ? Number(row.current_score) : null;
+        games.forEach((g) => {
+          const chip = document.createElement("span");
+          const hasUpside = curScore !== null && Number(g.mu) > curScore + 0.5;
+          const beatsCut = curScore !== null && g.ev_cutoff != null && curScore >= Number(g.ev_cutoff);
+          chip.className = `sched-pill${hasUpside ? " upside" : (beatsCut ? " locked-tier" : "")}`;
+          const cutHtml = g.ev_cutoff != null ? `<span class="sched-g-cut">· Cut ${Number(g.ev_cutoff).toFixed(1)}</span>` : "";
+          chip.innerHTML = `<span class="sched-g-lbl">${escapeHtml(g.label)}</span><span class="sched-g-ev">${Number(g.mu).toFixed(1)}</span><span class="sched-g-rng">(${Number(g.q16).toFixed(0)}–${Number(g.q84).toFixed(0)})</span>${cutHtml}`;
+          wrap.appendChild(chip);
+        });
+      }
+      const tipTxt = col.tooltipKey && row[col.tooltipKey] ? String(row[col.tooltipKey]) : "";
+      if (tipTxt) {
+        wrap.classList.add("has-tip");
+        const host = tipHost || wrap;
+        bindTooltip(host, tipTxt);
+      }
+      return wrap;
+    }
+
+    function _buildPlayerHtml(row, col, includeSub = true) {
+      const raw = row[col.key];
+      const nameTxt = String(raw ?? "—");
+      const teamTxt = col.teamKey && row[col.teamKey] ? String(row[col.teamKey]) : "";
+      const injRaw = col.injuryKey && row[col.injuryKey] ? String(row[col.injuryKey]).trim() : "";
+      const showInj = injRaw && injRaw.toLowerCase() !== "healthy";
+      const injCls = /out|ir|sus/i.test(injRaw) ? "inj-pill out" : "inj-pill";
+      const injHtml = showInj ? `<span class="${injCls}">${escapeHtml(injRaw)}</span>` : "";
+      const mainHtml = `${escapeHtml(nameTxt)}${teamTxt ? `<span class="team-tag">${escapeHtml(teamTxt)}</span>` : ""}${injHtml}`;
+      if (!includeSub || (!col.slotTagKey && !col.subBadgeKey)) {
+        return mainHtml;
+      }
+      const slotTxt = col.slotTagKey && row[col.slotTagKey] ? String(row[col.slotTagKey]) : "";
+      const subBadgeTxt = col.subBadgeKey && row[col.subBadgeKey] ? String(row[col.subBadgeKey]) : "";
+      const subParts = [];
+      if (slotTxt) subParts.push(`<span class="st-slot-pill">${escapeHtml(slotTxt)}</span>`);
+      if (subBadgeTxt) subParts.push(`<span class="badge st-badge-xs ${badgeClassFor(subBadgeTxt)}">${escapeHtml(subBadgeTxt)}</span>`);
+      return `<div class="st-player-main">${mainHtml}</div>${subParts.length ? `<div class="st-player-sub">${subParts.join("")}</div>` : ""}`;
+    }
+
+    function _resolveViewMode() {
+      if (opts.responsiveCards === false) return "table";
+      if (state.viewMode === "cards" || state.viewMode === "table") return state.viewMode;
+      const w = shell.clientWidth || window.innerWidth || 1080;
+      return (window.innerWidth <= 760 || w <= 720) ? "cards" : "table";
+    }
+
+    let _lastEffMode = _resolveViewMode();
+
+    function _renderQuickFilters() {
+      if (!quickFilterBar || !Array.isArray(opts.quickFilters)) return;
+      quickFilterBar.innerHTML = "";
+      opts.quickFilters.forEach((qf, idx) => {
+        const cnt = typeof qf.fn === "function" ? state.rows.filter(qf.fn).length : state.rows.length;
+        if (idx > 0 && cnt === 0) return;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        const isActive = state.quickFilterId === qf.id;
+        btn.className = `st-qf-btn${isActive ? " active" : ""}`;
+        btn.setAttribute("aria-pressed", isActive ? "true" : "false");
+        btn.innerHTML = `<span>${escapeHtml(qf.label)}</span><span class="st-qf-cnt">${cnt}</span>`;
+        btn.addEventListener("click", () => {
+          state.quickFilterId = qf.id;
+          drawTable();
+        });
+        quickFilterBar.appendChild(btn);
+      });
+    }
+
     function drawTable() {
       const activeCols = state.allCols.filter((c) => !c.optional || state.showAllCols);
 
+      if (quickFilterBar) _renderQuickFilters();
+      const activeQf = (Array.isArray(opts.quickFilters) && state.quickFilterId)
+        ? opts.quickFilters.find((qf) => qf.id === state.quickFilterId)
+        : null;
+
       // Filter rows
       let filtered = state.rows.filter((r) => {
+        if (activeQf && typeof activeQf.fn === "function" && !activeQf.fn(r)) return false;
         for (const [fk, fv] of Object.entries(state.filters)) {
           if (fv && String(r[fk] ?? "") !== fv) return false;
         }
         if (state.search) {
           const hay = activeCols
-            .map((c) => `${r[c.key] ?? ""} ${c.teamKey ? (r[c.teamKey] ?? "") : ""}`)
+            .map((c) => `${r[c.key] ?? ""} ${c.teamKey ? (r[c.teamKey] ?? "") : ""} ${c.subBadgeKey ? (r[c.subBadgeKey] ?? "") : ""} ${c.slotTagKey ? (r[c.slotTagKey] ?? "") : ""}`)
             .join(" ")
             .toLowerCase();
           if (!hay.includes(state.search)) return false;
@@ -458,14 +839,127 @@
         statsMap[col.key] = { min, max, maxAbs };
       });
 
-      const availW = scrollBox.clientWidth || shell.clientWidth || 1080;
+      const effMode = _resolveViewMode();
+      _lastEffMode = effMode;
+      if (btnCards && btnTable) {
+        btnCards.classList.toggle("active", effMode === "cards");
+        btnCards.setAttribute("aria-pressed", effMode === "cards" ? "true" : "false");
+        btnTable.classList.toggle("active", effMode === "table");
+        btnTable.setAttribute("aria-pressed", effMode === "table" ? "true" : "false");
+      }
+      scrollBox.classList.toggle("cards-mode", effMode === "cards");
+
+      if (effMode === "cards") {
+        const wrap = document.createElement("div");
+        wrap.className = "st-cards-wrap";
+        if (filtered.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "muted";
+          empty.style.padding = "18px";
+          empty.style.textAlign = "center";
+          empty.textContent = "No matching rows.";
+          wrap.appendChild(empty);
+        } else if (typeof opts.cardRenderer === "function") {
+          const colByKey = {};
+          state.allCols.forEach((c) => {
+            colByKey[c.key] = c;
+            if (c.slotCol && c.slotCol.key) colByKey[c.slotCol.key] = c.slotCol;
+            if (c.gameCol && c.gameCol.key) colByKey[c.gameCol.key] = c.gameCol;
+            if (c.subBadgeKey && !colByKey[c.subBadgeKey]) {
+              colByKey[c.subBadgeKey] = { key: c.subBadgeKey, type: "badge" };
+            }
+          });
+          const helpers = {
+            escapeHtml,
+            badgeClassFor,
+            formatCellValue,
+            buildCheckbox: (r, k, wrapLbl = false) => _buildCheckbox(r, colByKey[k], wrapLbl),
+            buildSelect: (r, k) => _buildSelect(r, colByKey[k]),
+            buildBadge: (r, k) => _buildBadge(r, colByKey[k] || { key: k, type: "badge" }),
+            buildSchedule: (r, k) => _buildSchedule(r, colByKey[k]),
+            buildPlayerHtml: (r, k, includeSub = false) => _buildPlayerHtml(r, colByKey[k], includeSub),
+          };
+          filtered.forEach((row) => {
+            const card = opts.cardRenderer(row, helpers);
+            if (card) {
+              const extraCls = typeof opts.rowClassFn === "function" ? (opts.rowClassFn(row) || "") : "";
+              if (extraCls) {
+                extraCls.split(/\s+/).filter(Boolean).forEach((cls) => card.classList.add(cls));
+              }
+              wrap.appendChild(card);
+            }
+          });
+        } else {
+          const headCol = activeCols.find((c) => c.type === "player" || c.pinned) || activeCols[0];
+          filtered.forEach((row) => {
+            const extraCls = typeof opts.rowClassFn === "function" ? (opts.rowClassFn(row) || "") : "";
+            const card = document.createElement("div");
+            card.className = `st-mobile-card${extraCls ? ` ${extraCls}` : ""}${row.sim_modified ? " st-tr-sim" : ""}${row._dirty ? (row._dirtySim ? " st-row-sim-dirty" : " st-row-dirty") : ""}`;
+            if (row.player_id != null) card.dataset.pid = String(row.player_id);
+
+            if (headCol) {
+              const hd = document.createElement("div");
+              hd.className = "st-mc-head";
+              if (headCol.type === "player") {
+                hd.innerHTML = _buildPlayerHtml(row, headCol, true);
+              } else if (headCol.type === "badge") {
+                hd.appendChild(_buildBadge(row, headCol));
+              } else {
+                hd.textContent = formatCellValue(row[headCol.key], headCol, row);
+              }
+              card.appendChild(hd);
+            }
+
+            const grid = document.createElement("div");
+            grid.className = "st-mc-grid";
+            activeCols.forEach((col) => {
+              if (col === headCol) return;
+              const item = document.createElement("div");
+              item.className = `st-mc-item${col.type === "schedule" || col.type === "lock_controls" ? " full" : ""}`;
+              const lbl = document.createElement("div");
+              lbl.className = "st-mc-lbl";
+              lbl.textContent = col.label;
+              item.appendChild(lbl);
+
+              const val = document.createElement("div");
+              const isNum = col.type === "num" || col.type === "pct" || col.type === "bar" || col.type === "rank";
+              val.className = `st-mc-val${isNum ? " num" : ""}`;
+
+              if (col.type === "checkbox") {
+                val.appendChild(_buildCheckbox(row, col, true));
+              } else if (col.type === "select") {
+                val.appendChild(_buildSelect(row, col));
+              } else if (col.type === "lock_controls") {
+                val.appendChild(_buildLockControls(row, col));
+              } else if (col.type === "badge") {
+                val.appendChild(_buildBadge(row, col));
+              } else if (col.type === "schedule") {
+                val.appendChild(_buildSchedule(row, col));
+              } else {
+                val.textContent = formatCellValue(row[col.key], col, row);
+              }
+              item.appendChild(val);
+              grid.appendChild(item);
+            });
+            card.appendChild(grid);
+            wrap.appendChild(card);
+          });
+        }
+        scrollBox.innerHTML = "";
+        scrollBox.appendChild(wrap);
+        return;
+      }
+
+      const rawAvailW = scrollBox.clientWidth || shell.clientWidth || 1080;
+      const vScrollReserve = (rawAvailW >= 760 && filtered.length > 8) ? 17 : 0;
+      const availW = Math.max(200, rawAvailW - vScrollReserve);
       const computedWidths = computeSmartWidths(activeCols, filtered.length ? filtered : state.rows, availW);
       const colWidths = activeCols.map((c, idx) => state.manualWidths[c.key] || computedWidths[idx]);
 
       const table = document.createElement("table");
       table.className = "smart-table";
       const totalTableW = colWidths.reduce((a, b) => a + b, 0);
-      table.style.width = `${Math.max(totalTableW, availW)}px`;
+      table.style.width = totalTableW <= availW + 1 ? "100%" : `${totalTableW}px`;
 
       const colgroup = document.createElement("colgroup");
       colWidths.forEach((w) => {
@@ -481,7 +975,7 @@
       activeCols.forEach((col, colIdx) => {
         const th = document.createElement("th");
         const isNum = col.type === "num" || col.type === "pct" || col.type === "bar" || col.type === "rank";
-        th.className = `st-th${isNum ? " align-right" : (col.type === "checkbox" || col.type === "badge" || col.type === "select" ? " align-center" : "")}${col.pinned ? " st-pinned" : ""}`;
+        th.className = `st-th${isNum ? " align-right" : (col.type === "checkbox" || col.type === "badge" || col.type === "select" ? " align-center" : "")}${col.type === "checkbox" ? " check-cell" : ""}${col.type === "lock_controls" ? " lock-ctrls-cell" : ""}${col.pinned ? " st-pinned" : ""}`;
         const inner = document.createElement("span");
         inner.className = "st-th-inner";
         const lbl = document.createElement("span");
@@ -489,7 +983,7 @@
         lbl.textContent = col.label;
         inner.appendChild(lbl);
 
-        if (col.sortable !== false && col.type !== "checkbox") {
+        if (col.sortable !== false && col.type !== "checkbox" && col.type !== "lock_controls") {
           const arrow = document.createElement("span");
           arrow.className = "st-sort-arrow";
           if (state.sortKey === col.key) arrow.textContent = state.sortAsc ? "▲" : "▼";
@@ -559,14 +1053,15 @@
         tbody.appendChild(etr);
       } else {
         filtered.forEach((row) => {
+          const extraCls = typeof opts.rowClassFn === "function" ? (opts.rowClassFn(row) || "") : "";
           const tr = document.createElement("tr");
-          tr.className = `st-tr${row.sim_modified ? " st-tr-sim" : ""}${row._dirty ? (row._dirtySim ? " st-row-sim-dirty" : " st-row-dirty") : ""}`;
+          tr.className = `st-tr${extraCls ? ` ${extraCls}` : ""}${row.sim_modified ? " st-tr-sim" : ""}${row._dirty ? (row._dirtySim ? " st-row-sim-dirty" : " st-row-dirty") : ""}`;
           if (row.player_id != null) tr.dataset.pid = String(row.player_id);
           activeCols.forEach((col) => {
             const td = document.createElement("td");
             const raw = row[col.key];
             const isNum = col.type === "num" || col.type === "pct" || col.type === "bar" || col.type === "rank";
-            td.className = `st-td${isNum ? " num" : ""}${col.type === "checkbox" || col.type === "badge" || col.type === "select" ? " center" : ""}${col.type === "code" ? " code" : ""}${col.type === "player" ? " player-cell" : ""}${col.type === "schedule" ? " sched-cell" : ""}${col.pinned ? " st-pinned" : ""}`;
+            td.className = `st-td${isNum ? " num" : ""}${col.type === "checkbox" || col.type === "badge" || col.type === "select" ? " center" : ""}${col.type === "checkbox" ? " check-cell" : ""}${col.type === "badge" ? " badge-cell" : ""}${col.type === "lock_controls" ? " lock-ctrls-cell" : ""}${col.type === "code" ? " code" : ""}${col.type === "player" ? " player-cell" : ""}${col.type === "schedule" ? " sched-cell" : ""}${col.pinned ? " st-pinned" : ""}`;
 
             if (col.grad && raw !== null && raw !== undefined) {
               const css = computeGradientCss(raw, statsMap[col.key] || {}, col.grad);
@@ -574,80 +1069,13 @@
             }
 
             if (col.type === "checkbox") {
-              const cb = document.createElement("input");
-              cb.type = "checkbox";
-              cb.className = "st-checkbox";
-              cb.checked = Boolean(raw);
-              const isLockedOut = Boolean(col.disabledAll) || Boolean(col.disabledKey && row[col.disabledKey]);
-              if (isLockedOut) {
-                cb.disabled = true;
-                cb.title = col.disabledTooltip || "Auto-locked by Sleeper (week finished or earlier game locked)";
-              }
-              cb.addEventListener("change", () => {
-                if (typeof opts.onCheckboxChange === "function") {
-                  opts.onCheckboxChange(row, cb.checked, cb);
-                }
-              });
-              td.appendChild(cb);
+              td.appendChild(_buildCheckbox(row, col, true));
             } else if (col.type === "select") {
-              const sel = document.createElement("select");
-              sel.className = "st-cell-select";
-              sel.dataset.colKey = col.key;
-              const autoLbl = col.autoTextKey
-                ? String(row[col.autoTextKey] || "—")
-                : (col.autoLabelKey && row[col.autoLabelKey]
-                  ? `Auto (${row[col.autoLabelKey]})`
-                  : "Auto");
-              const optAuto = document.createElement("option");
-              optAuto.value = "";
-              optAuto.textContent = autoLbl;
-              sel.appendChild(optAuto);
-
-              const optsList = Array.isArray(col.optionsKey ? row[col.optionsKey] : null)
-                ? row[col.optionsKey]
-                : [];
-              optsList.forEach((v) => {
-                const o = document.createElement("option");
-                if (v && typeof v === "object") {
-                  o.value = String(v.value ?? "");
-                  o.textContent = String(v.label ?? v.value ?? "");
-                } else {
-                  o.value = String(v);
-                  o.textContent = String(v);
-                }
-                sel.appendChild(o);
-              });
-
-              const curVal = raw ? String(raw) : "";
-              sel.value = curVal;
-              if (curVal) sel.classList.add("pinned-slot");
-              if (optsList.length === 0) sel.dataset.noOptions = "1";
-              if (Boolean(col.disabledAll) || (col.disabledKey && row[col.disabledKey]) || optsList.length === 0) {
-                sel.disabled = true;
-              }
-              sel.title = col.disabledTooltip
-                || (typeof col.titleFn === "function"
-                  ? col.titleFn(row, curVal)
-                  : (curVal
-                    ? `Locked in ${curVal} slot (change or set Auto)`
-                    : `Optimal slot: ${row[col.autoLabelKey] || "—"} (pick a slot to lock & pin)`));
-              sel.addEventListener("change", () => {
-                if (typeof opts.onSelectChange === "function") {
-                  opts.onSelectChange(row, sel.value, sel, col);
-                }
-              });
-              td.appendChild(sel);
+              td.appendChild(_buildSelect(row, col));
+            } else if (col.type === "lock_controls") {
+              td.appendChild(_buildLockControls(row, col));
             } else if (col.type === "badge") {
-              const txt = raw === null || raw === undefined || raw === "" ? "—" : String(raw);
-              const sp = document.createElement("span");
-              const tipTxt = col.tooltipKey && row[col.tooltipKey] ? String(row[col.tooltipKey]) : "";
-              sp.className = `badge ${badgeClassFor(txt)}${tipTxt ? " has-tip" : ""}`;
-              sp.textContent = txt;
-              if (tipTxt) {
-                sp.addEventListener("mouseenter", () => showTooltip(sp, tipTxt));
-                sp.addEventListener("mouseleave", hideTooltip);
-              }
-              td.appendChild(sp);
+              td.appendChild(_buildBadge(row, col));
             } else if (col.type === "bar") {
               const n = Number(raw);
               const stMax = col.barMax || Math.max(1, statsMap[col.key]?.max || 100);
@@ -658,46 +1086,27 @@
                 <span>${escapeHtml(col.suffix ? `${txt}${col.suffix}` : txt)}</span>
               </div>`;
             } else if (col.type === "schedule") {
-              const games = Array.isArray(col.detailKey ? row[col.detailKey] : null) ? row[col.detailKey] : [];
-              const wrap = document.createElement("div");
-              wrap.className = "sched-pills-wrap";
-              if (games.length === 0) {
-                const sp = document.createElement("span");
-                sp.className = "sched-pill muted";
-                sp.textContent = raw ? String(raw) : "Week Complete";
-                wrap.appendChild(sp);
-              } else {
-                const curScore = row.current_score != null ? Number(row.current_score) : null;
-                games.forEach((g) => {
-                  const chip = document.createElement("span");
-                  const hasUpside = curScore !== null && Number(g.mu) > curScore + 0.5;
-                  const beatsCut = curScore !== null && g.ev_cutoff != null && curScore >= Number(g.ev_cutoff);
-                  chip.className = `sched-pill${hasUpside ? " upside" : (beatsCut ? " locked-tier" : "")}`;
-                  const cutHtml = g.ev_cutoff != null ? `<span class="sched-g-cut">· Cut ${Number(g.ev_cutoff).toFixed(1)}</span>` : "";
-                  chip.innerHTML = `<span class="sched-g-lbl">${escapeHtml(g.label)}</span><span class="sched-g-ev">${Number(g.mu).toFixed(1)}</span><span class="sched-g-rng">(${Number(g.q16).toFixed(0)}–${Number(g.q84).toFixed(0)})</span>${cutHtml}`;
-                  wrap.appendChild(chip);
-                });
-              }
-              const tipTxt = col.tooltipKey && row[col.tooltipKey] ? String(row[col.tooltipKey]) : "";
-              if (tipTxt) {
-                wrap.classList.add("has-tip");
-                td.addEventListener("mouseenter", () => showTooltip(td, tipTxt));
-                td.addEventListener("mouseleave", hideTooltip);
-              }
-              td.appendChild(wrap);
+              td.appendChild(_buildSchedule(row, col, td));
             } else if (col.type === "player") {
               const nameTxt = String(raw ?? "—");
               const teamTxt = col.teamKey && row[col.teamKey] ? String(row[col.teamKey]) : "";
-              td.innerHTML = `${escapeHtml(nameTxt)}${teamTxt ? `<span class="team-tag">${escapeHtml(teamTxt)}</span>` : ""}`;
+              td.innerHTML = _buildPlayerHtml(row, col, true);
               td.title = teamTxt ? `${nameTxt} (${teamTxt})` : nameTxt;
             } else {
               const txt = formatCellValue(raw, col, row);
-              td.textContent = txt;
+              const subTxt = (col.subKey || typeof col.subFormat === "function")
+                ? (typeof col.subFormat === "function" ? col.subFormat(row[col.subKey], row) : row[col.subKey])
+                : null;
+              if (subTxt !== null && subTxt !== undefined && subTxt !== "" && subTxt !== "—") {
+                const subCls = typeof col.subClassFn === "function" ? (col.subClassFn(row[col.subKey], row) || "") : "";
+                td.innerHTML = `<span class="st-main-val">${escapeHtml(txt)}</span><span class="st-sub-val${subCls ? ` ${escapeHtml(subCls)}` : ""}">${escapeHtml(String(subTxt))}</span>`;
+              } else {
+                td.textContent = txt;
+              }
               const tipTxt = col.tooltipKey && row[col.tooltipKey] ? String(row[col.tooltipKey]) : "";
               if (tipTxt) {
                 td.classList.add("has-tip");
-                td.addEventListener("mouseenter", () => showTooltip(td, tipTxt));
-                td.addEventListener("mouseleave", hideTooltip);
+                bindTooltip(td, tipTxt);
               } else if (txt && txt.length > 22) {
                 td.title = txt;
               }
@@ -714,6 +1123,24 @@
     }
 
     drawTable();
+
+    if (opts.responsiveCards !== false && typeof ResizeObserver !== "undefined") {
+      let _roTimer = null;
+      const ro = new ResizeObserver(() => {
+        if (!shell.isConnected) {
+          ro.disconnect();
+          return;
+        }
+        if (state.viewMode !== "auto") return;
+        clearTimeout(_roTimer);
+        _roTimer = setTimeout(() => {
+          if (!shell.isConnected || state.viewMode !== "auto") return;
+          if (_resolveViewMode() !== _lastEffMode) drawTable();
+        }, 140);
+      });
+      ro.observe(shell);
+    }
+
     return { redraw: drawTable, state };
   }
 
