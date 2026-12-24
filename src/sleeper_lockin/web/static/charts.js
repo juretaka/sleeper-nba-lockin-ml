@@ -27,6 +27,12 @@
     };
   }
 
+  function isCompactPlot(elId) {
+    const el = typeof elId === "string" ? document.getElementById(elId) : elId;
+    const w = (el && el.clientWidth) || global.innerWidth || 900;
+    return w < 620;
+  }
+
   let _gaugeUid = 0;
 
   function renderWinGauge(container, winProb, lowProb, highProb, marginSd, title = "Matchup Win Odds & Uncertainty") {
@@ -206,6 +212,7 @@
   function plotMatchupDist(elId, matchup, overlayScenarios = []) {
     const el = document.getElementById(elId);
     if (!el || !matchup || !matchup.opp) return;
+    const compact = isCompactPlot(el);
     const overlays = Array.isArray(overlayScenarios) ? overlayScenarios.filter((s) => s && Array.isArray(s.draws) && s.draws.length > 0) : [];
 
     if (overlays.length > 0 && global.Plotly) {
@@ -257,12 +264,20 @@
         });
       });
       const layout = makeLayout({
-        title: { text: `Scenario Distribution Overlay (${overlays.length} Scenarios vs ${matchup.opp.display_name})`, font: { size: 14, color: "#F1F5F9" }, x: 0.02 },
+        title: {
+          text: compact
+            ? `Scenario Overlay (${overlays.length} vs ${matchup.opp.display_name})`
+            : `Scenario Distribution Overlay (${overlays.length} Scenarios vs ${matchup.opp.display_name})`,
+          font: { size: compact ? 12.5 : 14, color: "#F1F5F9" },
+          x: 0.02,
+        },
         xaxis: { type: "linear", title: "Final Weekly FPTS" },
-        yaxis: { type: "linear", title: "Probability Density (%)" },
-        height: 390,
-        margin: { t: 48, b: 96, l: 54, r: 18 },
-        legend: { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11.5 } },
+        yaxis: { type: "linear", title: compact ? "Density (%)" : "Probability Density (%)" },
+        height: compact ? 420 : 390,
+        margin: compact ? { t: 40, b: 116, l: 42, r: 10 } : { t: 48, b: 96, l: 54, r: 18 },
+        legend: compact
+          ? { orientation: "h", y: -0.28, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.5 } }
+          : { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11.5 } },
         shapes,
       });
       global.Plotly.newPlot(elId, traces, layout, PLOTLY_CFG);
@@ -276,11 +291,20 @@
     const cOpp = computeDensityCurve(matchup.opp.draws, minX, maxX);
     const wpTxt = matchup.win_prob != null ? ` · ${(matchup.win_prob * 100).toFixed(1)}% Win Odds` : "";
     const mTxt = matchup.margin_mean != null ? ` (${matchup.margin_mean >= 0 ? "+" : ""}${Number(matchup.margin_mean).toFixed(1)} Margin)` : "";
-    const titleText = `Simulated Score Distributions (40k Trials)${wpTxt}${mTxt}`;
+    const titleText = compact
+      ? `Score Distributions${wpTxt}${mTxt}`
+      : `Simulated Score Distributions (40k Trials)${wpTxt}${mTxt}`;
     if (!global.Plotly) {
       _renderDistSvg(el, matchup, cMy, cOpp, minX, maxX, titleText);
       return;
     }
+
+    const myRngLbl = compact
+      ? `${Number(matchup.my.p10).toFixed(0)}–${Number(matchup.my.p90).toFixed(0)}`
+      : `P10–90 ${Number(matchup.my.p10).toFixed(0)}–${Number(matchup.my.p90).toFixed(0)}`;
+    const oppRngLbl = compact
+      ? `${Number(matchup.opp.p10).toFixed(0)}–${Number(matchup.opp.p90).toFixed(0)}`
+      : `P10–90 ${Number(matchup.opp.p10).toFixed(0)}–${Number(matchup.opp.p90).toFixed(0)}`;
 
     const traces = [
       {
@@ -291,7 +315,7 @@
         fill: "tozeroy",
         fillcolor: "rgba(56, 189, 248, 0.22)",
         line: { color: "#38BDF8", width: 2.6, shape: "spline" },
-        name: `${matchup.my.display_name} (${Number(matchup.my.mean).toFixed(1)} · P10–90 ${Number(matchup.my.p10).toFixed(0)}–${Number(matchup.my.p90).toFixed(0)})`,
+        name: `${matchup.my.display_name} (${Number(matchup.my.mean).toFixed(1)} · ${myRngLbl})`,
         hovertemplate: "%{fullData.name}<br>Score: %{x:.1f} FPTS<br>Density: %{y:.2f}%<extra></extra>",
       },
       {
@@ -302,17 +326,19 @@
         fill: "tozeroy",
         fillcolor: "rgba(249, 115, 22, 0.16)",
         line: { color: "#F97316", width: 2.4, shape: "spline" },
-        name: `${matchup.opp.display_name} (${Number(matchup.opp.mean).toFixed(1)} · P10–90 ${Number(matchup.opp.p10).toFixed(0)}–${Number(matchup.opp.p90).toFixed(0)})`,
+        name: `${matchup.opp.display_name} (${Number(matchup.opp.mean).toFixed(1)} · ${oppRngLbl})`,
         hovertemplate: "%{fullData.name}<br>Score: %{x:.1f} FPTS<br>Density: %{y:.2f}%<extra></extra>",
       },
     ];
     const layout = makeLayout({
-      title: { text: titleText, font: { size: 14, color: "#F1F5F9" }, x: 0.02 },
+      title: { text: titleText, font: { size: compact ? 12.5 : 14, color: "#F1F5F9" }, x: 0.02 },
       xaxis: { type: "linear", title: "Final Weekly FPTS" },
-      yaxis: { type: "linear", title: "Probability Density (%)" },
-      height: 310,
-      margin: { t: 58, b: 42, l: 54, r: 18 },
-      legend: { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
+      yaxis: { type: "linear", title: compact ? "Density (%)" : "Probability Density (%)" },
+      height: compact ? 350 : 310,
+      margin: compact ? { t: 40, b: 96, l: 42, r: 10 } : { t: 58, b: 42, l: 54, r: 18 },
+      legend: compact
+        ? { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.5 } }
+        : { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
       shapes: [
         { type: "line", x0: matchup.my.mean, x1: matchup.my.mean, y0: 0, y1: 1, yref: "paper", line: { color: "#38BDF8", width: 1.8, dash: "dash" } },
         { type: "line", x0: matchup.opp.mean, x1: matchup.opp.mean, y0: 0, y1: 1, yref: "paper", line: { color: "#F97316", width: 1.8, dash: "dash" } },
@@ -323,6 +349,7 @@
 
   function plotPosComparison(elId, teamName, posRows) {
     if (!global.Plotly || !posRows || !posRows.length) return;
+    const compact = isCompactPlot(elId);
     const groups = posRows.map((r) => r.group);
     const traces = [
       { y: groups, x: posRows.map((r) => Number(r.team_ev) || 0), name: teamName || "Your Team", type: "bar", orientation: "h", marker: { color: "#38BDF8" } },
@@ -330,17 +357,20 @@
     ];
     global.Plotly.newPlot(elId, traces, makeLayout({
       barmode: "group",
-      title: { text: "Positional Strength vs. League Average (Weekly EV)", font: { size: 14, color: "#F1F5F9" }, x: 0.02 },
+      title: { text: compact ? "Positional Strength vs Avg" : "Positional Strength vs. League Average (Weekly EV)", font: { size: compact ? 12.5 : 14, color: "#F1F5F9" }, x: 0.02 },
       xaxis: { type: "linear", title: "Weekly EV" },
       yaxis: { type: "category", automargin: true },
-      height: 275,
-      margin: { t: 52, b: 36, l: 16, r: 16 },
-      legend: { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
+      height: compact ? 315 : 275,
+      margin: compact ? { t: 40, b: 88, l: 16, r: 10 } : { t: 52, b: 36, l: 16, r: 16 },
+      legend: compact
+        ? { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.5 } }
+        : { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
     }), PLOTLY_CFG);
   }
 
   function plotPowerOdds(elId, rows) {
     if (!global.Plotly || !rows || !rows.length) return;
+    const compact = isCompactPlot(elId);
     const teams = rows.map((r) => r.team);
     const traces = [
       { x: teams, y: rows.map((r) => Number(r.playoff_pct) || 0), name: "Playoff %", type: "bar", marker: { color: "#38BDF8" } },
@@ -349,17 +379,20 @@
     ];
     global.Plotly.newPlot(elId, traces, makeLayout({
       barmode: "group",
-      title: { text: "Playoff, First-Round Bye & Championship Probabilities", font: { size: 14, color: "#F1F5F9" }, x: 0.02 },
+      title: { text: compact ? "Playoff, Bye & Champ Odds" : "Playoff, First-Round Bye & Championship Probabilities", font: { size: compact ? 12.5 : 14, color: "#F1F5F9" }, x: 0.02 },
       xaxis: { type: "category", automargin: true },
       yaxis: { type: "linear", title: "Probability %", range: [0, 105] },
-      height: 330,
-      margin: { t: 56, b: 56, l: 54, r: 18 },
-      legend: { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
+      height: compact ? 370 : 330,
+      margin: compact ? { t: 40, b: 108, l: 42, r: 10 } : { t: 56, b: 56, l: 54, r: 18 },
+      legend: compact
+        ? { orientation: "h", y: -0.28, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.5 } }
+        : { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
     }), PLOTLY_CFG);
   }
 
   function plotHistoryTrajectory(elId, weeklyRows, metricKey, myTeamName) {
     if (!global.Plotly || !weeklyRows || !weeklyRows.length) return;
+    const compact = isCompactPlot(elId);
     if (metricKey === "oracle_vs_actual") {
       const sel = weeklyRows.filter((r) => r.manager === myTeamName && r.oracle_max_pts !== null && r.oracle_max_pts !== undefined);
       if (!sel.length) {
@@ -372,23 +405,25 @@
         traces.push({
           x,
           y: sel.map((r) => Number(r.roster_oracle_max_pts ?? r.oracle_max_pts)),
-          name: "Full-Roster Legal Max (Incl. Bench)",
+          name: compact ? "Full-Roster Max" : "Full-Roster Legal Max (Incl. Bench)",
           mode: "lines+markers",
           line: { color: "#A78BFA", width: 2.2, dash: "dot" },
         });
       }
       traces.push(
         { x, y: sel.map((r) => Number(r.oracle_max_pts)), name: "Starter Oracle Max", mode: "lines+markers", line: { color: "#38BDF8", width: 2.5, dash: "dash" } },
-        { x, y: sel.map((r) => Number(r.points)), name: "Actual Lock-In Score", mode: "lines+markers", fill: "tonexty", fillcolor: "rgba(56,189,248,0.12)", line: { color: "#10B981", width: 3.2 } },
-        { x, y: sel.map((r) => Number(r.passive_pts)), name: "Passive Final-Game Baseline", mode: "lines+markers", line: { color: "#94A3B8", width: 2, dash: "dot" } }
+        { x, y: sel.map((r) => Number(r.points)), name: compact ? "Actual Score" : "Actual Lock-In Score", mode: "lines+markers", fill: "tonexty", fillcolor: "rgba(56,189,248,0.12)", line: { color: "#10B981", width: 3.2 } },
+        { x, y: sel.map((r) => Number(r.passive_pts)), name: compact ? "Passive Baseline" : "Passive Final-Game Baseline", mode: "lines+markers", line: { color: "#94A3B8", width: 2, dash: "dot" } }
       );
       global.Plotly.newPlot(elId, traces, makeLayout({
-        title: { text: `${myTeamName}: Actual vs Starter Max, Full-Roster Slot Max & Passive`, font: { size: 14, color: "#F1F5F9" }, x: 0.02 },
+        title: { text: compact ? `${myTeamName}: Actual vs Max` : `${myTeamName}: Actual vs Starter Max, Full-Roster Slot Max & Passive`, font: { size: compact ? 12.5 : 14, color: "#F1F5F9" }, x: 0.02 },
         xaxis: { type: "category", automargin: true },
         yaxis: { type: "linear", title: "Weekly FPTS" },
-        height: 360,
-        margin: { t: 58, b: 44, l: 56, r: 18 },
-        legend: { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
+        height: compact ? 400 : 360,
+        margin: compact ? { t: 40, b: 108, l: 42, r: 10 } : { t: 58, b: 44, l: 56, r: 18 },
+        legend: compact
+          ? { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.5 } }
+          : { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
       }), PLOTLY_CFG);
       return;
     }
@@ -423,12 +458,14 @@
     const yaxis = { type: "linear", title: yTitle };
     if (revY) yaxis.autorange = "reversed";
     global.Plotly.newPlot(elId, traces, makeLayout({
-      title: { text: `Trajectory — ${title}`, font: { size: 14, color: "#F1F5F9" }, x: 0.02 },
+      title: { text: `Trajectory — ${title}`, font: { size: compact ? 12.5 : 14, color: "#F1F5F9" }, x: 0.02 },
       xaxis: { type: "category", automargin: true },
       yaxis,
-      height: 390,
-      margin: { t: 62, b: 64, l: 56, r: 18 },
-      legend: { orientation: "h", y: -0.18, x: 0.5, xanchor: "center" },
+      height: compact ? 430 : 390,
+      margin: compact ? { t: 40, b: 108, l: 42, r: 10 } : { t: 62, b: 64, l: 56, r: 18 },
+      legend: compact
+        ? { orientation: "h", y: -0.22, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.5 } }
+        : { orientation: "h", y: -0.18, x: 0.5, xanchor: "center" },
     }), PLOTLY_CFG);
   }
 
@@ -570,6 +607,7 @@
 
   function plotDraftCurve(elId, picks, lensMode, xAxisMode) {
     if (!global.Plotly || !picks || !picks.length) return;
+    const compact = isCompactPlot(elId);
     const xCol = xAxisMode === "pick" ? "pick_no" : "adp_std";
     const xLbl = xAxisMode === "pick" ? "Draft Pick #" : "Sleeper ADP";
     let yCol = "effective_total_fpts", expCol = "expected_effective_total", cCol = "combined_surplus_fpts", yLbl = "Combined Effective FPTS";
@@ -591,7 +629,7 @@
         colorscale: [[0, "#F43F5E"], [0.5, "#CBD5E1"], [1, "#10B981"]],
         cmid: 0,
         showscale: true,
-        colorbar: { title: "Surplus", thickness: 12 },
+        colorbar: { title: "Surplus", thickness: compact ? 8 : 12 },
       },
     }];
     if (xCol === "pick_no") {
@@ -605,12 +643,14 @@
       });
     }
     global.Plotly.newPlot(elId, traces, makeLayout({
-      title: { text: `${yLbl} vs ${xLbl}`, font: { size: 13.5, color: "#F1F5F9" }, x: 0.02 },
+      title: { text: `${yLbl} vs ${xLbl}`, font: { size: compact ? 12.5 : 13.5, color: "#F1F5F9" }, x: 0.02 },
       xaxis: { type: "linear", title: xLbl },
       yaxis: { type: "linear", title: yLbl },
-      height: 390,
-      margin: { t: 48, b: 56, l: 58, r: 18 },
-      legend: { orientation: "h", y: 1.03, yanchor: "bottom", x: 0.78, xanchor: "right" },
+      height: compact ? 430 : 390,
+      margin: compact ? { t: 40, b: 98, l: 44, r: 10 } : { t: 48, b: 56, l: 58, r: 18 },
+      legend: compact
+        ? { orientation: "h", y: -0.24, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.5 } }
+        : { orientation: "h", y: 1.03, yanchor: "bottom", x: 0.78, xanchor: "right" },
     }), PLOTLY_CFG);
   }
 
@@ -673,6 +713,7 @@
 
   function plotMultiTeamDist(elId, teamsList) {
     if (!global.Plotly || !Array.isArray(teamsList) || teamsList.length === 0) return;
+    const compact = isCompactPlot(elId);
     const palette = [
       "#38BDF8", "#F97316", "#10B981", "#A78BFA", "#F43F5E",
       "#FBBF24", "#2DD4BF", "#FB7185", "#60A5FA", "#34D399",
@@ -706,17 +747,23 @@
         line: { color: col, width: 1.6, dash: "dash" },
       });
     });
-    const titleStr = teamsList.length === 2
-      ? `${teamsList[0].display_name} vs ${teamsList[1].display_name} — Correlated Density Curves`
-      : `Multi-Team Comparison (${teamsList.length} Teams) — Correlated Density Curves`;
+    const titleStr = compact
+      ? (teamsList.length === 2
+        ? `${teamsList[0].display_name} vs ${teamsList[1].display_name}`
+        : `Multi-Team Comparison (${teamsList.length})`)
+      : (teamsList.length === 2
+        ? `${teamsList[0].display_name} vs ${teamsList[1].display_name} — Correlated Density Curves`
+        : `Multi-Team Comparison (${teamsList.length} Teams) — Correlated Density Curves`);
     global.Plotly.newPlot(elId, traces, makeLayout({
-      title: { text: titleStr, font: { size: 14, color: "#F1F5F9" }, x: 0.02 },
-      xaxis: { type: "linear", title: "Projected Weekly Fantasy Points" },
-      yaxis: { type: "linear", title: "Probability Density (%)" },
+      title: { text: titleStr, font: { size: compact ? 12.5 : 14, color: "#F1F5F9" }, x: 0.02 },
+      xaxis: { type: "linear", title: compact ? "Weekly FPTS" : "Projected Weekly Fantasy Points" },
+      yaxis: { type: "linear", title: compact ? "Density (%)" : "Probability Density (%)" },
       shapes,
-      height: 320,
-      margin: { t: 60, b: 42, l: 54, r: 18 },
-      legend: { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
+      height: compact ? 375 : 320,
+      margin: compact ? { t: 40, b: 108, l: 42, r: 10 } : { t: 60, b: 42, l: 54, r: 18 },
+      legend: compact
+        ? { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.5 } }
+        : { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
     }), PLOTLY_CFG);
   }
 
@@ -815,6 +862,7 @@
       _renderTrajectorySvg(el, traj);
       return;
     }
+    const compact = isCompactPlot(el);
     const pts = traj.points;
     const x = pts.map((p) => p.label);
     const wp = pts.map((p) => Number(p.win_prob || 0) * 100);
@@ -859,7 +907,7 @@
       {
         x, y: p10, type: "scatter", mode: "lines", fill: "tonexty",
         fillcolor: "rgba(56, 189, 248, 0.09)", line: { width: 0 },
-        name: "P10–P90 Win% Band", hoverinfo: "skip",
+        name: compact ? "P10–P90" : "P10–P90 Win% Band", hoverinfo: "skip",
       },
       {
         x, y: p75, type: "scatter", mode: "lines", line: { width: 0 },
@@ -868,11 +916,11 @@
       {
         x, y: p25, type: "scatter", mode: "lines", fill: "tonexty",
         fillcolor: "rgba(56, 189, 248, 0.22)", line: { width: 0 },
-        name: "P25–P75 Win% Band", hoverinfo: "skip",
+        name: compact ? "P25–P75" : "P25–P75 Win% Band", hoverinfo: "skip",
       },
       {
         x, y: remSd, type: "bar", yaxis: "y2",
-        name: "Remaining Variability (±SD pts)",
+        name: compact ? "Rem ±SD" : "Remaining Variability (±SD pts)",
         marker: { color: "rgba(168, 85, 247, 0.24)", line: { color: "rgba(168, 85, 247, 0.55)", width: 1 } },
         hovertemplate: "%{x}<br>Remaining SD: ±%{y:.1f} pts<extra></extra>",
       },
@@ -940,9 +988,12 @@
       if (!p.highlight) return;
       if (p.phase === "future" && idx !== topFutIdx) return;
       const h = p.highlight;
+      const lastNm = h.player_name.split(" ").slice(-1)[0];
       const lbl = h.is_past
-        ? `${h.player_name.split(" ").slice(-1)[0]} ${h.actual} (${h.win_pct_delta >= 0 ? "+" : ""}${h.win_pct_delta.toFixed(1)}%)`
-        : `Peak Swing: ${h.player_name.split(" ").slice(-1)[0]} (±${h.win_pct_swing.toFixed(1)}%)`;
+        ? `${lastNm} ${h.actual} (${h.win_pct_delta >= 0 ? "+" : ""}${h.win_pct_delta.toFixed(1)}%)`
+        : (compact
+          ? `Peak: ${lastNm} (±${h.win_pct_swing.toFixed(1)}%)`
+          : `Peak Swing: ${lastNm} (±${h.win_pct_swing.toFixed(1)}%)`);
       annotations.push({
         x: p.label,
         y: wp[idx],
@@ -954,7 +1005,7 @@
         arrowcolor: h.is_past ? (h.win_pct_delta >= 0 ? "#10B981" : "#F43F5E") : "#F59E0B",
         ax: 0,
         ay: wp[idx] > 65 ? 30 : -32,
-        font: { size: 10, color: "#F1F5F9" },
+        font: { size: compact ? 9.5 : 10, color: "#F1F5F9" },
         bgcolor: "rgba(15, 23, 42, 0.88)",
         bordercolor: "rgba(148, 163, 184, 0.3)",
         borderwidth: 1,
@@ -979,21 +1030,23 @@
 
     const layoutCfg = {
       title: {
-        text: hasProj
-          ? `${traj.team_a} vs ${traj.team_b} — Weekly Win% & Projected Score Trajectory`
-          : `${traj.team_a} vs ${traj.team_b} — Weekly Win% Trajectory & Variability Decay`,
-        font: { size: 14, color: "#F1F5F9" },
+        text: compact
+          ? `${traj.team_a} vs ${traj.team_b} · Win% Trajectory`
+          : (hasProj
+            ? `${traj.team_a} vs ${traj.team_b} — Weekly Win% & Projected Score Trajectory`
+            : `${traj.team_a} vs ${traj.team_b} — Weekly Win% Trajectory & Variability Decay`),
+        font: { size: compact ? 12.5 : 14, color: "#F1F5F9" },
         x: 0.02,
       },
       xaxis: { type: "category", title: "", anchor: hasProj ? "y3" : "y" },
       yaxis: {
         type: "linear",
-        title: "Win Probability (%)",
+        title: compact ? "Win%" : "Win Probability (%)",
         range: [0, 102],
         ...(hasProj ? { domain: [0.40, 1.0] } : {}),
       },
       yaxis2: {
-        title: "Remaining SD (±pts)",
+        title: compact ? "±SD" : "Remaining SD (±pts)",
         overlaying: "y",
         side: "right",
         rangemode: "tozero",
@@ -1003,14 +1056,16 @@
       },
       shapes,
       annotations,
-      height: hasProj ? 470 : 350,
-      margin: { t: 74, b: 42, l: 56, r: 58 },
-      legend: { orientation: "h", y: 1.02, yanchor: "bottom", x: 1, xanchor: "right" },
+      height: compact ? (hasProj ? 530 : 410) : (hasProj ? 470 : 350),
+      margin: compact ? { t: 40, b: 122, l: 42, r: 44 } : { t: 74, b: 42, l: 56, r: 58 },
+      legend: compact
+        ? { orientation: "h", y: -0.22, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.2 } }
+        : { orientation: "h", y: 1.02, yanchor: "bottom", x: 1, xanchor: "right" },
     };
     if (hasProj) {
       layoutCfg.yaxis3 = {
         type: "linear",
-        title: "Proj FPTS",
+        title: compact ? "FPTS" : "Proj FPTS",
         domain: [0.0, 0.30],
         automargin: true,
       };
