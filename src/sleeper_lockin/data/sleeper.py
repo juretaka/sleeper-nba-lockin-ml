@@ -26,6 +26,109 @@ class PlayerInfo:
     fantasy_positions: tuple[str, ...]
     injury_status: str | None
     status: str | None
+    age: float | None = None
+    birth_date: str | None = None
+    years_exp: int | None = None
+    height_in: float | None = None
+    weight_lb: float | None = None
+    injury_body_part: str | None = None
+    injury_notes: str | None = None
+
+
+def _opt_float(val: Any) -> float | None:
+    if val is None or val == "":
+        return None
+    try:
+        out = float(val)
+    except (TypeError, ValueError):
+        return None
+    return out if out == out else None
+
+
+def _opt_int(val: Any) -> int | None:
+    fv = _opt_float(val)
+    if fv is None:
+        return None
+    return int(round(fv))
+
+
+def _opt_str(val: Any) -> str | None:
+    if val is None:
+        return None
+    s = str(val).strip()
+    return s or None
+
+
+def build_player_bio_map_from_db(players_db: Mapping[str, PlayerInfo]) -> dict[str, dict[str, Any]]:
+    """Build player_key -> bio/injury metadata dict, preferring ACT/rostered entries on collisions."""
+    out: dict[str, dict[str, Any]] = {}
+    ranks: dict[str, tuple[int, int, int]] = {}
+    for info in players_db.values():
+        pk = info.player_key
+        if not pk:
+            continue
+        rk = (
+            1 if info.status == "ACT" else 0,
+            1 if info.team else 0,
+            1 if info.birth_date else 0,
+        )
+        if pk not in out or rk > ranks[pk]:
+            ranks[pk] = rk
+            out[pk] = {
+                "age": info.age,
+                "birth_date": info.birth_date,
+                "years_exp": info.years_exp,
+                "height_in": info.height_in,
+                "weight_lb": info.weight_lb,
+                "injury_body_part": info.injury_body_part,
+                "injury_notes": info.injury_notes,
+            }
+    return out
+
+
+def load_player_bio_map(cache_dir: Path | None) -> dict[str, dict[str, Any]]:
+    """Load player_key -> bio metadata from cached sleeper_players.json without network access."""
+    if cache_dir is None:
+        return {}
+    cache_path = cache_dir / "sleeper_players.json"
+    if not cache_path.exists():
+        return {}
+    try:
+        raw = json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    ranks: dict[str, tuple[int, int, int]] = {}
+    for p in raw.values():
+        if not isinstance(p, dict):
+            continue
+        full_name = p.get("full_name") or f"{p.get('first_name', '')} {p.get('last_name', '')}".strip()
+        if not full_name:
+            continue
+        pk = normalize_name(full_name)
+        if not pk:
+            continue
+        birth_date = _opt_str(p.get("birth_date"))
+        team = normalize_team(p.get("team"))
+        rk = (
+            1 if p.get("status") == "ACT" else 0,
+            1 if team else 0,
+            1 if birth_date else 0,
+        )
+        if pk not in out or rk > ranks[pk]:
+            ranks[pk] = rk
+            out[pk] = {
+                "age": _opt_float(p.get("age")),
+                "birth_date": birth_date,
+                "years_exp": _opt_int(p.get("years_exp")),
+                "height_in": _opt_float(p.get("height")),
+                "weight_lb": _opt_float(p.get("weight")),
+                "injury_body_part": _opt_str(p.get("injury_body_part")),
+                "injury_notes": _opt_str(p.get("injury_notes")),
+            }
+    return out
 
 
 @dataclass
@@ -299,6 +402,13 @@ class SleeperClient:
                 fantasy_positions=fpos,
                 injury_status=p.get("injury_status"),
                 status=p.get("status"),
+                age=_opt_float(p.get("age")),
+                birth_date=_opt_str(p.get("birth_date")),
+                years_exp=_opt_int(p.get("years_exp")),
+                height_in=_opt_float(p.get("height")),
+                weight_lb=_opt_float(p.get("weight")),
+                injury_body_part=_opt_str(p.get("injury_body_part")),
+                injury_notes=_opt_str(p.get("injury_notes")),
             )
         return out
 

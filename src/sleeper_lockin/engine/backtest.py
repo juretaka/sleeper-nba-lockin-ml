@@ -22,10 +22,11 @@ def run_walk_forward_backtest(
     report_path: Path | None = None,
     n_dp_sims: int = 2_500,
     seed: int = 2026,
+    player_bio_map: dict | None = None,
 ) -> dict:
-    """Evaluate v6 walk-forward predictions, minutes MAE, tier calibration, and skew DP edge."""
+    """Evaluate v6.2 walk-forward predictions, minutes MAE, tier calibration, and skew DP edge."""
     t0 = time.time()
-    df = engineer_causal_features(raw_df, scoring=scoring)
+    df = engineer_causal_features(raw_df, scoring=scoring, player_bio_map=player_bio_map)
 
     season_offsets: dict[int, int] = {}
     offset = 0
@@ -196,7 +197,7 @@ def run_walk_forward_backtest(
     )
 
     report = {
-        "version": "v6.1",
+        "version": "v6.2",
         "n_features": int(len(V6_FEATURES)),
         "eval_season": eval_season,
         "n_eval_games": int(len(eval_df)),

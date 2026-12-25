@@ -1,8 +1,8 @@
-"""v6 Causal feature engineering with 100% training / live inference parity."""
+"""v6.2 Causal feature engineering with 100% training / live inference parity."""
 
 from __future__ import annotations
 
-from typing import Mapping
+from typing import Any, Mapping
 
 import numpy as np
 import pandas as pd
@@ -43,6 +43,14 @@ V6_FEATURES: list[str] = [
     "is_b2b",                   # 30
     "fpm_ewma_5g",              # 31
     "usage_rate_ewma_5g",       # 32
+    "player_age",               # 33
+    "years_exp",                # 34
+    "age_x_b2b",                # 35
+    "player_height_in",         # 36
+    "player_bmi",               # 37
+    "fpts_cv_10g",              # 38
+    "three_pt_rate_10g",        # 39
+    "stocks_pm_10g",            # 40
 ]
 
 # Indices for fast slicing in Stage-A Minutes model
@@ -102,10 +110,147 @@ def _ensure_schema(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+DEFAULT_AGE = 25.5
+DEFAULT_YEARS_EXP = 3.0
+DEFAULT_HEIGHT_IN = 78.5
+DEFAULT_BMI = 24.5
+DEFAULT_AVAIL_RATE = 0.85
+DEFAULT_EARLY_EXIT_RATE = 0.025
+
+
+def _resolve_bio_values(
+    bio: Mapping[str, Any] | None,
+    game_date: pd.Timestamp,
+    season: int,
+    latest_season: int,
+) -> tuple[float, float, float, float]:
+    """Return (player_age, years_exp, player_height_in, player_bmi) causally for game_date."""
+    if not bio:
+        return DEFAULT_AGE, DEFAULT_YEARS_EXP, DEFAULT_HEIGHT_IN, DEFAULT_BMI
+
+    age_val = DEFAULT_AGE
+    bdate_raw = bio.get("birth_date")
+    parsed_bd = None
+    if bdate_raw:
+        try:
+            bd = pd.Timestamp(str(bdate_raw))
+            if pd.notna(bd):
+                parsed_bd = bd
+        except (TypeError, ValueError):
+            parsed_bd = None
+    if parsed_bd is not None:
+        age_val = float(np.clip((game_date - parsed_bd).days / 365.25, 18.0, 44.0))
+    elif bio.get("age") is not None:
+        age_val = float(np.clip(float(bio["age"]) - max(0, latest_season - season), 18.0, 44.0))
+
+    yexp_raw = bio.get("years_exp")
+    if yexp_raw is not None:
+        yexp_val = float(np.clip(float(yexp_raw) - max(0, latest_season - season), 0.0, 23.0))
+    else:
+        yexp_val = DEFAULT_YEARS_EXP
+
+    ht_raw = bio.get("height_in")
+    wt_raw = bio.get("weight_lb")
+    ht_val = float(ht_raw) if (ht_raw is not None and 60.0 <= float(ht_raw) <= 98.0) else DEFAULT_HEIGHT_IN
+    if ht_raw is not None and wt_raw is not None and 60.0 <= float(ht_raw) <= 98.0 and 130.0 <= float(wt_raw) <= 360.0:
+        bmi_val = float(np.clip(703.0 * float(wt_raw) / (ht_val * ht_val), 19.0, 32.0))
+    else:
+        bmi_val = DEFAULT_BMI
+
+    return age_val, yexp_val, ht_val, bmi_val
+
+
+def compute_player_durability_stats(history_df: pd.DataFrame) -> dict[str, dict[str, float]]:
+    """Compute Empirical-Bayes multi-season availability & early-exit rates per player_key."""
+    if len(history_df) == 0:
+        return {}
+    from collections import Counter
+
+    df = _ensure_schema(history_df)
+    latest_season = int(df["season"].max())
+
+    # Pre-index sorted team game dates per (season, team)
+    team_dates_by_st: dict[tuple[int, str], np.ndarray] = {}
+    for (s, tm), tg in (
+        df[["season", "team", "game_id", "game_date"]]
+        .drop_duplicates(subset=["season", "team", "game_id"])
+        .groupby(["season", "team"], sort=False)
+    ):
+        team_dates_by_st[(int(s), str(tm))] = np.sort(tg["game_date"].to_numpy(dtype="datetime64[D]"))
+
+    # Aggregate weighted played/possible games and rotation early exits across seasons
+    played_w: dict[str, float] = {}
+    possible_w: dict[str, float] = {}
+    ee_hits_w: dict[str, float] = {}
+    ee_opps_w: dict[str, float] = {}
+
+    df_sorted = (
+        df[["season", "player_key", "game_date", "game_id", "team", "minutes"]]
+        .sort_values(["season", "player_key", "game_date", "game_id"])
+        .drop_duplicates(subset=["season", "player_key", "game_id"], keep="first")
+    )
+    seasons_arr = df_sorted["season"].to_numpy(dtype=int)
+    pks_arr = df_sorted["player_key"].to_numpy()
+    gdates_arr = df_sorted["game_date"].to_numpy(dtype="datetime64[D]")
+    teams_arr = df_sorted["team"].to_numpy()
+    mins_arr = pd.to_numeric(df_sorted["minutes"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+
+    n = len(df_sorted)
+    change = np.empty(n, dtype=bool)
+    change[0] = True
+    change[1:] = (seasons_arr[1:] != seasons_arr[:-1]) | (pks_arr[1:] != pks_arr[:-1])
+    starts = np.flatnonzero(change)
+    ends = np.append(starts[1:], n)
+
+    for lo, hi in zip(starts, ends):
+        s_int = int(seasons_arr[lo])
+        pk = str(pks_arr[lo])
+        w = 1.0 if s_int == latest_season else 0.6
+        p_gp = float(hi - lo)
+        first_dt = gdates_arr[lo]
+
+        primary_tm = str(Counter(teams_arr[lo:hi]).most_common(1)[0][0])
+        t_dates = team_dates_by_st.get((s_int, primary_tm))
+        if t_dates is not None and len(t_dates) > 0:
+            team_gp_since_first = float(np.sum(t_dates >= first_dt))
+            poss = max(p_gp, team_gp_since_first)
+        else:
+            poss = p_gp
+        if p_gp >= 1.0:
+            played_w[pk] = played_w.get(pk, 0.0) + w * p_gp
+            possible_w[pk] = possible_w.get(pk, 0.0) + w * poss
+
+        mins = mins_arr[lo:hi]
+        if len(mins) >= 3:
+            # Causal prior average minutes (only count games where player was already a rotation guy)
+            cum_m = np.cumsum(mins) - mins
+            cnt_prior = np.arange(len(mins), dtype=float)
+            ref_m = np.where(cnt_prior >= 2.0, cum_m / np.maximum(1.0, cnt_prior), 0.0)
+            rot_mask = (cnt_prior >= 2.0) & (ref_m >= 12.0) & (mins > 0.0)
+            n_opps = float(np.sum(rot_mask))
+            if n_opps > 0:
+                n_hits = float(np.sum(mins[rot_mask] < 0.50 * ref_m[rot_mask]))
+                ee_hits_w[pk] = ee_hits_w.get(pk, 0.0) + w * n_hits
+                ee_opps_w[pk] = ee_opps_w.get(pk, 0.0) + w * n_opps
+
+    all_pks = set(possible_w.keys()) | set(ee_opps_w.keys())
+    out: dict[str, dict[str, float]] = {}
+    for pk in all_pks:
+        av = (played_w.get(pk, 0.0) + 25.0 * DEFAULT_AVAIL_RATE) / (possible_w.get(pk, 0.0) + 25.0)
+        ee = (ee_hits_w.get(pk, 0.0) + 40.0 * DEFAULT_EARLY_EXIT_RATE) / (ee_opps_w.get(pk, 0.0) + 40.0)
+        out[pk] = {
+            "avail_rate": round(float(np.clip(av, 0.35, 0.99)), 4),
+            "early_exit_rate": round(float(np.clip(ee, 0.008, 0.12)), 4),
+        }
+    return out
+
+
 def engineer_causal_features(
-    df: pd.DataFrame, scoring: Mapping[str, float] | None = None
+    df: pd.DataFrame,
+    scoring: Mapping[str, float] | None = None,
+    player_bio_map: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> pd.DataFrame:
-    """Compute all 28 causal v6 features per season with zero future leakage."""
+    """Compute all 41 causal v6.2 features per season with zero future leakage."""
     df = _ensure_schema(df)
     df["fpts"] = calc_fpts_vec(df, scoring=scoring)
     df = df.sort_values(["season", "game_date", "game_id", "player_key"]).reset_index(drop=True)
@@ -363,6 +508,60 @@ def engineer_causal_features(
 
     base_prior = 0.65 * df["season_avg_fpts"] + 0.35 * df["ewma_10g_fpts"]
     df["opp_def_x_base"] = (df["opp_def_mult"] - 1.0) * base_prior
+
+    # v6.2 Player-specific volatility, playstyle, bio & age x B2B features
+    df["fpts_cv_10g"] = np.clip(
+        df["rolling_std_10g"] / np.maximum(5.0, df["ewma_10g_fpts"]), 0.10, 1.50
+    )
+    fg3m_s = pd.to_numeric(df["fg3m"], errors="coerce").fillna(0.0) if "fg3m" in df.columns else pd.Series(0.0, index=df.index)
+    fga_s = pd.to_numeric(df["fga"], errors="coerce").fillna(0.0) if "fga" in df.columns else pd.Series(0.0, index=df.index)
+    stl_s = pd.to_numeric(df["stl"], errors="coerce").fillna(0.0) if "stl" in df.columns else pd.Series(0.0, index=df.index)
+    blk_s = pd.to_numeric(df["blk"], errors="coerce").fillna(0.0) if "blk" in df.columns else pd.Series(0.0, index=df.index)
+    min_s = pd.to_numeric(df["minutes"], errors="coerce").fillna(0.0)
+
+    df["_raw_3pr"] = np.clip(fg3m_s / np.maximum(1.0, fga_s), 0.0, 1.0)
+    df["_raw_stocks_pm"] = (stl_s + blk_s) / np.maximum(4.0, min_s)
+    g_ps = df.groupby(["season", "player_key"], sort=False)
+    df["_prev_3pr"] = g_ps["_raw_3pr"].shift(1)
+    df["_prev_stocks_pm"] = g_ps["_raw_stocks_pm"].shift(1)
+    df["three_pt_rate_10g"] = np.clip(
+        df.groupby(["season", "player_key"], sort=False)["_prev_3pr"]
+        .transform(lambda s: s.ewm(alpha=0.18, min_periods=1).mean())
+        .fillna(0.15),
+        0.0,
+        0.85,
+    )
+    df["stocks_pm_10g"] = np.clip(
+        df.groupby(["season", "player_key"], sort=False)["_prev_stocks_pm"]
+        .transform(lambda s: s.ewm(alpha=0.18, min_periods=1).mean())
+        .fillna(0.06),
+        0.0,
+        0.35,
+    )
+
+    latest_season = int(df["season"].max())
+    n_rows = len(df)
+    ages = np.full(n_rows, DEFAULT_AGE, dtype=float)
+    yexps = np.full(n_rows, DEFAULT_YEARS_EXP, dtype=float)
+    hts = np.full(n_rows, DEFAULT_HEIGHT_IN, dtype=float)
+    bmis = np.full(n_rows, DEFAULT_BMI, dtype=float)
+    if player_bio_map:
+        pks_arr = df["player_key"].to_numpy()
+        gdates_arr = df["game_date"].tolist()
+        seasons_arr = df["season"].to_numpy(dtype=int)
+        for i in range(n_rows):
+            bio = player_bio_map.get(pks_arr[i])
+            if bio is not None:
+                a_v, ye_v, h_v, b_v = _resolve_bio_values(bio, gdates_arr[i], int(seasons_arr[i]), latest_season)
+                ages[i] = a_v
+                yexps[i] = ye_v
+                hts[i] = h_v
+                bmis[i] = b_v
+    df["player_age"] = ages
+    df["years_exp"] = yexps
+    df["player_height_in"] = hts
+    df["player_bmi"] = bmis
+    df["age_x_b2b"] = np.maximum(0.0, df["player_age"] - 25.0) * df["is_b2b"]
     return df
 
 
@@ -373,14 +572,29 @@ def build_live_player_features(
     injured_out_keys_by_team: Mapping[str, set[str]],
     scoring: Mapping[str, float] | None = None,
     player_pos_map: Mapping[str, str] | None = None,
+    player_bio_map: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> pd.DataFrame:
     """Build exact V6_FEATURES for upcoming games from live boxscore history + Vegas + injuries."""
     if len(upcoming_games_df) == 0 or len(history_df) == 0:
-        return pd.DataFrame(columns=["player_key", "game_id", "game_date", "team", "opponent", "home", *V6_FEATURES])
+        return pd.DataFrame(
+            columns=[
+                "player_key",
+                "game_id",
+                "game_date",
+                "team",
+                "opponent",
+                "home",
+                *V6_FEATURES,
+                "player_avail_rate",
+                "player_early_exit_rate",
+                "injury_body_part",
+            ]
+        )
 
-    hist = _ensure_schema(history_df)
-    latest_season = int(hist["season"].max())
-    hist = hist[hist["season"] == latest_season].copy()
+    hist_all = _ensure_schema(history_df)
+    durability_map = compute_player_durability_stats(hist_all)
+    latest_season = int(hist_all["season"].max())
+    hist = hist_all[hist_all["season"] == latest_season].copy()
     hist["fpts"] = calc_fpts_vec(hist, scoring=scoring)
     hist["poss_proxy"] = hist["fga"] + 0.44 * hist["fta"] + hist["tov"]
     hist = hist.sort_values(["game_date", "game_id", "player_key"]).reset_index(drop=True)
@@ -424,6 +638,15 @@ def build_live_player_features(
         fpm_ew5 = float(np.clip(w_fpm5 * raw_fpm_5 + (1.0 - w_fpm5) * reg_fpm, 0.25, 2.2))
         usg_series = (grp["fga"] + 0.44 * grp["fta"] + grp["tov"] + 0.50 * grp["ast"]) / np.maximum(4.0, grp["minutes"])
         usg_ew5 = float(np.clip(usg_series.ewm(alpha=0.35, min_periods=1).mean().iloc[-1], 0.15, 1.8))
+        fg3m_g = pd.to_numeric(grp["fg3m"], errors="coerce").fillna(0.0) if "fg3m" in grp.columns else pd.Series(0.0, index=grp.index)
+        fga_g = pd.to_numeric(grp["fga"], errors="coerce").fillna(0.0) if "fga" in grp.columns else pd.Series(0.0, index=grp.index)
+        stl_g = pd.to_numeric(grp["stl"], errors="coerce").fillna(0.0) if "stl" in grp.columns else pd.Series(0.0, index=grp.index)
+        blk_g = pd.to_numeric(grp["blk"], errors="coerce").fillna(0.0) if "blk" in grp.columns else pd.Series(0.0, index=grp.index)
+        min_g = pd.to_numeric(grp["minutes"], errors="coerce").fillna(0.0)
+        tpr_series = np.clip(fg3m_g / np.maximum(1.0, fga_g), 0.0, 1.0)
+        tpr_10 = float(np.clip(tpr_series.ewm(alpha=0.18, min_periods=1).mean().iloc[-1], 0.0, 0.85))
+        stk_series = (stl_g + blk_g) / np.maximum(4.0, min_g)
+        stk_10 = float(np.clip(stk_series.ewm(alpha=0.18, min_periods=1).mean().iloc[-1], 0.0, 0.35))
         rim_sc = float((grp["blk"] + 0.20 * grp["reb"]).ewm(alpha=0.20, min_periods=1).mean().iloc[-1])
         pos_b = str(grp["pos_bucket"].iloc[-1])
 
@@ -440,6 +663,8 @@ def build_live_player_features(
             "reg_fpm": reg_fpm,
             "fpm_ew5": fpm_ew5,
             "usg_ew5": usg_ew5,
+            "tpr_10": tpr_10,
+            "stk_10": stk_10,
             "rim_sc": rim_sc,
             "pos_bucket": pos_b,
             "last_date": grp["game_date"].iloc[-1],
@@ -558,9 +783,17 @@ def build_live_player_features(
                 "reg_fpm": 0.85,
                 "fpm_ew5": 0.85,
                 "usg_ew5": 0.55,
+                "tpr_10": 0.15,
+                "stk_10": 0.06,
                 "pos_bucket": (player_pos_map.get(pk, "F") if player_pos_map else "F"),
                 "last_date": None,
             }
+
+        bio = player_bio_map.get(pk) if player_bio_map else None
+        dur = durability_map.get(pk) or {}
+        avail_rate = float(dur.get("avail_rate", DEFAULT_AVAIL_RATE))
+        ee_rate = float(dur.get("early_exit_rate", DEFAULT_EARLY_EXIT_RATE))
+        inj_body = bio.get("injury_body_part") if bio else None
 
         tm_dates = all_team_dates.get(tm, [])
         hist_dates = team_dates_hist.get(tm, [])
@@ -576,6 +809,7 @@ def build_live_player_features(
             prev_tm = [d for d in tm_dates if d < gd]
             tm_rest = float(np.clip((gd - prev_tm[-1]).days, 1.0, 5.0)) if prev_tm else 4.0
             g7d = float(sum(1 for d in prev_tm if 1 <= (gd - d).days <= 7))
+            is_b2b = 1.0 if tm_rest <= 1.0 else 0.0
 
             missed_prior = missed_before_next if idx_g == 0 else 0.0
             inj_ret = 1.0 if missed_prior >= 2.0 else 0.0
@@ -598,6 +832,8 @@ def build_live_player_features(
             savg = st["savg"]
             ew10 = st["ew10"]
             base_prior = 0.65 * savg + 0.35 * ew10
+            p_age, p_yexp, p_ht, p_bmi = _resolve_bio_values(bio, gd, latest_season, latest_season)
+            fpts_cv = float(np.clip(st["rstd"] / max(5.0, ew10), 0.10, 1.50))
 
             out_rows.append(
                 {
@@ -623,7 +859,7 @@ def build_live_player_features(
                     "games_played_prior": st["gp"] + idx_g,
                     "is_home": home,
                     "team_days_rest": tm_rest,
-                    "is_b2b": (1.0 if tm_rest <= 1.0 else 0.0),
+                    "is_b2b": is_b2b,
                     "player_games_missed_prior": missed_prior,
                     "is_injury_return": inj_ret,
                     "games_last_7d": g7d,
@@ -642,6 +878,17 @@ def build_live_player_features(
                     "opp_rim_protector_out": rim_out,
                     "fpm_ewma_5g": st["fpm_ew5"],
                     "usage_rate_ewma_5g": st["usg_ew5"],
+                    "player_age": p_age,
+                    "years_exp": p_yexp,
+                    "age_x_b2b": max(0.0, p_age - 25.0) * is_b2b,
+                    "player_height_in": p_ht,
+                    "player_bmi": p_bmi,
+                    "fpts_cv_10g": fpts_cv,
+                    "three_pt_rate_10g": st["tpr_10"],
+                    "stocks_pm_10g": st["stk_10"],
+                    "player_avail_rate": avail_rate,
+                    "player_early_exit_rate": ee_rate,
+                    "injury_body_part": inj_body,
                 }
             )
 

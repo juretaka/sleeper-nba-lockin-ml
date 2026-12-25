@@ -216,9 +216,14 @@ class LockInHybridModel:
             )
         self.tier_scales_ = scales
 
-    def fit_production(self, raw_df: pd.DataFrame, scoring: dict | None = None) -> "LockInHybridModel":
-        """Train v6 with walk-forward OOF conformal calibration across the full dataset."""
-        df = engineer_causal_features(raw_df, scoring=scoring)
+    def fit_production(
+        self,
+        raw_df: pd.DataFrame,
+        scoring: dict | None = None,
+        player_bio_map: dict[str, dict[str, Any]] | None = None,
+    ) -> "LockInHybridModel":
+        """Train v6.2 with walk-forward OOF conformal calibration across the full dataset."""
+        df = engineer_causal_features(raw_df, scoring=scoring, player_bio_map=player_bio_map)
         df = (
             df[df["games_played_prior"] >= 2]
             .sort_values(["game_date", "game_id", "player_key"])
@@ -304,7 +309,7 @@ class LockInHybridModel:
         ) if self.beta_ is not None else []
 
         self.metadata_ = {
-            "version": "v6.1",
+            "version": "v6.2",
             "trained_at_utc": datetime.now(timezone.utc).isoformat(),
             "n_training_rows": int(n),
             "n_features": int(len(V6_FEATURES)),

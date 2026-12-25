@@ -12,7 +12,7 @@ import pandas as pd
 from sleeper_lockin.brief import generate_daily_outputs
 from sleeper_lockin.config import SuiteConfig, load_config
 from sleeper_lockin.data.espn import fetch_schedule_range, sync_season_game_logs
-from sleeper_lockin.data.sleeper import LeagueSnapshot, SleeperClient
+from sleeper_lockin.data.sleeper import LeagueSnapshot, SleeperClient, load_player_bio_map
 from sleeper_lockin.engine.backtest import run_walk_forward_backtest
 from sleeper_lockin.engine.draft_analyzer import analyze_draft
 from sleeper_lockin.engine.lockin_dp import analyze_matchup
@@ -81,9 +81,12 @@ def run_fetch_data(
 
 
 def run_train(cfg: SuiteConfig, scoring: Mapping[str, float] | None = None) -> LockInHybridModel:
-    """Train v5 production model on all synced game logs and save artifacts."""
+    """Train v6.2 production model on all synced game logs and save artifacts."""
     raw_df = load_combined_game_logs(cfg)
-    model = LockInHybridModel(seed=cfg.seed).fit_production(raw_df, scoring=scoring)
+    bio_map = load_player_bio_map(cfg.cache_dir)
+    model = LockInHybridModel(seed=cfg.seed).fit_production(
+        raw_df, scoring=scoring, player_bio_map=bio_map
+    )
     model.save(cfg.model_path, cfg.model_meta_path)
     return model
 
@@ -91,11 +94,13 @@ def run_train(cfg: SuiteConfig, scoring: Mapping[str, float] | None = None) -> L
 def run_backtest(cfg: SuiteConfig, scoring: Mapping[str, float] | None = None) -> dict:
     """Run walk-forward backtest and save JSON report."""
     raw_df = load_combined_game_logs(cfg)
+    bio_map = load_player_bio_map(cfg.cache_dir)
     return run_walk_forward_backtest(
         raw_df=raw_df,
         scoring=scoring,
         report_path=cfg.backtest_report_path,
         seed=cfg.seed,
+        player_bio_map=bio_map,
     )
 
 
@@ -147,6 +152,16 @@ def run_daily_pipeline(
         seed=cfg.seed,
     )
 
+    ros_df = compute_ros_valuations(
+        history_df=raw_df,
+        future_schedule_df=future_sched,
+        playoff_start_date=po_start,
+        playoff_end_date=po_end,
+        snapshot=snapshot,
+        model=model,
+        seed=cfg.seed,
+    )
+
     opp_draws = matchup["opp"]["total_draws"] if matchup["opp"] else None
     waiver_df = rank_waiver_targets(
         snapshot=snapshot,
@@ -158,16 +173,7 @@ def run_daily_pipeline(
         opp_draws=opp_draws,
         n_sims=cfg.n_sims,
         seed=cfg.seed,
-    )
-
-    ros_df = compute_ros_valuations(
-        history_df=raw_df,
-        future_schedule_df=future_sched,
-        playoff_start_date=po_start,
-        playoff_end_date=po_end,
-        snapshot=snapshot,
-        model=model,
-        seed=cfg.seed,
+        ros_df=ros_df,
     )
 
     rankings_df = simulate_league_season(
@@ -294,9 +300,20 @@ def main(argv: list[str] | None = None) -> int:
     p_hist.add_argument("--season", default="current", help="'current', 'all', or season year e.g. '2025'")
     p_hist.add_argument("--include-playoffs", action="store_true", help="Include playoff weeks")
 
+    import os
+
     p_serve = sub.add_parser("serve", help="Launch the modern Pro Web Dashboard (FastAPI + HTML/JS)")
-    p_serve.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1)")
-    p_serve.add_argument("--port", type=int, default=8050, help="Bind port (default 8050)")
+    p_serve.add_argument(
+        "--host",
+        default="0.0.0.0" if os.getenv("K_SERVICE") else "127.0.0.1",
+        help="Bind host (default 127.0.0.1 locally, 0.0.0.0 on Cloud Run)",
+    )
+    p_serve.add_argument(
+        "--port",
+        type=int,
+        default=int(os.getenv("PORT", "8050")),
+        help="Bind port (default PORT env or 8050)",
+    )
     p_serve.add_argument("--no-open", action="store_true", help="Do not automatically open the browser")
 
     p_pages = sub.add_parser("export-pages", help="Export full 9-tab static GitHub Pages dashboard into docs/")
@@ -383,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
 
         url = f"http://{args.host}:{args.port}"
         print(f"Launching Sleeper NBA Lock-In Pro Dashboard at {url}")
-        if not args.no_open:
+        if not args.no_open and not os.getenv("K_SERVICE"):
             threading.Timer(1.2, lambda: webbrowser.open(url)).start()
         uvicorn.run("sleeper_lockin.web.server:app", host=args.host, port=args.port)
     elif args.command == "export-pages":

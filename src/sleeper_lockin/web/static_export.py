@@ -12,7 +12,7 @@ from sleeper_lockin.config import SuiteConfig
 from sleeper_lockin.web.server import STATIC_DIR, MatchupRequest, create_app
 
 DEFAULT_ACTIONS_URL = "https://github.com/juretaka/sleeper-nba-lockin-ml/actions/workflows/daily_update.yml"
-STATIC_ASSETS = ("styles.css", "tables.js", "charts.js", "app.js")
+STATIC_ASSETS = ("styles.css", "tables.js", "charts.js", "auth.js", "app.js")
 
 
 def _write_json(path: Path, payload: Any) -> int:

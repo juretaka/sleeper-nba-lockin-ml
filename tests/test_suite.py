@@ -612,16 +612,23 @@ def test_web_api_endpoints_and_static_assets():
     assert "matchups" in lmu and "leaderboard" in lmu and "teams" in lmu and "pairwise_win_prob" in lmu
     assert len(lmu["leaderboard"]) >= 2
 
-    # Test PUT -> GET -> DELETE on /api/locks for my_roster_id
+    # Test PUT -> GET -> DELETE on /api/locks for my_roster_id without mutating live lock_states.json
     my_rid = m_json["my_roster_id"]
     if m_json["my_lock_rows"]:
-        test_pid = m_json["my_lock_rows"][0]["player_id"]
-        was_saved = bool(m_json["my_saved_locks"].get(test_pid, False))
-        r_put = client.put("/api/locks", json={"roster_id": my_rid, "player_id": test_pid, "locked": True})
-        assert r_put.status_code == 200
-        assert r_put.json()["locks_by_roster"][str(my_rid)][str(test_pid)] is True
-        # Clean up / restore
-        client.put("/api/locks", json={"roster_id": my_rid, "player_id": test_pid, "locked": True if was_saved else None})
+        from sleeper_lockin.config import load_config
+
+        lock_path = load_config().lock_states_path
+        orig_bytes = lock_path.read_bytes() if lock_path.exists() else None
+        try:
+            test_pid = m_json["my_lock_rows"][0]["player_id"]
+            r_put = client.put("/api/locks", json={"roster_id": my_rid, "player_id": test_pid, "locked": True})
+            assert r_put.status_code == 200
+            assert r_put.json()["locks_by_roster"][str(my_rid)][str(test_pid)] is True
+        finally:
+            if orig_bytes is not None:
+                lock_path.write_bytes(orig_bytes)
+            elif lock_path.exists():
+                lock_path.unlink()
 
     r_guide = client.post("/api/guide", json={"user": user, "locked_overrides": {}})
     assert r_guide.status_code == 200
@@ -2782,7 +2789,530 @@ def test_configurable_slot_sims_scales_eval_draws_and_preserves_consistency():
     assert wp_lw == pytest.approx(ma_3000["win_prob"], abs=1e-4)
 
 
+def test_player_specific_play_prob_age_b2b_durability_and_body_part():
+    import pytest
+    from sleeper_lockin.engine.lockin_dp import compute_game_play_prob
+    from sleeper_lockin.engine.trades import default_ros_health_prob
+
+    assert compute_game_play_prob(None) == pytest.approx(0.96, abs=1e-9)
+    assert compute_game_play_prob("Probable") == pytest.approx(0.90, abs=1e-9)
+    assert compute_game_play_prob("Questionable") == pytest.approx(0.65, abs=1e-9)
+    assert compute_game_play_prob("Out", age=22.0, avail_rate=0.95) == 0.0
+
+    p_vet_b2b = compute_game_play_prob(
+        None, age=36.0, is_b2b=1.0, games_last_7d=4.0, avail_rate=0.72, height_in=84.0, bmi=26.5
+    )
+    p_young_b2b = compute_game_play_prob(
+        None, age=22.0, is_b2b=1.0, games_last_7d=3.0, avail_rate=0.94, height_in=76.0, bmi=22.5
+    )
+    p_vet_rest = compute_game_play_prob(
+        None, age=36.0, is_b2b=0.0, games_last_7d=3.0, avail_rate=0.72, height_in=84.0, bmi=26.5
+    )
+    assert 0.72 <= p_vet_b2b < p_vet_rest < 0.96
+    assert p_vet_b2b < p_young_b2b - 0.10
+
+    p_ham = compute_game_play_prob("Questionable", injury_body_part="Right Hamstring")
+    p_thumb = compute_game_play_prob("Questionable", injury_body_part="Left Thumb")
+    assert p_ham < p_thumb
+    assert 0.35 <= p_ham <= 0.80
+
+    assert default_ros_health_prob(None) == pytest.approx(0.96, abs=1e-9)
+    assert default_ros_health_prob("Out") == pytest.approx(0.70, abs=1e-9)
+    ros_vet = default_ros_health_prob(None, age=36.0, avail_rate=0.70, height_in=84.0)
+    ros_young = default_ros_health_prob(None, age=22.0, avail_rate=0.94, height_in=77.0)
+    assert ros_vet < ros_young
+    assert default_ros_health_prob("Out", injury_body_part="Hamstring") < default_ros_health_prob("Out", injury_body_part="Thumb")
 
 
+def test_markov_injury_carryover_and_early_exit_tail():
+    import pytest
+    from sleeper_lockin.engine.lockin_dp import _sample_play_sequence, simulate_skewed_draws
+
+    rng = np.random.default_rng(123)
+    p1, p2 = _sample_play_sequence([0.92, 0.92], 60_000, rng, is_b2b_flags=[0.0, 0.0], injury_status=None)
+    cond_play = float(np.mean(p2[p1]))
+    cond_miss = float(np.mean(p2[~p1]))
+    assert cond_play == pytest.approx(0.92, abs=0.015)
+    assert cond_miss == pytest.approx(0.38, abs=0.03)
+
+    rng_b = np.random.default_rng(124)
+    pb1, pb2 = _sample_play_sequence([0.92, 0.92], 60_000, rng_b, is_b2b_flags=[0.0, 1.0], injury_status=None)
+    cond_miss_b2b = float(np.mean(pb2[~pb1]))
+    assert cond_miss_b2b == pytest.approx(0.72, abs=0.03)
+    assert cond_miss_b2b > cond_miss + 0.25
+
+    rng_e0 = np.random.default_rng(777)
+    rng_e1 = np.random.default_rng(777)
+    d0 = simulate_skewed_draws(30.0, 6.0, 7.0, 80_000, rng_e0, early_exit_prob=0.0)
+    d1 = simulate_skewed_draws(30.0, 6.0, 7.0, 80_000, rng_e1, early_exit_prob=0.05)
+    assert float(np.mean(d1)) == pytest.approx(30.0, abs=0.25)
+    tail0 = float(np.mean(d0 < 12.0))
+    tail1 = float(np.mean(d1 < 12.0))
+    assert tail1 > tail0 + 0.015
+
+
+def test_v62_player_specific_causal_features_and_parity():
+    import pytest
+    from sleeper_lockin.features import (
+        MIN_FEATURE_NAMES,
+        V6_FEATURES,
+        build_live_player_features,
+        compute_player_durability_stats,
+        engineer_causal_features,
+    )
+
+    new_feats = [
+        "player_age", "years_exp", "age_x_b2b", "player_height_in",
+        "player_bmi", "fpts_cv_10g", "three_pt_rate_10g", "stocks_pm_10g",
+    ]
+    assert len(V6_FEATURES) == 41
+    for f in new_feats:
+        assert f in V6_FEATURES
+    assert len(MIN_FEATURE_NAMES) == 20
+    for f in new_feats:
+        assert f not in MIN_FEATURE_NAMES
+
+    dates = pd.to_datetime([
+        "2026-11-01", "2026-11-03", "2026-11-05", "2026-11-07", "2026-11-09", "2026-11-10"
+    ])
+    rows = []
+    for i, gd in enumerate(dates):
+        # Ironman plays all 6 games; fragile player misses games 2 and 4 and exits early in game 3
+        rows.append({
+            "game_id": f"g_{i}", "game_date": gd, "season": 2026,
+            "player_id": "p_iron", "player_name": "Iron Man", "player_key": "iron man",
+            "team": "BOS", "opponent": "NYK", "home": 1.0,
+            "minutes": 34.0, "pts": 22.0, "reb": 6.0, "ast": 5.0,
+            "stl": 1.0, "blk": 1.0, "fg3m": 3.0, "tov": 2.0,
+            "fgm": 8.0, "fga": 16.0, "ftm": 3.0, "fta": 4.0,
+            "pos_bucket": "G", "starter": 1.0, "vegas_total": 224.0, "team_spread": -3.0,
+        })
+        if i not in {2, 4}:
+            m_val = 10.0 if i == 3 else 30.0
+            rows.append({
+                "game_id": f"g_{i}", "game_date": gd, "season": 2026,
+                "player_id": "p_frag", "player_name": "Fragile Big", "player_key": "fragile big",
+                "team": "BOS", "opponent": "NYK", "home": 1.0,
+                "minutes": m_val, "pts": 16.0, "reb": 9.0, "ast": 2.0,
+                "stl": 0.0, "blk": 2.0, "fg3m": 0.0, "tov": 2.0,
+                "fgm": 6.0, "fga": 12.0, "ftm": 4.0, "fta": 5.0,
+                "pos_bucket": "C", "starter": 1.0, "vegas_total": 224.0, "team_spread": -3.0,
+            })
+    full_df = pd.DataFrame(rows)
+    bio_map = {
+        "iron man": {"age": 24.0, "birth_date": "2002-11-10", "years_exp": 3, "height_in": 76.0, "weight_lb": 205.0, "injury_body_part": None},
+        "fragile big": {"age": 34.0, "birth_date": "1992-11-10", "years_exp": 12, "height_in": 84.0, "weight_lb": 255.0, "injury_body_part": "Knee"},
+    }
+    eng = engineer_causal_features(full_df, player_bio_map=bio_map)
+    g5 = eng[eng["game_id"] == "g_5"].set_index("player_key")
+
+    pre_df = full_df[full_df["game_id"] != "g_5"].copy()
+    up_df = pd.DataFrame([{
+        "game_id": "g_5", "game_date": dates[5], "team": "BOS", "opponent": "NYK",
+        "home": 1.0, "vegas_total": 224.0, "team_spread": -3.0,
+    }])
+    live = build_live_player_features(
+        pre_df,
+        up_df,
+        player_team_map={"iron man": "BOS", "fragile big": "BOS"},
+        injured_out_keys_by_team={},
+        player_pos_map={"iron man": "G", "fragile big": "C"},
+        player_bio_map=bio_map,
+    ).set_index("player_key")
+
+    for col in new_feats:
+        assert live.loc["iron man", col] == pytest.approx(g5.loc["iron man", col], abs=1e-5)
+        assert live.loc["fragile big", col] == pytest.approx(g5.loc["fragile big", col], abs=1e-5)
+
+    assert g5.loc["fragile big", "age_x_b2b"] == pytest.approx(9.0, abs=0.05)
+    assert g5.loc["iron man", "age_x_b2b"] == pytest.approx(0.0, abs=1e-5)
+    dur = compute_player_durability_stats(pre_df)
+    assert dur["iron man"]["avail_rate"] > dur["fragile big"]["avail_rate"]
+    assert dur["fragile big"]["early_exit_rate"] > dur["iron man"]["early_exit_rate"]
+    assert live.loc["fragile big", "injury_body_part"] == "Knee"
+
+
+def test_breakout_role_stickiness_4_factors_and_mara_squeeze():
+    from sleeper_lockin.engine.breakout import compute_role_stickiness_and_breakout_profiles
+
+    dates = pd.date_range("2026-10-20", periods=14, freq="2D")
+    rows = []
+    for i, gd in enumerate(dates):
+        # OKC wins all games (contender), WAS loses all games (tanking)
+        def _row(gid, tm, opp, pid, name, pk, mins, pts, pos_b="F"):
+            return {
+                "game_id": gid, "game_date": gd, "season": 2026,
+                "player_id": pid, "player_name": name, "player_key": pk,
+                "team": tm, "opponent": opp, "home": 1.0,
+                "minutes": mins, "pts": pts, "reb": 5.0, "ast": 3.0,
+                "stl": 1.0, "blk": 1.0, "fg3m": 1.0, "tov": 1.0,
+                "fgm": 6.0, "fga": 12.0, "ftm": 2.0, "fta": 3.0,
+                "pos_bucket": pos_b, "starter": 1.0 if mins >= 24 else 0.0,
+                "vegas_total": 225.0, "team_spread": -4.0,
+            }
+        # OKC contender games
+        rows.append(_row(f"okc_{i}", "OKC", "WAS", "sga", "SGA", "sga", 34.0, 40.0, "G"))
+        rows.append(_row(f"okc_{i}", "OKC", "WAS", "ih", "Hartenstein", "hartenstein", 28.0, 20.0, "C"))
+        if i < 3:
+            rows.append(_row(f"okc_{i}", "OKC", "WAS", "chet", "Chet Holmgren", "chet holmgren", 30.0, 24.0, "C"))
+            rows.append(_row(f"okc_{i}", "OKC", "WAS", "mara", "Aday Mara", "aday mara", 13.0, 10.0, "C"))
+            rows.append(_row(f"okc_{i}", "OKC", "WAS", "purec", "Vet Backup", "vet backup", 12.0, 6.0, "C"))
+        else:
+            rows.append(_row(f"okc_{i}", "OKC", "WAS", "mara", "Aday Mara", "aday mara", 26.0, 26.0, "C"))
+            rows.append(_row(f"okc_{i}", "OKC", "WAS", "purec", "Vet Backup", "vet backup", 22.0, 12.0, "C"))
+
+        # WAS tanking games
+        rows.append(_row(f"okc_{i}", "WAS", "OKC", "wg", "Tank Guard", "tank guard", 30.0, 15.0, "G"))
+        if i < 3:
+            rows.append(_row(f"okc_{i}", "WAS", "OKC", "oldv", "Old Vet", "old vet", 30.0, 15.0, "F"))
+            rows.append(_row(f"okc_{i}", "WAS", "OKC", "irw", "IR Wing", "ir wing", 28.0, 10.0, "F"))
+            rows.append(_row(f"okc_{i}", "WAS", "OKC", "yw", "Young Wing", "young wing", 14.0, 10.0, "F"))
+        else:
+            rows.append(_row(f"okc_{i}", "WAS", "OKC", "yw", "Young Wing", "young wing", 28.0, 26.0, "F"))
+
+    hist_df = pd.DataFrame(rows)
+    pdb = {
+        "sga": PlayerInfo("sga", "SGA", "sga", "OKC", ("PG", "SG"), None, "ACT", age=28.0, years_exp=8),
+        "ih": PlayerInfo("ih", "Hartenstein", "hartenstein", "OKC", ("C", "PF"), None, "ACT", age=28.0, years_exp=8),
+        "chet": PlayerInfo("chet", "Chet Holmgren", "chet holmgren", "OKC", ("C", "PF"), "Out", "ACT", age=24.0, years_exp=3),
+        "mara": PlayerInfo("mara", "Aday Mara", "aday mara", "OKC", ("C", "PF"), None, "ACT", age=21.7, years_exp=0),
+        "purec": PlayerInfo("purec", "Vet Backup", "vet backup", "OKC", ("C",), None, "ACT", age=31.5, years_exp=9),
+        "wg": PlayerInfo("wg", "Tank Guard", "tank guard", "WAS", ("PG",), None, "ACT", age=24.0, years_exp=3),
+        "oldv": PlayerInfo("oldv", "Old Vet", "old vet", "WAS", ("SF",), "Out", "ACT", age=33.0, years_exp=11),
+        "irw": PlayerInfo("irw", "IR Wing", "ir wing", "WAS", ("SF", "PF"), "IR", "ACT", age=26.0, years_exp=5),
+        "yw": PlayerInfo("yw", "Young Wing", "young wing", "WAS", ("SF", "PF"), None, "ACT", age=21.0, years_exp=1),
+    }
+    snap = LeagueSnapshot(
+        league_id="L1", league_name="Test", season="2026", week=10,
+        season_start_date="2026-10-20", playoff_week_start=22, playoff_teams=6, num_teams=2,
+        roster_positions=["PG", "C", "BN"], scoring_settings={"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5},
+        teams={1: TeamState(1, "u1", "me", 5, 2, 0, 1000.0, 900.0, ["sga"], ["sga"], [], {}, 1, 0.0)},
+        players_db=pdb, rostered_ids={"sga"}, free_agent_ids=["mara", "purec", "yw"],
+        injured_out_keys_by_team={"OKC": {"chet holmgren"}, "WAS": {"old vet", "ir wing"}},
+        live_week=10,
+    )
+    profiles, ir_keep = compute_role_stickiness_and_breakout_profiles(hist_df, snap)
+    assert profiles["young wing"]["retention_prob"] > profiles["vet backup"]["retention_prob"] + 0.35
+    assert profiles["young wing"]["role_tag"] == "Sticky Breakout"
+    assert profiles["vet backup"]["role_tag"] == "Short-Term Rental"
+    assert profiles["aday mara"]["observed_vacuum_surge"] >= 12.0
+    assert profiles["aday mara"]["n_other_same_pb_core"] >= 2
+    assert profiles["aday mara"]["ros_role_mult"] < 1.0
+    assert ir_keep["WAS"] > ir_keep["OKC"]
+
+
+def test_waiver_short_term_vs_ros_and_ir_stashes():
+    import pytest
+    from sleeper_lockin.config import load_config
+    from sleeper_lockin.engine.lockin_dp import analyze_matchup
+    from sleeper_lockin.engine.waivers import rank_waiver_targets
+    from sleeper_lockin.model import LockInHybridModel
+
+    cfg = load_config()
+    if not cfg.model_path.exists():
+        pytest.skip("model_v6 artifact not present")
+    model = LockInHybridModel.load(cfg.model_path)
+
+    nba_today = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=11)).tz_localize(None).normalize()
+    g1 = (nba_today + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    g2 = (nba_today + pd.Timedelta(days=2)).strftime("%Y-%m-%d")
+    gn1 = (nba_today + pd.Timedelta(days=7)).strftime("%Y-%m-%d")
+
+    pdb = {
+        "m1": PlayerInfo("m1", "My Guard", "my guard", "DET", ("PG", "SG"), None, "ACT", age=25.0),
+        "o1": PlayerInfo("o1", "Opp Guard", "opp guard", "LAL", ("PG", "SG"), None, "ACT", age=25.0),
+        "fa1": PlayerInfo("fa1", "Active FA", "active fa", "DET", ("PG", "SG"), None, "ACT", age=22.0),
+        "ir1": PlayerInfo("ir1", "IR Star", "ir star", "LAL", ("SF", "PF"), "IR", "ACT", age=24.0, injury_body_part="Knee"),
+    }
+    hist_rows = []
+    for k_i in range(4):
+        d = (nba_today - pd.Timedelta(days=10 - 2 * k_i)).strftime("%Y-%m-%d")
+        for pid, nm, pk, tm, pts, mins in [
+            ("m1", "My Guard", "my guard", "DET", 16.0, 26.0),
+            ("o1", "Opp Guard", "opp guard", "LAL", 16.0, 26.0),
+            ("fa1", "Active FA", "active fa", "DET", 22.0, 30.0),
+            ("ir1", "IR Star", "ir star", "LAL", 28.0, 32.0),
+        ]:
+            hist_rows.append({
+                "game_id": f"h_{k_i}_{tm}", "game_date": d, "season": 2026,
+                "player_id": pid, "player_name": nm, "player_key": pk,
+                "team": tm, "opponent": "CHI", "home": 1.0,
+                "minutes": mins, "pts": pts, "reb": 5.0, "ast": 4.0,
+                "stl": 1.0, "blk": 1.0, "fg3m": 2.0, "tov": 1.0,
+                "fgm": 6.0, "fga": 14.0, "ftm": 2.0, "fta": 3.0,
+                "pos_bucket": "G", "starter": 1.0, "vegas_total": 224.0, "team_spread": -2.0,
+            })
+    hist_df = pd.DataFrame(hist_rows)
+    wk_sched = pd.DataFrame([
+        {"game_id": f"w1_{tm}", "game_date": pd.Timestamp(g1), "team": tm, "opponent": "NYK", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 224.0, "team_spread": -2.0}
+        for tm in ("DET", "LAL")
+    ] + [
+        {"game_id": f"w2_{tm}", "game_date": pd.Timestamp(g2), "team": tm, "opponent": "BOS", "home": 0.0, "completed": False, "is_nba_cup": False, "vegas_total": 224.0, "team_spread": 2.0}
+        for tm in ("DET", "LAL")
+    ])
+    nxt_sched = pd.DataFrame([
+        {"game_id": f"n1_{tm}", "game_date": pd.Timestamp(gn1), "team": tm, "opponent": "MIA", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 222.0, "team_spread": -1.0}
+        for tm in ("DET", "LAL")
+    ])
+    my_team = TeamState(1, "u1", "me", 5, 2, 0, 1000.0, 900.0, ["m1"], ["m1"], [], {}, 1, 0.0)
+    opp_team = TeamState(2, "u2", "opp", 4, 3, 0, 950.0, 940.0, ["o1"], ["o1"], [], {}, 1, 0.0)
+    snap = LeagueSnapshot(
+        league_id="L1", league_name="Test", season="2026", week=10,
+        season_start_date="2026-10-20", playoff_week_start=22, playoff_teams=6, num_teams=2,
+        roster_positions=["PG", "UTIL", "BN"], scoring_settings={"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5},
+        teams={1: my_team, 2: opp_team}, players_db=pdb, rostered_ids={"m1", "o1"},
+        free_agent_ids=["fa1", "ir1"], injured_out_keys_by_team={"LAL": {"ir star"}}, live_week=10,
+    )
+    ma = analyze_matchup(my_team, opp_team, snap, hist_df, wk_sched, model, n_sims=2000, seed=42, slot_sims=400)
+    ros_df = pd.DataFrame([
+        {"player_id": "m1", "weekly_lockin_ev": 18.0, "healthy_weekly_ev": 18.5, "playoff_weekly_ev": 18.0, "ros_health_pct": 95.0, "rostered": True},
+        {"player_id": "fa1", "weekly_lockin_ev": 23.0, "healthy_weekly_ev": 23.5, "playoff_weekly_ev": 24.0, "ros_health_pct": 96.0, "rostered": False},
+        {"player_id": "ir1", "weekly_lockin_ev": 21.0, "healthy_weekly_ev": 31.0, "playoff_weekly_ev": 22.0, "ros_health_pct": 42.0, "rostered": False},
+    ])
+    wdf = rank_waiver_targets(
+        snap, hist_df, wk_sched, nxt_sched, model, ma["my"], ma["opp"]["total_draws"],
+        n_sims=2000, seed=42, ros_df=ros_df, include_ir_stashes=True,
+    )
+    required_cols = {
+        "ros_weekly_ev", "ros_ev_gain", "ros_replaces", "playoff_weekly_ev",
+        "ros_health_pct", "avail_rate_pct", "stickiness_pct", "breakout_score",
+        "role_tag", "role_reason", "blended_score", "is_ir_stash",
+    }
+    assert required_cols.issubset(set(wdf.columns))
+    assert list(wdf["player_id"]) == ["fa1", "ir1"]
+    ir_row = wdf[wdf["player_id"] == "ir1"].iloc[0]
+    assert bool(ir_row["is_ir_stash"]) is True
+    assert ir_row["role_tag"] == "IR Stash"
+    assert ir_row["rem_week_ev"] == 0.0
+    assert ir_row["ros_weekly_ev"] == pytest.approx(21.0, abs=0.1)
+
+
+class _FakeDocSnap:
+    def __init__(self, data):
+        self._data = data
+
+    @property
+    def exists(self):
+        return self._data is not None
+
+    def to_dict(self):
+        import copy
+        return copy.deepcopy(self._data) if self._data is not None else None
+
+
+class _FakeDocRef:
+    def __init__(self, store, doc_id):
+        self._store = store
+        self._doc_id = doc_id
+
+    def get(self):
+        return _FakeDocSnap(self._store.get(self._doc_id))
+
+    def set(self, payload):
+        import copy
+        self._store[self._doc_id] = copy.deepcopy(payload)
+
+    def delete(self):
+        self._store.pop(self._doc_id, None)
+
+
+class _FakeCollectionRef:
+    def __init__(self, store):
+        self._store = store
+
+    def document(self, doc_id):
+        return _FakeDocRef(self._store, doc_id)
+
+
+class _FakeFirestoreClient:
+    def __init__(self):
+        self.collections = {}
+
+    def collection(self, name):
+        return _FakeCollectionRef(self.collections.setdefault(name, {}))
+
+
+def test_cloud_auth_and_firestore_lock_store_isolation(tmp_path, monkeypatch):
+    import json
+    import pytest
+    from fastapi.testclient import TestClient
+    from sleeper_lockin.cloud_auth import FirebaseRuntimeConfig, load_firebase_runtime_config
+    from sleeper_lockin.lock_store import FirestoreLockStateStore
+    from sleeper_lockin.web.server import clear_caches, create_app
+
+    # Missing config -> disabled
+    missing_cfg = load_firebase_runtime_config(tmp_path)
+    assert missing_cfg.enabled is False
+    assert missing_cfg.client_config is None
+
+    # Valid config -> enabled with public client fields only
+    cfg_file = tmp_path / "firebase-applet-config.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "apiKey": "test-api-key",
+                "authDomain": "test.firebaseapp.com",
+                "projectId": "test-proj",
+                "appId": "1:123:web:abc",
+                "firestoreDatabaseId": "lockin-db",
+                "privateSecretShouldBeIgnored": "nope",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ADMIN_EMAILS", "admin@example.com")
+    loaded = load_firebase_runtime_config(tmp_path)
+    assert loaded.enabled is True
+    assert loaded.project_id == "test-proj"
+    assert loaded.firestore_database_id == "lockin-db"
+    assert loaded.client_config is not None
+    assert "privateSecretShouldBeIgnored" not in loaded.client_config
+    assert "admin@example.com" in loaded.admin_emails
+
+    # Unit-test FirestoreLockStateStore isolation and cache invalidation
+    fake_db = _FakeFirestoreClient()
+    shared_cache = {}
+    import threading
+    shared_lock = threading.Lock()
+    anon = FirestoreLockStateStore("test-proj", "lockin-db", owner_uid=None, client=fake_db, shared_cache=shared_cache, shared_lock=shared_lock)
+    assert anon.get_week_lock_entries("L1", "2026", 10) == {}
+    assert fake_db.collections == {}
+    with pytest.raises(PermissionError):
+        anon.set_player_lock("L1", "2026", 10, 1, "p1", True)
+
+    sa = FirestoreLockStateStore("test-proj", "lockin-db", owner_uid="uid_a", client=fake_db, shared_cache=shared_cache, shared_lock=shared_lock)
+    sb = FirestoreLockStateStore("test-proj", "lockin-db", owner_uid="uid_b", client=fake_db, shared_cache=shared_cache, shared_lock=shared_lock)
+    sa.set_player_lock("L1", "2026", 10, 1, "p1", True, slot="PG", score=42.5)
+    assert sa.get_week_locks("L1", "2026", 10) == {"1": {"p1": True}}
+    assert sa.get_roster_locked_slots("L1", "2026", 10, 1) == {"p1": "PG"}
+    assert sb.get_week_locks("L1", "2026", 10) == {}
+    sa.set_roster_locks_batch("L1", "2026", 10, 1, [{"player_id": "p2", "locked": True, "slot": "UTIL"}])
+    assert sa.get_week_locks("L1", "2026", 10) == {"1": {"p1": True, "p2": True}}
+    sa.clear_roster_locks("L1", "2026", 10, roster_id=1)
+    assert sa.get_week_locks("L1", "2026", 10) == {}
+    assert "uid_a__L1_2026_10" not in fake_db.collections.get("lock_weeks", {})
+
+    # End-to-end FastAPI auth middleware & per-user isolation
+    tokens = {
+        "tok_a": {"uid": "uid_a", "email": "admin@example.com", "email_verified": True, "name": "Alice"},
+        "tok_b": {"uid": "uid_b", "email": "other@example.com", "email_verified": True, "name": "Bob"},
+    }
+
+    def _verifier(tok: str):
+        if tok not in tokens:
+            raise ValueError("invalid")
+        return tokens[tok]
+
+    clear_caches()
+    fb_cfg = FirebaseRuntimeConfig(
+        enabled=True,
+        client_config=loaded.client_config,
+        project_id="test-proj",
+        firestore_database_id="lockin-db",
+        admin_emails=frozenset({"admin@example.com"}),
+    )
+    api_db = _FakeFirestoreClient()
+    app = create_app(firebase_config=fb_cfg, token_verifier=_verifier, firestore_client=api_db)
+    client = TestClient(app)
+
+    r_cfg = client.get("/api/auth/config")
+    assert r_cfg.status_code == 200
+    assert r_cfg.json()["enabled"] is True
+    assert r_cfg.json()["firebaseConfig"]["projectId"] == "test-proj"
+
+    # Unauthenticated & invalid token blocked on write/admin endpoints
+    assert client.put("/api/locks", json={"roster_id": 1, "player_id": "p1", "locked": True}).status_code == 401
+    assert client.put("/api/locks/batch", json={"roster_id": 1, "locks": []}).status_code == 401
+    assert client.delete("/api/locks").status_code == 401
+    assert client.post("/api/refresh").status_code == 401
+    assert client.post("/api/backtest/run").status_code == 401
+    assert client.put(
+        "/api/locks",
+        json={"roster_id": 1, "player_id": "p1", "locked": True},
+        headers={"Authorization": "Bearer bad_tok"},
+    ).status_code == 401
+
+    # Non-admin user gets 403 on admin endpoints
+    assert client.post("/api/refresh", headers={"Authorization": "Bearer tok_b"}).status_code == 403
+    assert client.post("/api/backtest/run", headers={"Authorization": "Bearer tok_b"}).status_code == 403
+
+    # User A saves a lock; User B sees empty locks; anonymous sees empty locks
+    r_put_a = client.put(
+        "/api/locks",
+        json={"roster_id": 1, "player_id": "1613", "locked": True, "slot": "C"},
+        headers={"Authorization": "Bearer tok_a"},
+    )
+    assert r_put_a.status_code == 200
+    assert r_put_a.json()["locks_by_roster"]["1"]["1613"] is True
+
+    r_get_a = client.get("/api/locks", headers={"Authorization": "Bearer tok_a"})
+    r_get_b = client.get("/api/locks", headers={"Authorization": "Bearer tok_b"})
+    r_get_anon = client.get("/api/locks")
+    assert r_get_a.json()["locks_by_roster"] == {"1": {"1613": True}}
+    assert r_get_b.json()["locks_by_roster"] == {}
+    assert r_get_anon.json()["locks_by_roster"] == {}
+
+
+def test_waiver_endpoint_cache_and_plotly_fallback(monkeypatch):
+    import builtins
+    from fastapi.testclient import TestClient
+    import sleeper_lockin.web.server as srv
+    from sleeper_lockin.config import load_config
+
+    srv.clear_caches()
+    calls = {"n": 0}
+    orig_rank = srv.rank_waiver_targets
+
+    def _counting_rank(*args, **kwargs):
+        calls["n"] += 1
+        return orig_rank(*args, **kwargs)
+
+    monkeypatch.setattr(srv, "rank_waiver_targets", _counting_rank)
+    app = srv.create_app()
+    client = TestClient(app)
+
+    # First call computes, second call hits TTL cache
+    boot = client.get("/api/bootstrap").json()
+    user = boot["selected_user"]
+    my_rid = boot["my_team"]["roster_id"]
+    r1 = client.get("/api/waivers", params={"user": user})
+    assert r1.status_code == 200
+    assert calls["n"] == 1
+    r2 = client.get("/api/waivers", params={"user": user})
+    assert r2.status_code == 200
+    assert calls["n"] == 1
+
+    # Lock mutation invalidates waivers cache (preserve live lock_states.json bytes)
+    lock_path = load_config().lock_states_path
+    orig_bytes = lock_path.read_bytes() if lock_path.exists() else None
+    try:
+        r_put = client.put("/api/locks", json={"roster_id": my_rid, "player_id": "999999", "locked": False})
+        assert r_put.status_code == 200
+        r3 = client.get("/api/waivers", params={"user": user})
+        assert r3.status_code == 200
+        assert calls["n"] == 2
+    finally:
+        if orig_bytes is not None:
+            lock_path.write_bytes(orig_bytes)
+        elif lock_path.exists():
+            lock_path.unlink()
+        srv.clear_caches()
+
+    # Local plotly returns 200 JS
+    r_plot = client.get("/static/plotly.min.js", follow_redirects=False)
+    assert r_plot.status_code == 200
+
+    # Missing plotly wheel falls back to CDN 302 redirect
+    real_import = builtins.__import__
+
+    def _no_plotly_import(name, *args, **kwargs):
+        if name == "plotly":
+            raise ImportError("simulated slim cloud container without plotly")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _no_plotly_import)
+    r_cdn = client.get("/static/plotly.min.js", follow_redirects=False)
+    assert r_cdn.status_code == 302
+    assert r_cdn.headers["location"].startswith("https://cdn.plot.ly/")
 
 

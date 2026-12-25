@@ -7,20 +7,28 @@ import json
 import math
 import threading
 import time
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from sleeper_lockin.cli import get_week_date_bounds, load_combined_game_logs, run_fetch_data
+from sleeper_lockin.cloud_auth import (
+    AuthUser,
+    FirebaseRuntimeConfig,
+    is_admin_user,
+    load_firebase_runtime_config,
+    verify_bearer_token,
+)
 from sleeper_lockin.config import SuiteConfig, load_config
 from sleeper_lockin.data.espn import fetch_schedule_range
-from sleeper_lockin.data.sleeper import SleeperClient
+from sleeper_lockin.data.sleeper import SleeperClient, load_player_bio_map
 from sleeper_lockin.engine.backtest import run_walk_forward_backtest
 from sleeper_lockin.engine.draft_analyzer import analyze_draft
 from sleeper_lockin.engine.lockin_dp import (
@@ -38,18 +46,62 @@ from sleeper_lockin.engine.power_rankings import simulate_league_season
 from sleeper_lockin.engine.team_guide import build_weekly_team_guide, render_weekly_gameplan_md
 from sleeper_lockin.engine.trades import compute_ros_valuations, default_ros_health_prob, evaluate_trade
 from sleeper_lockin.engine.waivers import rank_waiver_targets
-from sleeper_lockin.lock_store import LockStateStore
+from sleeper_lockin.lock_store import FirestoreLockStateStore, LockStateStore
 from sleeper_lockin.model import LockInHybridModel
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+PLOTLY_CDN_URL = "https://cdn.plot.ly/plotly-2.35.2.min.js"
 
 _CACHE_LOCK = threading.Lock()
 _CACHE_STORE: dict[tuple[Any, ...], tuple[float, Any]] = {}
 _LOCK_STORE_GUARD = threading.Lock()
 _LOCK_STORES: dict[Path, LockStateStore] = {}
+_FS_CLIENT_LOCK = threading.Lock()
+_FS_CLIENTS: dict[tuple[str, str], Any] = {}
+_FS_WEEK_CACHE_LOCK = threading.Lock()
+_FS_WEEK_CACHE: dict[tuple[str, str, str, int], tuple[float, dict[str, dict[str, dict[str, Any]]]]] = {}
+
+_CURRENT_AUTH_USER: ContextVar[AuthUser | None] = ContextVar("sleeper_auth_user", default=None)
+_AUTH_TOKEN_ERROR: ContextVar[bool] = ContextVar("sleeper_auth_token_error", default=False)
+_CURRENT_FB_CFG: ContextVar[FirebaseRuntimeConfig | None] = ContextVar("sleeper_fb_cfg", default=None)
+_CURRENT_FS_CLIENT: ContextVar[Any] = ContextVar("sleeper_fs_client", default=None)
 
 
-def _get_lock_store(cfg: SuiteConfig) -> LockStateStore:
+def _get_firestore_client_singleton(project_id: str, database_id: str | None) -> Any:
+    db_key = str(database_id or "(default)").strip() or "(default)"
+    key = (str(project_id), db_key)
+    with _FS_CLIENT_LOCK:
+        client = _FS_CLIENTS.get(key)
+        if client is None:
+            from google.cloud import firestore
+
+            client = firestore.Client(project=project_id, database=db_key)
+            _FS_CLIENTS[key] = client
+        return client
+
+
+def _get_lock_store(
+    cfg: SuiteConfig,
+    firebase_cfg: FirebaseRuntimeConfig | None = None,
+) -> LockStateStore:
+    fb_cfg = firebase_cfg if firebase_cfg is not None else _CURRENT_FB_CFG.get()
+    if fb_cfg is not None and fb_cfg.enabled and fb_cfg.project_id:
+        user = _CURRENT_AUTH_USER.get()
+        injected_client = _CURRENT_FS_CLIENT.get()
+        client = injected_client if injected_client is not None else (
+            _get_firestore_client_singleton(fb_cfg.project_id, fb_cfg.firestore_database_id)
+            if user is not None
+            else None
+        )
+        return FirestoreLockStateStore(
+            project_id=fb_cfg.project_id,
+            database_id=fb_cfg.firestore_database_id,
+            owner_uid=user.uid if user is not None else None,
+            client=client,
+            cache_ttl_sec=15.0,
+            shared_cache=_FS_WEEK_CACHE,
+            shared_lock=_FS_WEEK_CACHE_LOCK,
+        )
     p = cfg.lock_states_path.resolve()
     with _LOCK_STORE_GUARD:
         store = _LOCK_STORES.get(p)
@@ -65,6 +117,8 @@ def clear_caches() -> None:
         for k in list(_CACHE_STORE.keys()):
             if k[0] != "model":
                 _CACHE_STORE.pop(k, None)
+    with _FS_WEEK_CACHE_LOCK:
+        _FS_WEEK_CACHE.clear()
 
 
 def _invalidate_prefix(prefix: str) -> None:
@@ -232,12 +286,20 @@ def _player_schedule_metrics(p: Any, is_locked: bool) -> dict[str, Any]:
         cut = g.get("ev_cutoff")
         mins = float(g.get("pred_minutes", 0.0))
         ou = float(g.get("vegas_total", 0.0))
+        p_play_g = g.get("p_play")
+        play_pct = round(float(p_play_g) * 100.0, 1) if p_play_g is not None else None
+        is_b2b_g = bool(float(g.get("is_b2b", 0.0) or 0.0) >= 0.5)
         cut_txt = f", cut {float(cut):.1f}" if cut is not None else ""
         compact_parts.append(f"{lbl}: {mu:.1f} ({q16:.0f}–{q84:.0f}{cut_txt})")
+        risk_txt = ""
+        if play_pct is not None:
+            risk_txt += f" · Play {play_pct:.0f}%"
+        if is_b2b_g:
+            risk_txt += " · B2B"
         tip_parts.append(
             f"{lbl} → EV {mu:.1f} | 68% {q16:.0f}–{q84:.0f} | "
             + (f"Lock Cut {float(cut):.1f} | " if cut is not None else "Final Game | ")
-            + f"{mins:.0f}m · O/U {ou:.0f}"
+            + f"{mins:.0f}m · O/U {ou:.0f}{risk_txt}"
         )
         detail_list.append(
             {
@@ -248,6 +310,8 @@ def _player_schedule_metrics(p: Any, is_locked: bool) -> dict[str, Any]:
                 "ev_cutoff": round(float(cut), 1) if cut is not None else None,
                 "pred_minutes": round(mins, 1),
                 "vegas_total": round(ou, 1),
+                "play_prob_pct": play_pct,
+                "is_b2b": is_b2b_g,
             }
         )
 
@@ -298,7 +362,7 @@ def _load_snapshot_bundles(cfg: SuiteConfig, week: int | None):
     return _cached(("snapshot_bundle", cfg.league_id, wk_key), 600.0, _fetch)
 
 
-def _load_ros_and_rankings_cached(cfg: SuiteConfig, week: int | None):
+def _load_ros_cached(cfg: SuiteConfig, week: int | None):
     snap, _, _, fut_sched, po_start, po_end = _load_snapshot_bundles(cfg, week)
     mdl = _load_model_cached(cfg)
     logs = _load_logs_cached(cfg)
@@ -314,7 +378,12 @@ def _load_ros_and_rankings_cached(cfg: SuiteConfig, week: int | None):
             seed=cfg.seed,
         )
 
-    ros_df = _cached(("ros", cfg.league_id, snap.week, str(cfg.model_path)), 1800.0, _compute_ros)
+    return _cached(("ros", cfg.league_id, snap.week, str(cfg.model_path)), 1800.0, _compute_ros)
+
+
+def _load_ros_and_rankings_cached(cfg: SuiteConfig, week: int | None):
+    snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, week)
+    ros_df = _load_ros_cached(cfg, week)
 
     def _compute_pr():
         client = SleeperClient(cache_dir=cfg.cache_dir)
@@ -433,7 +502,7 @@ def _sim_config_payload(cfg: SuiteConfig, slot_sims: int | None = None) -> dict[
         "canonical_slot_sims": eff_slot_sims,
         "dp_sims": int(cfg.n_sims),
         "season_sims": int(cfg.season_sims),
-        "model_version": str(meta.get("version", "v6.1")),
+        "model_version": str(meta.get("version", "v6.2")),
         "n_features": int(meta.get("n_features", len(V6_FEATURES))),
         "n_training_rows": meta.get("n_training_rows"),
         "date_min": meta.get("date_min"),
@@ -670,22 +739,80 @@ def _diff_lock_states(
     return changes, mod_map
 
 
-def create_app() -> FastAPI:
+def create_app(
+    firebase_config: FirebaseRuntimeConfig | None = None,
+    token_verifier: Callable[[str], dict[str, Any]] | None = None,
+    firestore_client: Any = None,
+) -> FastAPI:
     from starlette.middleware.gzip import GZipMiddleware
 
     app = FastAPI(title="Sleeper NBA Lock-In Pro Suite", version="0.6.0")
     app.add_middleware(GZipMiddleware, minimum_size=1000)
 
+    fb_cfg = firebase_config if firebase_config is not None else load_firebase_runtime_config(load_config().root_dir)
+    app.state.firebase_config = fb_cfg
+
+    @app.middleware("http")
+    async def _auth_context_middleware(request: Request, call_next):
+        tok_fb = _CURRENT_FB_CFG.set(fb_cfg)
+        tok_client = _CURRENT_FS_CLIENT.set(firestore_client)
+        tok_user = None
+        tok_err = None
+        try:
+            auth_user: AuthUser | None = None
+            auth_err = False
+            if fb_cfg.enabled:
+                auth_header = request.headers.get("authorization")
+                if auth_header:
+                    auth_user = verify_bearer_token(auth_header, fb_cfg, verifier=token_verifier)
+                    if auth_user is None:
+                        auth_err = True
+            tok_user = _CURRENT_AUTH_USER.set(auth_user)
+            tok_err = _AUTH_TOKEN_ERROR.set(auth_err)
+            return await call_next(request)
+        finally:
+            if tok_err is not None:
+                _AUTH_TOKEN_ERROR.reset(tok_err)
+            if tok_user is not None:
+                _CURRENT_AUTH_USER.reset(tok_user)
+            _CURRENT_FS_CLIENT.reset(tok_client)
+            _CURRENT_FB_CFG.reset(tok_fb)
+
+    def _require_auth_user(require_admin: bool = False) -> AuthUser | None:
+        if not fb_cfg.enabled:
+            return None
+        user = _CURRENT_AUTH_USER.get()
+        if user is None:
+            detail = (
+                "Your sign-in session expired or is invalid. Please sign in with Google again."
+                if _AUTH_TOKEN_ERROR.get()
+                else "Sign in with Google to save changes."
+            )
+            raise HTTPException(status_code=401, detail=detail)
+        if require_admin and not is_admin_user(user, fb_cfg):
+            raise HTTPException(status_code=403, detail="Admin Google account required for this action.")
+        return user
+
+    @app.get("/api/auth/config")
+    def api_auth_config():
+        return _sanitize(
+            {
+                "enabled": fb_cfg.enabled,
+                "firebaseConfig": fb_cfg.client_config if fb_cfg.enabled else None,
+            }
+        )
+
     @app.get("/static/plotly.min.js")
     def serve_plotly_js():
         try:
             import plotly
+
             p = Path(plotly.__file__).resolve().parent / "package_data" / "plotly.min.js"
             if p.exists():
                 return FileResponse(p, media_type="application/javascript")
         except Exception:
             pass
-        raise HTTPException(status_code=404, detail="plotly.min.js not found")
+        return RedirectResponse(url=PLOTLY_CDN_URL, status_code=302)
 
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -809,6 +936,7 @@ def create_app() -> FastAPI:
 
     @app.put("/api/locks")
     def api_locks_put(req: LockUpdateRequest):
+        _require_auth_user()
         cfg = _get_cfg(req.league_id)
         snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, req.week)
         store = _get_lock_store(cfg)
@@ -825,6 +953,7 @@ def create_app() -> FastAPI:
         )
         lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
         _invalidate_prefix("league_matchups")
+        _invalidate_prefix("waivers")
         return _sanitize(
             {
                 "league_id": snap.league_id,
@@ -837,6 +966,7 @@ def create_app() -> FastAPI:
 
     @app.put("/api/locks/batch")
     def api_locks_batch(req: LockBatchRequest):
+        _require_auth_user()
         cfg = _get_cfg(req.league_id)
         snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, req.week)
         store = _get_lock_store(cfg)
@@ -859,6 +989,7 @@ def create_app() -> FastAPI:
         )
         lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
         _invalidate_prefix("league_matchups")
+        _invalidate_prefix("waivers")
         return _sanitize(
             {
                 "league_id": snap.league_id,
@@ -875,6 +1006,7 @@ def create_app() -> FastAPI:
         week: int | None = Query(default=None),
         roster_id: int | None = Query(default=None),
     ):
+        _require_auth_user()
         cfg = _get_cfg(league_id)
         snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, week)
         store = _get_lock_store(cfg)
@@ -886,6 +1018,7 @@ def create_app() -> FastAPI:
         )
         lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
         _invalidate_prefix("league_matchups")
+        _invalidate_prefix("waivers")
         return _sanitize(
             {
                 "league_id": snap.league_id,
@@ -1275,6 +1408,10 @@ def create_app() -> FastAPI:
                         "next_min": round(float(d["next_min"]), 1) if d else (round(float(next_g0["pred_minutes"]), 1) if next_g0 else None),
                         "vegas_total": round(float(d["vegas_total"]), 1) if d else (round(float(next_g0["vegas_total"]), 1) if next_g0 else None),
                         "rem_games": len(p.remaining_games),
+                        "player_age": round(float(p.player_age), 1) if getattr(p, "player_age", None) is not None else None,
+                        "avail_rate_pct": round(float(p.avail_rate) * 100.0, 0) if getattr(p, "avail_rate", None) is not None else None,
+                        "next_play_prob_pct": round(float(next_g0["p_play"]) * 100.0, 0) if (next_g0 and next_g0.get("p_play") is not None) else None,
+                        "early_exit_pct": round(float(p.early_exit_rate) * 100.0, 1) if getattr(p, "early_exit_rate", None) is not None else None,
                     }
                 )
             return rows_out
@@ -1635,27 +1772,76 @@ def create_app() -> FastAPI:
         slot_sims: int | None = Query(default=None),
     ):
         cfg = _get_cfg(league_id, user)
+        eff_slot_sims = _resolve_slot_sims(slot_sims)
         snap, wk_sched, nxt_sched, _, _, _ = _load_snapshot_bundles(cfg, week)
         model = _load_model_cached(cfg)
         raw_df = _load_logs_cached(cfg)
-        _, _, _, _, matchup, _, _, _, _ = _compute_matchup_object(cfg, week, user, None, None, slot_sims=slot_sims)
-        opp_draws = matchup["opp"]["total_draws"] if matchup["opp"] else None
-        w_df = rank_waiver_targets(
-            snapshot=snap,
-            history_df=raw_df,
-            week_schedule_df=wk_sched,
-            next_week_schedule_df=nxt_sched,
-            model=model,
-            my_analysis=matchup["my"],
-            opp_draws=opp_draws,
-            n_sims=cfg.n_sims,
-            seed=cfg.seed,
+        _, _, my_team, opp_team, matchup, my_locks, opp_locks, my_slots, opp_slots = _compute_matchup_object(
+            cfg, week, user, None, None, slot_sims=slot_sims
         )
-        if len(w_df) > 0:
-            w_df = w_df.copy()
-            w_df["win_pct_gain_pct"] = (w_df["win_pct_gain"] * 100.0).round(2)
-        rows = _sanitize(w_df)
-        return _sanitize({"week": snap.week, "rows": rows, "top3": rows[:3]})
+        store = _get_lock_store(cfg)
+        my_scores = store.get_roster_locked_scores(snap.league_id, snap.season, snap.week, my_team.roster_id)
+        opp_scores = (
+            store.get_roster_locked_scores(snap.league_id, snap.season, snap.week, opp_team.roster_id)
+            if opp_team
+            else {}
+        )
+        lock_fp = (
+            tuple(sorted((str(k), bool(v)) for k, v in my_locks.items())),
+            tuple(sorted((str(k), bool(v)) for k, v in opp_locks.items())),
+            tuple(sorted((str(k), str(v)) for k, v in my_slots.items())),
+            tuple(sorted((str(k), str(v)) for k, v in opp_slots.items())),
+            tuple(sorted((str(k), round(float(v), 2)) for k, v in my_scores.items())),
+            tuple(sorted((str(k), round(float(v), 2)) for k, v in opp_scores.items())),
+        )
+        cache_key = ("waivers", snap.league_id, snap.week, my_team.roster_id, eff_slot_sims, lock_fp)
+
+        def _compute_waivers():
+            opp_draws = matchup["opp"]["total_draws"] if matchup["opp"] else None
+            ros_df = _load_ros_cached(cfg, week)
+            w_df = rank_waiver_targets(
+                snapshot=snap,
+                history_df=raw_df,
+                week_schedule_df=wk_sched,
+                next_week_schedule_df=nxt_sched,
+                model=model,
+                my_analysis=matchup["my"],
+                opp_draws=opp_draws,
+                n_sims=cfg.n_sims,
+                seed=cfg.seed,
+                ros_df=ros_df,
+            )
+            if len(w_df) > 0:
+                w_df = w_df.copy()
+                w_df["win_pct_gain_pct"] = (w_df["win_pct_gain"] * 100.0).round(2)
+            rows = _sanitize(w_df)
+            non_ir = [r for r in rows if not r.get("is_ir_stash")]
+            top3_short = sorted(
+                non_ir,
+                key=lambda r: (
+                    float(r.get("win_pct_gain_pct") if r.get("win_pct_gain_pct") is not None else -999.0),
+                    float(r.get("ev_gain") or 0.0),
+                    float(r.get("rem_week_ev") or 0.0),
+                    float(r.get("next_week_ev") or 0.0),
+                ),
+                reverse=True,
+            )[:3]
+            top3_ros = sorted(
+                rows,
+                key=lambda r: float(r.get("ros_weekly_ev") or 0.0) + 0.08 * float(r.get("breakout_score") or 50.0),
+                reverse=True,
+            )[:3]
+            return _sanitize(
+                {
+                    "week": snap.week,
+                    "rows": rows,
+                    "top3": top3_short,
+                    "top3_short": top3_short,
+                    "top3_ros": top3_ros,
+                }
+            )
+
+        return _cached(cache_key, 300.0, _compute_waivers)
 
     @app.get("/api/ros")
     def api_ros(
@@ -1683,6 +1869,22 @@ def create_app() -> FastAPI:
                 if not info:
                     continue
                 v = val_map.get(pid, {})
+                hlth_pct = int(
+                    round(
+                        float(
+                            v.get(
+                                "ros_health_pct",
+                                default_ros_health_prob(
+                                    info.injury_status,
+                                    age=info.age,
+                                    height_in=info.height_in,
+                                    injury_body_part=info.injury_body_part,
+                                )
+                                * 100.0,
+                            )
+                        )
+                    )
+                )
                 plist.append(
                     {
                         "player_id": pid,
@@ -1691,12 +1893,12 @@ def create_app() -> FastAPI:
                         "positions": "/".join(info.fantasy_positions),
                         "fantasy_positions": list(info.fantasy_positions),
                         "injury_status": info.injury_status or "Healthy",
-                        "default_health_pct": int(round(default_ros_health_prob(info.injury_status) * 100)),
+                        "default_health_pct": hlth_pct,
                         "weekly_lockin_ev": round(float(v.get("weekly_lockin_ev", 15.0)), 2),
                         "healthy_weekly_ev": round(float(v.get("healthy_weekly_ev", 15.0)), 2),
                         "playoff_weekly_ev": round(float(v.get("playoff_weekly_ev", 15.0)), 2),
                         "playoff_healthy_ev": round(float(v.get("playoff_healthy_ev", 15.0)), 2),
-                        "ros_health_pct": int(round(float(v.get("ros_health_pct", default_ros_health_prob(info.injury_status) * 100.0)))),
+                        "ros_health_pct": hlth_pct,
                     }
                 )
             team_rosters[t.display_name] = plist
@@ -1870,6 +2072,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/backtest/run")
     def api_backtest_run(league_id: str | None = Query(default=None)):
+        _require_auth_user(require_admin=True)
         cfg = _get_cfg(league_id)
         snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, None)
         raw_df = _load_logs_cached(cfg)
@@ -1878,11 +2081,13 @@ def create_app() -> FastAPI:
             scoring=snap.scoring_settings,
             report_path=cfg.backtest_report_path,
             seed=cfg.seed,
+            player_bio_map=load_player_bio_map(cfg.cache_dir),
         )
         return _sanitize({"ready": True, "sim_config": _sim_config_payload(cfg), **rep})
 
     @app.post("/api/refresh")
     def api_refresh(league_id: str | None = Query(default=None)):
+        _require_auth_user(require_admin=True)
         cfg = _get_cfg(league_id)
         counts = run_fetch_data(cfg, include_prev_season=not cfg.game_logs_25_26_path.exists())
         if cfg.cache_dir.exists():

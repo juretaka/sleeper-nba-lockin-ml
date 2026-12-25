@@ -300,3 +300,227 @@ class LockStateStore:
                         raw.pop(wk_key, None)
             self._write_raw(raw)
         return self.get_week_locks(league_id, season, week)
+
+
+class FirestoreLockStateStore(LockStateStore):
+    """Per-user Cloud Firestore lock store using flat `lock_weeks` docs with 15s cache.
+
+    When `owner_uid` is `None` (unauthenticated visitor), reads return `{}` without
+    querying Firestore and writes raise `PermissionError`.
+    """
+
+    COLLECTION = "lock_weeks"
+
+    def __init__(
+        self,
+        project_id: str,
+        database_id: str | None = None,
+        owner_uid: str | None = None,
+        client: Any = None,
+        cache_ttl_sec: float = 15.0,
+        shared_cache: dict[tuple[str, str, str, int], tuple[float, dict[str, dict[str, dict[str, Any]]]]] | None = None,
+        shared_lock: threading.Lock | None = None,
+    ) -> None:
+        self.project_id = str(project_id)
+        self.database_id = str(database_id).strip() if database_id else None
+        self.owner_uid = str(owner_uid).strip() if owner_uid else None
+        self._client = client
+        self.cache_ttl_sec = float(cache_ttl_sec)
+        self._cache = shared_cache if shared_cache is not None else {}
+        self._lock = shared_lock if shared_lock is not None else threading.Lock()
+        self.path = Path("<firestore>")
+
+    def _get_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        from google.cloud import firestore
+
+        db_arg = self.database_id or "(default)"
+        self._client = firestore.Client(project=self.project_id, database=db_arg)
+        return self._client
+
+    @staticmethod
+    def _doc_id(owner_uid: str, league_id: str, season: str | int, week: int) -> str:
+        return f"{owner_uid}__{str(league_id).strip()}_{str(season).strip()}_{int(week)}"
+
+    def _cache_key(self, league_id: str, season: str | int, week: int) -> tuple[str, str, str, int]:
+        return (str(self.owner_uid or ""), str(league_id).strip(), str(season).strip(), int(week))
+
+    @staticmethod
+    def _server_timestamp() -> Any:
+        try:
+            from google.cloud import firestore as gcf
+
+            return gcf.SERVER_TIMESTAMP
+        except Exception:
+            from datetime import datetime, timezone
+
+            return datetime.now(timezone.utc).isoformat()
+
+    @classmethod
+    def _normalize_week_map(cls, week_entry: Any) -> dict[str, dict[str, dict[str, Any]]]:
+        if not isinstance(week_entry, dict):
+            return {}
+        out: dict[str, dict[str, dict[str, Any]]] = {}
+        for rid, pmap in week_entry.items():
+            if not isinstance(pmap, dict):
+                continue
+            cleaned: dict[str, dict[str, Any]] = {}
+            for pid, val in pmap.items():
+                locked, slot, score, game_label = cls._normalize_entry(val)
+                if locked is True:
+                    entry: dict[str, Any] = {"locked": True, "slot": slot}
+                    if score is not None:
+                        entry["score"] = score
+                    if game_label is not None:
+                        entry["game_label"] = game_label
+                    cleaned[str(pid)] = entry
+                elif locked is False:
+                    cleaned[str(pid)] = {"locked": False, "slot": None}
+            if cleaned:
+                out[str(rid)] = cleaned
+        return out
+
+    def _require_owner(self) -> str:
+        if not self.owner_uid:
+            raise PermissionError("Sign in with Google to save locks.")
+        return self.owner_uid
+
+    def _read_week_raw(self, owner_uid: str, league_id: str, season: str | int, week: int) -> dict[str, Any]:
+        doc_id = self._doc_id(owner_uid, league_id, season, week)
+        snap = self._get_client().collection(self.COLLECTION).document(doc_id).get()
+        if not snap.exists:
+            return {}
+        data = snap.to_dict() or {}
+        if not isinstance(data, dict) or data.get("ownerId") != owner_uid:
+            return {}
+        raw_map = data.get("locksByRoster")
+        return dict(raw_map) if isinstance(raw_map, dict) else {}
+
+    def _write_week_raw(
+        self,
+        owner_uid: str,
+        league_id: str,
+        season: str | int,
+        week: int,
+        week_entry: dict[str, Any],
+    ) -> None:
+        doc_id = self._doc_id(owner_uid, league_id, season, week)
+        doc_ref = self._get_client().collection(self.COLLECTION).document(doc_id)
+        if not week_entry:
+            doc_ref.delete()
+        else:
+            doc_ref.set(
+                {
+                    "ownerId": owner_uid,
+                    "leagueId": str(league_id).strip(),
+                    "season": str(season).strip(),
+                    "week": int(week),
+                    "locksByRoster": week_entry,
+                    "updatedAt": self._server_timestamp(),
+                }
+            )
+        self._cache.pop(self._cache_key(league_id, season, week), None)
+
+    def get_week_lock_entries(
+        self, league_id: str, season: str | int, week: int
+    ) -> dict[str, dict[str, dict[str, Any]]]:
+        """Return normalized lock entries scoped strictly to `self.owner_uid`."""
+        if not self.owner_uid:
+            return {}
+        import time
+
+        ckey = self._cache_key(league_id, season, week)
+        now = time.monotonic()
+        with self._lock:
+            hit = self._cache.get(ckey)
+            if hit is not None and (now - hit[0]) < self.cache_ttl_sec:
+                return json.loads(json.dumps(hit[1]))
+            raw_map = self._read_week_raw(self.owner_uid, league_id, season, week)
+            norm = self._normalize_week_map(raw_map)
+            self._cache[ckey] = (time.monotonic(), norm)
+            return json.loads(json.dumps(norm))
+
+    def set_player_lock(
+        self,
+        league_id: str,
+        season: str | int,
+        week: int,
+        roster_id: int | str,
+        player_id: str,
+        locked: bool | None,
+        slot: str | None = None,
+        score: float | None = None,
+        game_label: str | None = None,
+    ) -> dict[str, dict[str, bool]]:
+        owner_uid = self._require_owner()
+        rid_key = str(roster_id)
+        pid_key = str(player_id)
+        encoded = self._encode_entry(locked, slot, score, game_label)
+        with self._lock:
+            week_entry = self._read_week_raw(owner_uid, league_id, season, week)
+            roster_entry = week_entry.setdefault(rid_key, {})
+            if not isinstance(roster_entry, dict):
+                roster_entry = {}
+                week_entry[rid_key] = roster_entry
+            if encoded is None:
+                roster_entry.pop(pid_key, None)
+            else:
+                roster_entry[pid_key] = encoded
+            if not roster_entry:
+                week_entry.pop(rid_key, None)
+            self._write_week_raw(owner_uid, league_id, season, week, week_entry)
+        return self.get_week_locks(league_id, season, week)
+
+    def set_roster_locks_batch(
+        self,
+        league_id: str,
+        season: str | int,
+        week: int,
+        roster_id: int | str,
+        items: list[dict[str, Any]],
+    ) -> dict[str, dict[str, bool]]:
+        owner_uid = self._require_owner()
+        rid_key = str(roster_id)
+        with self._lock:
+            week_entry = self._read_week_raw(owner_uid, league_id, season, week)
+            roster_entry = week_entry.setdefault(rid_key, {})
+            if not isinstance(roster_entry, dict):
+                roster_entry = {}
+                week_entry[rid_key] = roster_entry
+            for item in items:
+                pid_key = str(item.get("player_id") or "").strip()
+                if not pid_key:
+                    continue
+                encoded = self._encode_entry(
+                    item.get("locked", True),
+                    item.get("slot"),
+                    item.get("score"),
+                    item.get("game_label"),
+                )
+                if encoded is None:
+                    roster_entry.pop(pid_key, None)
+                else:
+                    roster_entry[pid_key] = encoded
+            if not roster_entry:
+                week_entry.pop(rid_key, None)
+            self._write_week_raw(owner_uid, league_id, season, week, week_entry)
+        return self.get_week_locks(league_id, season, week)
+
+    def clear_roster_locks(
+        self,
+        league_id: str,
+        season: str | int,
+        week: int,
+        roster_id: int | str | None = None,
+    ) -> dict[str, dict[str, bool]]:
+        owner_uid = self._require_owner()
+        with self._lock:
+            if roster_id is None:
+                week_entry: dict[str, Any] = {}
+            else:
+                week_entry = self._read_week_raw(owner_uid, league_id, season, week)
+                week_entry.pop(str(roster_id), None)
+            self._write_week_raw(owner_uid, league_id, season, week, week_entry)
+        return self.get_week_locks(league_id, season, week)
+

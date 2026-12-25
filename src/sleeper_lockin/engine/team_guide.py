@@ -237,8 +237,17 @@ def build_weekly_team_guide(
         game_rows: list[dict[str, Any]] = []
         if rem_g:
             triples = [(g["mu"], g["down_sd"], g["up_sd"]) for g in rem_g]
-            p_list = [_p_play_from_injury(p.injury_status)] * len(triples)
-            _, V_seq = solve_ev_dp(triples, p_list, n_sims=12_000, rng=rng)
+            p_list = [float(g.get("p_play", _p_play_from_injury(p.injury_status))) for g in rem_g]
+            b2b_list = [float(g.get("is_b2b", 0.0)) for g in rem_g]
+            _, V_seq = solve_ev_dp(
+                triples,
+                p_list,
+                n_sims=12_000,
+                rng=rng,
+                is_b2b_flags=b2b_list,
+                early_exit_prob=float(getattr(p, "early_exit_rate", 0.025) or 0.025),
+                injury_status=p.injury_status,
+            )
             for idx_g, g in enumerate(rem_g):
                 cutoff_val = round(float(V_seq[idx_g + 1]), 1) if idx_g < len(rem_g) - 1 else None
                 cutoff_str = f">= {cutoff_val:.1f}" if cutoff_val is not None else "Final Game"

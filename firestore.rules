@@ -1,0 +1,69 @@
+rules_version = '2';
+
+// Assumed Data Model:
+//   Collection lock_weeks (ID: {uid}__{leagueId}_{season}_{week})
+//     -> fields: ownerId: string (required, immutable, <= 128), leagueId: string (required, <= 64),
+//                season: string (required, <= 16), week: int (required), locksByRoster: map (required),
+//                updatedAt: timestamp (required)
+//   Collection user_prefs (ID: {uid})
+//     -> fields: ownerId: string (required, immutable, == uid, <= 128), leagueId: string (required, <= 64),
+//                username: string (required, <= 64), simWorlds: int (required, in [600, 1500, 3000, 5000, 10000]),
+//                createdAt: timestamp (required, immutable), updatedAt: timestamp (required)
+//
+// Access Matrix:
+//   Collection lock_weeks -> get/list: owner only (resource.data.ownerId == request.auth.uid);
+//                            create/update/delete: server only (false for clients)
+//   Collection user_prefs -> get: owner only (request.auth.uid == userId); list: denied (false);
+//                            create/update: owner only with strict schema & timestamp checks;
+//                            delete: owner only (request.auth.uid == userId)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidUserPrefs(data) {
+      return data.keys().hasAll(['ownerId', 'leagueId', 'username', 'simWorlds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'leagueId', 'username', 'simWorlds', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.leagueId is string && data.leagueId.size() <= 64
+        && data.username is string && data.username.size() <= 64
+        && data.simWorlds is int && data.simWorlds in [600, 1500, 3000, 5000, 10000]
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /lock_weeks/{lockWeekId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+
+    match /user_prefs/{userId} {
+      allow get: if isOwner(userId);
+      allow list: if false;
+      allow create: if isOwner(userId)
+        && isValidUserPrefs(request.resource.data)
+        && request.resource.data.ownerId == userId
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidUserPrefs(request.resource.data)
+        && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
+        && request.resource.data.updatedAt == request.time;
+      allow delete: if isOwner(userId);
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

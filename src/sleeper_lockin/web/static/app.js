@@ -66,6 +66,7 @@
     guideDayIdx: 0,
     guideScope: "action",
     waiverPos: "All",
+    waiverLens: "short",
     tradeLensHealthy: false,
     tradePartner: null,
     tradeGiveA: new Set(),
@@ -89,8 +90,8 @@
       canonical_slot_sims: initialSimWorlds,
       dp_sims: 40000,
       season_sims: 10000,
-      model_version: "v6.1",
-      n_features: 33,
+      model_version: "v6.2",
+      n_features: 41,
     },
   };
 
@@ -106,31 +107,78 @@
 
   let _lastRetryFn = null;
 
-  function showErrorBanner(msg, retryFn = null) {
+  function showErrorBanner(msg, retryFn = null, linkOpts = null) {
     const banner = document.getElementById("global-error-banner");
     const txt = document.getElementById("error-banner-text");
     const retryBtn = document.getElementById("error-retry-btn");
+    const actionsEl = banner ? banner.querySelector(".error-banner-actions") : null;
     if (!banner || !txt) return;
     _lastRetryFn = typeof retryFn === "function" ? retryFn : null;
     txt.textContent = msg;
+    const prevLink = banner.querySelector("#error-link-btn");
+    if (prevLink) prevLink.remove();
+    if (linkOpts && linkOpts.href && actionsEl) {
+      const a = document.createElement("a");
+      a.id = "error-link-btn";
+      a.className = "btn btn-sm btn-primary error-banner-link";
+      a.href = String(linkOpts.href);
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = String(linkOpts.label || "Open in Browser to Sign In");
+      actionsEl.insertBefore(a, actionsEl.firstChild);
+    }
     if (retryBtn) retryBtn.classList.toggle("hidden", !_lastRetryFn);
     banner.classList.remove("hidden");
   }
 
   function clearErrorBanner() {
     const banner = document.getElementById("global-error-banner");
-    if (banner) banner.classList.add("hidden");
+    if (banner) {
+      banner.classList.add("hidden");
+      const prevLink = banner.querySelector("#error-link-btn");
+      if (prevLink) prevLink.remove();
+    }
     _lastRetryFn = null;
+  }
+
+  async function _getAuthHeaders() {
+    if (window.LockInAuth && typeof window.LockInAuth.getAuthHeaders === "function") {
+      try {
+        return await window.LockInAuth.getAuthHeaders();
+      } catch (_) {
+        return {};
+      }
+    }
+    return {};
+  }
+
+  async function _requireSignInForAction(actionLabel = "save changes") {
+    if (!window.LockInAuth || !window.LockInAuth.isEnabled() || window.LockInAuth.isSignedIn()) {
+      return true;
+    }
+    const res = await window.LockInAuth.signIn();
+    if (res && res.ok) return true;
+    const msg = (res && res.message) || `Sign in with Google to ${actionLabel}.`;
+    const linkOpts = res && res.openInBrowserUrl
+      ? { href: res.openInBrowserUrl, label: "Open in Browser to Sign In" }
+      : null;
+    showErrorBanner(msg, null, linkOpts);
+    showToast(msg, true);
+    return false;
   }
 
   function friendlyErrorMessage(err) {
     if (!err) return "Unknown error occurred.";
     if (err.name === "AbortError") {
-      return "Request timed out while waiting for analytics computation. Try Retry or check the local server.";
+      return "Request timed out while waiting for analytics computation. Try Retry in a moment.";
     }
     const raw = String(err.message || err);
     if (err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(raw)) {
-      return "Cannot reach local server (http://127.0.0.1:8050). Make sure `.venv\\Scripts\\sleeper-lockin.exe serve` is running, then click Retry.";
+      const host = String(window.location.hostname || "").toLowerCase();
+      if (host === "localhost" || host === "127.0.0.1") {
+        return "Cannot reach local server (http://127.0.0.1:8050). Make sure `.venv\\Scripts\\sleeper-lockin.exe serve` is running, then click Retry.";
+      }
+      return "Cannot reach the analytics server. Check your connection and click Retry.";
     }
     return raw;
   }
@@ -152,7 +200,7 @@
       estMs: 3600,
       stages: [
         "Loading Sleeper snapshot & NBA schedule...",
-        "Computing v6.1 Minutes x Efficiency projections...",
+        "Computing v6.2 Minutes x Efficiency projections...",
         "Running 1,500 correlated Lock-In worlds (40,000 DP trials)...",
         "Solving collision-free holistic lock plans...",
       ],
@@ -341,7 +389,7 @@
     const stages = profileKey === "matchup"
       ? [
           "Loading Sleeper snapshot & NBA schedule...",
-          "Computing v6.1 Minutes x Efficiency projections...",
+          "Computing v6.2 Minutes x Efficiency projections...",
           `Running ${slotCountTxt} correlated Lock-In worlds (40,000 DP trials)...`,
           "Solving collision-free holistic lock plans...",
         ]
@@ -618,7 +666,11 @@
     let hadErr = false;
     try {
       const targetUrl = IS_STATIC ? (resolveStaticDataUrl(url) || url) : url;
-      const res = await fetch(targetUrl, { signal: ctrl.signal });
+      const authHeaders = IS_STATIC ? {} : await _getAuthHeaders();
+      const res = await fetch(targetUrl, {
+        headers: authHeaders,
+        signal: ctrl.signal,
+      });
       if (!res.ok) throw new Error(await _parseFetchError(res));
       clearErrorBanner();
       return await res.json();
@@ -657,9 +709,10 @@
         clearErrorBanner();
         return await res.json();
       }
+      const authHeaders = await _getAuthHeaders();
       const res = await fetch(url, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify(body || {}),
         signal: ctrl.signal,
       });
@@ -695,12 +748,14 @@
       ["Daily Leverage & DP Targets", "Combines number of your active starters vs opponent starters with Vegas O/U, DvP boost, and remaining DP cutoffs for every NBA game day."],
     ],
     waivers: [
-      ["Bipartite Swap Valuation", "Every active free agent is paired with your weakest legally replaceable rostered slot via Hungarian assignment rather than comparing raw FPTS in a vacuum."],
-      ["EV + & Matchup Win% +", "EV + measures net remaining-week Lock-In gain this week; Win% + re-simulates your H2H distribution with the add swapped in."],
-      ["Carryover Horizon", "Next Wk EV solves Skew DP over next week's NBA schedule so multi-week holds separate from 1-week streamers."],
+      ["Dual-Lens Valuation (Short-Term vs ROS)", "Toggle between ⚡ Short-Term streaming (Win% + / EV + this week), 📈 ROS & Breakouts (rest-of-season EV, Playoff EV, durability, breakout upside & IR stashes), and 🔀 Blended."],
+      ["Bipartite Swap Valuation", "Every free agent is paired against your weakest legally replaceable rostered slot via Hungarian assignment rather than comparing raw FPTS in a vacuum."],
+      ["4 Empirical Role-Stickiness Factors", "Validated across 497 NBA injury-return events (48.1% avg retention): (1) Age ≤22 runway & FPM efficiency, (2) Lineup compatibility vs pure-C/PG backup or positional squeeze, (3) 2nd long-term injury keeping minutes open, and (4) Tanking/rebuilding team vs contender squeeze."],
+      ["IR Stashes & Health Weighting", "Out/IR free agents with proven talent appear in ROS & Blended lenses discounted by player-specific v6.2 health%, age, durability, and soft-tissue body-part risk."],
     ],
     trade: [
-      ["Injury-Adjusted vs Healthy Talent", "ROS values each player across the remaining regular season + Playoff Wks 22–24, weighting active per-game projections by injury return probabilities (customizable with sliders)."],
+      ["Injury-Adjusted vs Healthy Talent", "ROS values each player across the remaining regular season + Playoff Wks 22–24 using player-specific v6.2 health%, durability, age, height, and soft-tissue injury risk (customizable with sliders)."],
+      ["Vacuum Decay & Role Stickiness", "Beyond 14 days, short-term injury vacuum decays toward long-term IR share while fill-in players adjust by their empirical role-stickiness multiplier (separating Sticky Breakouts from Short-Term Rentals)."],
       ["Replacement-Level Fairness", "When evaluating uneven N-for-M trades, empty roster spots created by sending away extra players are backfilled at league Waiver Replacement EV."],
     ],
     rankings: [
@@ -825,7 +880,7 @@
     const oppTxt = boot.opponent
       ? `vs ${boot.opponent.display_name} (${boot.opponent.wins}-${boot.opponent.losses})`
       : "Bye Week";
-    const mVer = (state.simConfig && state.simConfig.model_version) || "v6.1";
+    const mVer = (state.simConfig && state.simConfig.model_version) || "v6.2";
     document.getElementById("topbar-matchup-sub").textContent =
       `${boot.my_team.display_name} (${boot.my_team.wins}-${boot.my_team.losses}) ${oppTxt} • ${weekStatusTag} • ${mVer} Minutes × Efficiency + Skew DP`;
 
@@ -1864,6 +1919,7 @@
       updatePendingLockUI();
       return;
     }
+    if (!(await _requireSignInForAction("save locks"))) return;
     state.simBusy = true;
     const view = document.getElementById("view-gameday");
     const pill = document.getElementById("top-win-pill");
@@ -2307,6 +2363,7 @@
       discardSimulation(true);
       return;
     }
+    if (!(await _requireSignInForAction("save simulated locks"))) return;
     state.simBusy = true;
     const view = document.getElementById("view-gameday");
     const pill = document.getElementById("top-win-pill");
@@ -2507,6 +2564,7 @@
 
   async function applyHolisticPlan(rosterId, locksList, planLabel) {
     if (rosterId == null || !Array.isArray(locksList) || locksList.length === 0 || state.simBusy) return;
+    if (!(await _requireSignInForAction("apply this lock plan"))) return;
     state.simBusy = true;
     const view = document.getElementById("view-gameday");
     const pill = document.getElementById("top-win-pill");
@@ -2556,14 +2614,21 @@
   }
 
   async function apiPostOrPutLocks(method, body, endpoint = "/api/locks") {
+    const ok = await _requireSignInForAction("save locks");
+    if (!ok) {
+      const authErr = new Error("Sign in with Google to save locks.");
+      authErr.handled = true;
+      throw authErr;
+    }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 25000);
     const pTok = startActionProgress("lock");
     let hadErr = false;
     try {
+      const authHeaders = await _getAuthHeaders();
       const res = await fetch(endpoint, {
         method,
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify(body),
         signal: ctrl.signal,
       });
@@ -2581,6 +2646,7 @@
 
   async function clearSavedLocks(rosterId, label) {
     if (state.simBusy) return;
+    if (!(await _requireSignInForAction("clear saved locks"))) return;
     state.simBusy = true;
     const view = document.getElementById("view-gameday");
     const pill = document.getElementById("top-win-pill");
@@ -2593,7 +2659,8 @@
     const timer = setTimeout(() => ctrl.abort(), 25000);
     try {
       const q = qs({ league_id: state.leagueId, week: state.week || null, roster_id: rosterId });
-      const res = await fetch(`/api/locks?${q}`, { method: "DELETE", signal: ctrl.signal });
+      const authHeaders = await _getAuthHeaders();
+      const res = await fetch(`/api/locks?${q}`, { method: "DELETE", headers: authHeaders, signal: ctrl.signal });
       if (!res.ok) throw new Error(await _parseFetchError(res));
       clearErrorBanner();
       invalidateLockDependentCaches();
@@ -3354,7 +3421,11 @@
       schedBox.appendChild(h.buildSchedule(row, "rem_schedule"));
       card.appendChild(schedBox);
 
-      const hasDetails = Boolean(row.call_tooltip || row.slot_reason || row.next_min != null || row.vegas_total != null || row.rem_schedule_tooltip);
+      const hasDetails = Boolean(
+        row.call_tooltip || row.slot_reason || row.next_min != null || row.vegas_total != null
+        || row.player_age != null || row.avail_rate_pct != null || row.next_play_prob_pct != null
+        || row.rem_schedule_tooltip
+      );
       if (hasDetails) {
         const det = document.createElement("details");
         det.className = "lock-card-more";
@@ -3366,6 +3437,9 @@
         const pills = [];
         if (row.next_min != null) pills.push(`<span class="st-slot-pill">Min ${Number(row.next_min).toFixed(1)}</span>`);
         if (row.vegas_total != null) pills.push(`<span class="st-slot-pill">O/U ${Number(row.vegas_total).toFixed(1)}</span>`);
+        if (row.player_age != null) pills.push(`<span class="st-slot-pill">Age ${Number(row.player_age).toFixed(1)}</span>`);
+        if (row.avail_rate_pct != null) pills.push(`<span class="st-slot-pill">Dur ${Number(row.avail_rate_pct).toFixed(0)}%</span>`);
+        if (row.next_play_prob_pct != null) pills.push(`<span class="st-slot-pill">Play ${Number(row.next_play_prob_pct).toFixed(0)}%</span>`);
         if (row.ev_cutoff != null && !isOpp) pills.push(`<span class="st-slot-pill">EV Cut ${Number(row.ev_cutoff).toFixed(1)}</span>`);
         const lines = [];
         if (pills.length) lines.push(`<div class="lock-card-more-pills">${pills.join("")}</div>`);
@@ -3462,8 +3536,11 @@
         { key: "ev_cutoff", label: "EV Cut", type: "num", decimals: 1, optional: true, help: "Minimum score to lock now for maximum expected weekly points" },
         { key: "next_game", label: "Next Game", type: "text", optional: true, help: "Next scheduled NBA game & opponent" },
         { key: "next_pred", label: "Next Pred", type: "num", decimals: 1, optional: true, grad: "seq", help: "v6 model projected FPTS for next game" },
-        { key: "next_min", label: "Min", type: "num", decimals: 1, optional: true, grad: "seq", help: "v6 Stage-1 predicted minutes" },
+        { key: "next_min", label: "Min", type: "num", decimals: 1, optional: true, grad: "seq", help: "v6.2 Stage-1 predicted minutes" },
         { key: "vegas_total", label: "O/U", type: "num", decimals: 1, optional: true, grad: "seq", help: "Vegas Over/Under game total" },
+        { key: "player_age", label: "Age", type: "num", decimals: 1, optional: true, help: "Exact player age on next game date" },
+        { key: "avail_rate_pct", label: "Dur%", type: "pct", decimals: 0, optional: true, help: "Multi-season Empirical-Bayes availability durability rate" },
+        { key: "next_play_prob_pct", label: "Play%", type: "pct", decimals: 0, optional: true, help: "Player-specific next-game play probability (injury, age×B2B, durability, height/BMI, body part)" },
       ],
       onCheckboxChange: (row, checked, cbEl) => {
         const explicitUnlock = !checked && Boolean(row.detected_earlier_lock);
@@ -4338,33 +4415,71 @@
 
   function renderWaivers(data) {
     const view = document.getElementById("view-waivers");
-    const top3 = data.top3 || [];
+    const allRows = data.rows || [];
+    const lens = state.waiverLens || "short";
+
+    const getTop3 = () => {
+      if (lens === "ros") {
+        if (Array.isArray(data.top3_ros) && data.top3_ros.length) return data.top3_ros;
+        return [...allRows].sort((a, b) => (Number(b.ros_weekly_ev || 0) + 0.08 * Number(b.breakout_score || 50)) - (Number(a.ros_weekly_ev || 0) + 0.08 * Number(a.breakout_score || 50))).slice(0, 3);
+      }
+      if (lens === "blended") {
+        return [...allRows].sort((a, b) => Number(b.blended_score || 0) - Number(a.blended_score || 0)).slice(0, 3);
+      }
+      if (Array.isArray(data.top3_short) && data.top3_short.length) return data.top3_short;
+      return data.top3 || allRows.filter((r) => !r.is_ir_stash).slice(0, 3);
+    };
+
+    const top3 = getTop3();
     const cardsHtml = top3.map((r, i) => {
-      const badge = r.win_pct_gain_pct !== null && r.win_pct_gain_pct !== undefined
-        ? `${r.win_pct_gain_pct >= 0 ? "+" : ""}${Number(r.win_pct_gain_pct).toFixed(2)}% Win%`
-        : `${r.ev_gain >= 0 ? "+" : ""}${Number(r.ev_gain).toFixed(1)} EV`;
+      let badge = "";
+      if (lens === "ros") {
+        badge = `${Number(r.ros_weekly_ev || 0).toFixed(1)} ROS/wk`;
+      } else if (lens === "blended") {
+        badge = `Score ${Number(r.blended_score || 0).toFixed(1)}`;
+      } else {
+        badge = r.win_pct_gain_pct !== null && r.win_pct_gain_pct !== undefined
+          ? `${r.win_pct_gain_pct >= 0 ? "+" : ""}${Number(r.win_pct_gain_pct).toFixed(2)}% Win%`
+          : `${Number(r.ev_gain || 0) >= 0 ? "+" : ""}${Number(r.ev_gain || 0).toFixed(1)} EV`;
+      }
+      const tagBadge = r.role_tag ? `<span class="badge ${r.role_tag === "Sticky Breakout" ? "badge-emerald" : (r.role_tag === "Youth Upside" || r.role_tag === "Durable Core" ? "badge-cyan" : (r.role_tag === "Fragile / Risk" ? "badge-rose" : "badge-amber"))}">${escapeHtml(r.role_tag)}</span>` : "";
+      const swapLine = lens === "ros"
+        ? `ROS Swap: <b>${escapeHtml(r.ros_replaces || r.replaces || "—")}</b>`
+        : `Replaces: <b>${escapeHtml(r.replaces || "—")}</b>`;
+      const statLine = lens === "short"
+        ? `Pos: <b>${escapeHtml(r.positions)}</b> • Rem: <b>${Number(r.rem_week_ev || 0).toFixed(1)}</b> (${r.rem_games}g) • Next: <b>${Number(r.next_week_ev || 0).toFixed(1)}</b> • ROS: <b>${Number(r.ros_weekly_ev || 0).toFixed(1)}</b>`
+        : `Pos: <b>${escapeHtml(r.positions)}</b> • ROS: <b>${Number(r.ros_weekly_ev || 0).toFixed(1)}</b> • PO: <b>${Number(r.playoff_weekly_ev || 0).toFixed(1)}</b> • Hlth: <b>${r.ros_health_pct ?? "—"}%</b> • Stick: <b>${r.stickiness_pct ?? "—"}%</b> • Up: <b>${r.breakout_score ?? "—"}</b>`;
       return `
         <div class="call-card stream">
           <div class="call-head">
-            <div><span class="badge badge-cyan">#${i + 1}</span> <span class="call-player">${escapeHtml(r.player_name)}</span><span class="team-tag">${escapeHtml(r.team)}</span></div>
+            <div><span class="badge badge-cyan">#${i + 1}</span> <span class="call-player">${escapeHtml(r.player_name)}</span><span class="team-tag">${escapeHtml(r.team)}</span> ${tagBadge}</div>
             <span class="badge badge-emerald">${escapeHtml(badge)}</span>
           </div>
           <div class="call-why">
-            Pos: <b>${escapeHtml(r.positions)}</b> • Rem EV: <b>${Number(r.rem_week_ev).toFixed(1)}</b> (${r.rem_games}g) • Next Wk: <b>${Number(r.next_week_ev).toFixed(1)}</b><br>
-            Replaces: <b>${escapeHtml(r.replaces)}</b><br>
-            <span class="muted">${escapeHtml(r.tags)}</span>
+            ${statLine}<br>
+            ${swapLine}<br>
+            <span class="muted">${escapeHtml(r.role_reason || r.tags || "")}</span>
           </div>
         </div>`;
     }).join("");
 
     view.innerHTML = `
-      <div class="section-header">
+      <div class="section-header" style="flex-wrap:wrap;gap:10px;">
         <div>
-          <div class="section-title">Best Legal Waiver &amp; Streaming Adds This Week</div>
-          <div class="section-sub">Evaluated with bipartite positional swap constraints across this week + next week</div>
+          <div class="section-title">Waiver Wire — Streaming vs ROS &amp; Breakouts</div>
+          <div class="section-sub">Compare immediate streaming Win%/EV+ against rest-of-season value, health, role stickiness &amp; IR stashes</div>
         </div>
-        <div class="segmented" id="waiver-pos-seg">
-          ${["All", "Guard (PG/SG)", "Forward (SF/PF)", "Center (C)"].map((p) => `<button class="seg-btn${state.waiverPos === p ? " active" : ""}" data-pos="${p}">${p}</button>`).join("")}
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <div class="segmented" id="waiver-lens-seg">
+            ${[
+              ["short", "⚡ Short-Term"],
+              ["ros", "📈 ROS & Breakouts"],
+              ["blended", "🔀 Blended"],
+            ].map(([k, lbl]) => `<button class="seg-btn${lens === k ? " active" : ""}" data-lens="${k}">${lbl}</button>`).join("")}
+          </div>
+          <div class="segmented" id="waiver-pos-seg">
+            ${["All", "Guard (PG/SG)", "Forward (SF/PF)", "Center (C)"].map((p) => `<button class="seg-btn${state.waiverPos === p ? " active" : ""}" data-pos="${p}">${p}</button>`).join("")}
+          </div>
         </div>
       </div>
       <div class="calls-grid">${cardsHtml}</div>
@@ -4373,36 +4488,109 @@
     `;
 
     function paintWaiverTable() {
-      let rows = data.rows || [];
+      let rows = allRows.slice();
+      if (lens === "short") rows = rows.filter((r) => !r.is_ir_stash);
       if (state.waiverPos === "Guard (PG/SG)") rows = rows.filter((r) => /PG|SG|G/.test(r.positions || ""));
       else if (state.waiverPos === "Forward (SF/PF)") rows = rows.filter((r) => /SF|PF|F/.test(r.positions || ""));
       else if (state.waiverPos === "Center (C)") rows = rows.filter((r) => /C/.test(r.positions || ""));
 
-      renderTable({
-        container: "#waivers-table",
-        rows,
-        defaultSort: { key: "ev_gain", asc: false },
-        searchPlaceholder: "Filter free agent, team, replaced player...",
-        columns: [
-          { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Free agent name & NBA team" },
+      let columns;
+      let defaultSort;
+      let legend;
+      let colorKey;
+
+      if (lens === "ros") {
+        defaultSort = { key: "ros_weekly_ev", asc: false };
+        columns = [
+          { key: "player_name", label: "Player", type: "player", teamKey: "team", injuryKey: "injury_status", pinned: true, help: "Free agent or IR stash name, team & injury badge" },
           { key: "positions", label: "Pos", type: "badge", help: "Sleeper eligible positions" },
+          { key: "role_tag", label: "Profile", type: "badge", tooltipKey: "role_reason", help: "Empirical role-stickiness / breakout / health tag. Hover or tap for drivers." },
+          { key: "ros_weekly_ev", label: "ROS/wk", type: "bar", decimals: 1, help: "Injury- & role-stickiness-adjusted expected weekly Lock-In EV" },
+          { key: "ros_ev_gain", label: "ROS +", type: "num", signed: true, decimals: 1, grad: "div", help: "Estimated ROS weekly EV gain vs your roster's weakest swap/bench" },
+          { key: "playoff_weekly_ev", label: "PO/wk", type: "num", decimals: 1, grad: "seq", help: "Projected Playoff weekly Lock-In EV (Wks 22–24)" },
+          { key: "ros_health_pct", label: "Hlth%", type: "pct", decimals: 0, grad: "seq", help: "Player-specific v6.2 ROS expected availability %" },
+          { key: "avail_rate_pct", label: "Dur%", type: "pct", decimals: 0, grad: "seq", help: "Multi-season Empirical-Bayes durability %" },
+          { key: "stickiness_pct", label: "Stick%", type: "pct", decimals: 0, grad: "seq", help: "Estimated probability current minutes hold if injured teammates return" },
+          { key: "breakout_score", label: "Upside", type: "num", decimals: 0, grad: "seq", help: "0–100 breakout score (youth runway, minutes surge, FPM, tanking context, handcuff upside)" },
+          { key: "player_age", label: "Age", type: "num", decimals: 1, help: "Exact player age" },
+          { key: "ros_replaces", label: "ROS Swap", type: "text", help: "Weakest roster slot or IR stash comparison for ROS" },
+          { key: "next_week_ev", label: "Next Wk", type: "num", decimals: 1, grad: "seq", help: "Projected Lock-In EV next week (0 for IR stashes)" },
+          { key: "rem_week_ev", label: "Rem EV", type: "num", decimals: 1, optional: true, help: "Remaining EV this scoring week" },
+          { key: "tags", label: "Context", type: "text", optional: true, help: "Injury, vacuum & Vegas context" },
+          { key: "schedule", label: "Schedule", type: "text", optional: true, help: "Remaining weekly schedule" },
+        ];
+        legend = [
+          ["Profile & Stick%", "Role stickiness separates Sticky Breakouts from Short-Term Rentals when stars return"],
+          ["ROS/wk & PO/wk", "Decays temporary injury vacuum after 14 days while keeping long-term IR share"],
+          ["Upside (0–100)", "Combines youth runway (≤22), L5 surge, efficiency, tanking context & vet handcuffs"],
+        ];
+        colorKey = "Emerald badge = Sticky Breakout; Cyan = Youth Upside / Durable Core; Amber = Watch Return / Short-Term Rental / IR Stash; Rose = Fragile.";
+      } else if (lens === "blended") {
+        defaultSort = { key: "blended_score", asc: false };
+        columns = [
+          { key: "player_name", label: "Player", type: "player", teamKey: "team", injuryKey: "injury_status", pinned: true, help: "Free agent or IR stash" },
+          { key: "positions", label: "Pos", type: "badge", help: "Sleeper eligible positions" },
+          { key: "role_tag", label: "Profile", type: "badge", tooltipKey: "role_reason", help: "Empirical role-stickiness / breakout / health tag" },
+          { key: "blended_score", label: "Score", type: "bar", decimals: 1, help: "Blended score combining Short-Term EV, Next Wk, ROS EV, and Breakout Upside" },
+          { key: "rem_week_ev", label: "Rem EV", type: "num", decimals: 1, grad: "seq", help: "Remaining Lock-In EV this week" },
+          { key: "next_week_ev", label: "Next Wk", type: "num", decimals: 1, grad: "seq", help: "Projected Lock-In EV next week" },
+          { key: "ros_weekly_ev", label: "ROS/wk", type: "num", decimals: 1, grad: "seq", help: "Adjusted ROS weekly Lock-In EV" },
+          { key: "playoff_weekly_ev", label: "PO/wk", type: "num", decimals: 1, grad: "seq", help: "Playoff Wks 22–24 weekly EV" },
+          { key: "ros_health_pct", label: "Hlth%", type: "pct", decimals: 0, grad: "seq", help: "Player-specific v6.2 ROS health %" },
+          { key: "stickiness_pct", label: "Stick%", type: "pct", decimals: 0, grad: "seq", help: "Role stickiness %" },
+          { key: "breakout_score", label: "Upside", type: "num", decimals: 0, grad: "seq", help: "0–100 breakout score" },
+          { key: "replaces", label: "Replaces", type: "text", help: "Short-term replacement slot" },
+        ];
+        legend = [
+          ["Blended Score", "0.40 × max(Rem, Next Wk) + 0.45 × ROS/wk + 0.15 × (Upside/4) + 1.5 × max(0, EV+)"],
+        ];
+        colorKey = "Higher Score balances immediate streaming points with lasting rest-of-season value & upside.";
+      } else {
+        defaultSort = { key: "ev_gain", asc: false };
+        columns = [
+          { key: "player_name", label: "Player", type: "player", teamKey: "team", injuryKey: "injury_status", pinned: true, help: "Active free agent name & NBA team" },
+          { key: "positions", label: "Pos", type: "badge", help: "Sleeper eligible positions" },
+          { key: "role_tag", label: "Profile", type: "badge", tooltipKey: "role_reason", help: "Empirical role-stickiness / breakout / health tag. Hover or tap for drivers." },
           { key: "rem_games", label: "G", type: "rank", grad: "seq", help: "Remaining NBA games left this scoring week" },
           { key: "rem_week_ev", label: "Rem EV", type: "bar", decimals: 1, help: "Projected Lock-In EV across remaining games this week" },
           { key: "ev_gain", label: "EV +", type: "num", signed: true, decimals: 1, grad: "div", help: "Net weekly EV gain replacing your weakest legal roster spot" },
           { key: "next_week_ev", label: "Next Wk", type: "num", decimals: 1, grad: "seq", help: "Projected Lock-In EV across next week's schedule" },
+          { key: "ros_weekly_ev", label: "ROS/wk", type: "num", decimals: 1, grad: "seq", help: "Rest-of-season adjusted weekly Lock-In EV" },
           { key: "win_pct_gain_pct", label: "Win% +", type: "pct", signed: true, decimals: 2, grad: "div", help: "H2H matchup Win% improvement from adding right now" },
           { key: "replaces", label: "Replaces", type: "text", help: "Weakest legal swap candidate on your roster" },
           { key: "tags", label: "Context", type: "text", help: "Schedule density, DvP & Vegas drivers" },
+          { key: "playoff_weekly_ev", label: "PO/wk", type: "num", decimals: 1, optional: true, help: "Playoff Wks 22–24 weekly EV" },
+          { key: "ros_health_pct", label: "Hlth%", type: "pct", decimals: 0, optional: true, help: "v6.2 ROS health %" },
+          { key: "avail_rate_pct", label: "Dur%", type: "pct", decimals: 0, optional: true, help: "Multi-season durability %" },
+          { key: "stickiness_pct", label: "Stick%", type: "pct", decimals: 0, optional: true, help: "Role stickiness %" },
+          { key: "breakout_score", label: "Upside", type: "num", decimals: 0, optional: true, help: "0–100 breakout score" },
+          { key: "player_age", label: "Age", type: "num", decimals: 1, optional: true, help: "Exact player age" },
           { key: "schedule", label: "Schedule", type: "text", optional: true, help: "Full remaining weekly schedule" },
-        ],
-        legend: [
+        ];
+        legend = [
           ["EV + / Win% +", "Net gain over the weakest legal positional replacement on your roster"],
-          ["Rem EV / Next Wk", "Expected Lock-In value over remaining games this week & full slate next week"],
-        ],
-        colorKey: "Emerald/Rose = positive vs negative EV + and Win% +; Blue → Emerald = higher Next Wk & G.",
+          ["Rem EV / Next Wk / ROS", "Compare this week's stream against next week & rest-of-season hold value"],
+        ];
+        colorKey = "Emerald/Rose = positive vs negative EV + and Win% +; Blue → Emerald = higher Next Wk, ROS/wk & G.";
+      }
+
+      renderTable({
+        container: "#waivers-table",
+        rows,
+        defaultSort,
+        searchPlaceholder: "Filter free agent, team, profile, replaced player...",
+        columns,
+        legend,
+        colorKey,
       });
     }
 
+    view.querySelectorAll("#waiver-lens-seg .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.waiverLens = b.dataset.lens;
+        renderWaivers(data);
+      });
+    });
     view.querySelectorAll("#waiver-pos-seg .seg-btn").forEach((b) => {
       b.addEventListener("click", () => {
         state.waiverPos = b.dataset.pos;
@@ -4588,13 +4776,18 @@
         columns: [
           { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Player full name & NBA team" },
           { key: "injury_status", label: "Status", type: "badge", help: "Current injury designation" },
+          { key: "role_tag", label: "Profile", type: "badge", tooltipKey: "role_reason", help: "Empirical role-stickiness / breakout / durability tag. Hover or tap for drivers." },
           { key: "ros_health_pct", label: "Hlth%", type: "pct", decimals: 0, grad: "seq", help: "Expected rest-of-season availability %" },
           { key: "ros_pg_mu", label: "PG", type: "num", decimals: 1, grad: "seq", help: "Projected per-game FPTS when active" },
           { key: "healthy_weekly_ev", label: "Hlth/wk", type: "num", decimals: 1, grad: "seq", help: "Weekly Lock-In EV assuming 100% health" },
-          { key: "weekly_lockin_ev", label: "Adj/wk", type: "num", decimals: 1, grad: "seq", help: "Injury-adjusted expected weekly Lock-In value" },
+          { key: "weekly_lockin_ev", label: "Adj/wk", type: "num", decimals: 1, grad: "seq", help: "Injury- & role-stickiness-adjusted expected weekly Lock-In value" },
           { key: "injury_discount_ev", label: "Drag", type: "num", signed: true, decimals: 1, grad: "div", help: "Weekly Lock-In EV lost to injury risk" },
           { key: "po_ev_disp", label: "PO/wk", type: "num", decimals: 1, grad: "seq", help: "Projected Playoff weekly Lock-In EV (Wks 22–24)" },
           { key: "playoff_games", label: "PO G", type: "rank", grad: "seq", help: "Scheduled NBA games during Sleeper Playoffs" },
+          { key: "stickiness_pct", label: "Stick%", type: "pct", decimals: 0, optional: true, help: "Estimated probability current minutes hold if injured teammates return" },
+          { key: "breakout_score", label: "Upside", type: "num", decimals: 0, optional: true, help: "0–100 breakout score (youth runway, minutes surge, FPM, tanking context, handcuffs)" },
+          { key: "player_age", label: "Age", type: "num", decimals: 1, optional: true, help: "Exact player age" },
+          { key: "avail_rate_pct", label: "Dur%", type: "pct", decimals: 0, optional: true, help: "Multi-season Empirical-Bayes durability %" },
         ],
         legend: [
           ["Hlth/wk vs Adj/wk", "Weekly Lock-In value before vs after injury-risk discounting"],
@@ -5282,8 +5475,8 @@
     const maeKey = m.v6_mae !== undefined ? "v6_mae" : "v5_mae";
     const dpKey = pol.v6_dp_fpts !== undefined ? "v6_dp_fpts" : "v5_dp_fpts";
     const tierRows = (rep.tier_calibration || []).map((r) => ({ ...r, model_mae: r.v6_mae ?? r.v5_mae }));
-    const mVer = rep.version || sc.model_version || "v6.1";
-    const nFeats = rep.n_features || sc.n_features || 33;
+    const mVer = rep.version || sc.model_version || "v6.2";
+    const nFeats = rep.n_features || sc.n_features || 41;
     const nSlotSims = Number(sc.canonical_slot_sims || 2000);
     const nDpSims = Number(sc.dp_sims || 40000);
     const nTrainRows = sc.n_training_rows ? `${Number(sc.n_training_rows).toLocaleString()} boxscores` : "2+ seasons";
@@ -5319,11 +5512,11 @@
         </div>
         <div class="pipeline-step-card stage-anc">
           <div class="pipeline-step-num">Stage 2 · Scoring Anchor + Context</div>
-          <div class="pipeline-step-title">Minutes × FPTS/Min + Matchup</div>
-          <div class="pipeline-step-desc">Multiplies <code>Pred Min × FPTS/Min</code> and blends <code>45%→78%</code> (scaling dynamically when same-position teammates sit) with season &amp; 10g baselines, then adjusts for defense, DvP, pace, recent usage, and Vegas O/U.</div>
+          <div class="pipeline-step-title">Minutes × FPTS/Min + Bio</div>
+          <div class="pipeline-step-desc">Multiplies <code>Pred Min × FPTS/Min</code> and blends <code>45%→78%</code> (scaling dynamically when same-position teammates sit) with season &amp; 10g baselines, then adjusts for defense, DvP, pace, usage, <b>age×B2B, height/BMI, volatility CV, 3PT &amp; stocks</b>.</div>
           <div class="pipeline-step-tags">
             <span class="badge badge-emerald">FPTS MAE ${Number(m[maeKey]).toFixed(3)}</span>
-            <span class="badge badge-slate">5g Usage &amp; Eff</span>
+            <span class="badge badge-slate">Bio &amp; Playstyle</span>
           </div>
         </div>
         <div class="pipeline-step-card stage-q">
@@ -5338,7 +5531,7 @@
         <div class="pipeline-step-card stage-sim">
           <div class="pipeline-step-num">Stage 4 · Lock-In Optimizer</div>
           <div class="pipeline-step-title">${nSlotSims.toLocaleString()} Correlated Worlds</div>
-          <div class="pipeline-step-desc">Simulates both rosters across ${nSlotSims.toLocaleString()} shared game-shock worlds, including staggered tipoffs, bench rescues, and positional slot collisions — keeping Win% identical across Gauge, Calls, Plans, Trajectory, and League Matchups.</div>
+          <div class="pipeline-step-desc">Simulates both rosters across ${nSlotSims.toLocaleString()} shared game-shock worlds with <b>player-specific play%, age×B2B rest, Markov injury carryover, and in-game early-exit tails</b>, plus staggered tipoffs, bench rescues, and slot collisions.</div>
           <div class="pipeline-step-tags">
             <span class="badge badge-amber">+${Number(pol.edge_vs_naive).toFixed(2)} FPTS/Slot Edge</span>
             <span class="badge badge-emerald">${Number(pol.diff_win_rate_pct).toFixed(1)}% Override Win</span>
@@ -5430,6 +5623,7 @@
   }
 
   async function triggerBacktestRun() {
+    if (!(await _requireSignInForAction("run the backtest"))) return;
     const btn = document.getElementById("run-bt-btn");
     if (btn) { btn.disabled = true; btn.textContent = "⏳ Running Walk-Forward..."; }
     try {
@@ -5584,13 +5778,127 @@
       settingsPop.classList.add("hidden");
       const afterBoot = leagueChanged ? initBootstrap() : Promise.resolve();
       afterBoot
-        .then(() => loadTab(state.activeTab, true))
+        .then(() => {
+          if (window.LockInAuth && window.LockInAuth.isSignedIn()) {
+            window.LockInAuth.saveUserPrefs({
+              leagueId: state.leagueId,
+              username: state.user || "",
+              simWorlds: state.simWorlds,
+            }).catch((err) => console.warn("Could not sync preferences:", err));
+          }
+          return loadTab(state.activeTab, true);
+        })
         .then(() => showToast(`Settings applied (${state.simWorlds.toLocaleString()} simulation worlds).`))
         .catch((err) => {
           showErrorBanner(err.message, () => initBootstrap().then(() => loadTab(state.activeTab, true)));
           showToast(err.message, true);
         });
     });
+
+    function _renderAuthControls() {
+      const wrap = document.getElementById("auth-controls");
+      const signInBtn = document.getElementById("auth-signin-btn");
+      const userBtn = document.getElementById("auth-user-btn");
+      const avatarEl = document.getElementById("auth-avatar");
+      const userNameEl = document.getElementById("auth-user-name");
+      const popNameEl = document.getElementById("auth-pop-name");
+      const popEmailEl = document.getElementById("auth-pop-email");
+      if (!wrap || !signInBtn || !userBtn) return;
+
+      if (!window.LockInAuth || !window.LockInAuth.isEnabled()) {
+        wrap.classList.add("hidden");
+        return;
+      }
+      wrap.classList.remove("hidden");
+      const u = window.LockInAuth.getUser();
+      if (!u) {
+        signInBtn.classList.remove("hidden");
+        userBtn.classList.add("hidden");
+        const pop = document.getElementById("auth-menu-popover");
+        if (pop) {
+          pop.classList.remove(":popover-open");
+          try { if (typeof pop.hidePopover === "function" && pop.matches(":popover-open")) pop.hidePopover(); } catch (_) {}
+        }
+        return;
+      }
+      signInBtn.classList.add("hidden");
+      userBtn.classList.remove("hidden");
+      const shortName = (u.displayName || u.email || "Account").split(/\s+/)[0].slice(0, 16);
+      if (userNameEl) userNameEl.textContent = shortName;
+      if (popNameEl) popNameEl.textContent = u.displayName || "Signed in";
+      if (popEmailEl) popEmailEl.textContent = u.email || "";
+      if (avatarEl) {
+        avatarEl.textContent = "";
+        if (u.photoURL && /^https:\/\//i.test(u.photoURL)) {
+          const img = document.createElement("img");
+          img.src = u.photoURL;
+          img.alt = "";
+          img.referrerPolicy = "no-referrer";
+          avatarEl.appendChild(img);
+        } else {
+          avatarEl.textContent = shortName.charAt(0).toUpperCase() || "A";
+        }
+      }
+    }
+
+    async function _applySyncedUserPrefs() {
+      if (!window.LockInAuth || !window.LockInAuth.isSignedIn()) return false;
+      try {
+        const prefs = await window.LockInAuth.loadUserPrefs();
+        if (!prefs) return false;
+        let changed = false;
+        if (prefs.leagueId && prefs.leagueId !== state.leagueId) {
+          state.leagueId = prefs.leagueId;
+          changed = true;
+        }
+        if (prefs.username && prefs.username !== state.user) {
+          state.user = prefs.username;
+          changed = true;
+        }
+        if (ALLOWED_SIM_WORLDS.includes(prefs.simWorlds) && prefs.simWorlds !== state.simWorlds) {
+          state.simWorlds = prefs.simWorlds;
+          state.simConfig = { ...state.simConfig, canonical_slot_sims: prefs.simWorlds };
+          changed = true;
+        }
+        return changed;
+      } catch (err) {
+        console.warn("Failed to load synced preferences:", err);
+        return false;
+      }
+    }
+
+    const authSignInBtn = document.getElementById("auth-signin-btn");
+    const authSignOutBtn = document.getElementById("auth-signout-btn");
+    const authUserBtn = document.getElementById("auth-user-btn");
+    const authPop = document.getElementById("auth-menu-popover");
+    if (authPop && authUserBtn && !Object.hasOwn(HTMLElement.prototype, "popover")) {
+      authUserBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        authPop.classList.toggle(":popover-open");
+      });
+      document.addEventListener("click", (e) => {
+        if (!authPop.contains(e.target) && !authUserBtn.contains(e.target)) {
+          authPop.classList.remove(":popover-open");
+        }
+      });
+    }
+    if (authSignInBtn) {
+      authSignInBtn.addEventListener("click", async () => {
+        await _requireSignInForAction("sync your locks & settings");
+      });
+    }
+    if (authSignOutBtn) {
+      authSignOutBtn.addEventListener("click", async () => {
+        if (window.LockInAuth) {
+          await window.LockInAuth.signOut();
+        }
+        if (authPop) {
+          authPop.classList.remove(":popover-open");
+          try { if (typeof authPop.hidePopover === "function" && authPop.matches(":popover-open")) authPop.hidePopover(); } catch (_) {}
+        }
+        showToast("Signed out.");
+      });
+    }
 
     if (IS_STATIC) {
       try {
@@ -5634,6 +5942,7 @@
         window.open(actionsUrl, "_blank", "noopener");
         return;
       }
+      if (!(await _requireSignInForAction("refresh live data"))) return;
       const btn = document.getElementById("refresh-btn");
       btn.disabled = true;
       btn.innerHTML = `<span class="btn-ic">⏳</span><span class="btn-lbl">Syncing...</span>`;
@@ -5652,6 +5961,29 @@
         btn.innerHTML = `<span class="btn-ic">🔄</span><span class="btn-lbl">Refresh Data</span>`;
       }
     });
+
+    if (!IS_STATIC && window.LockInAuth) {
+      await window.LockInAuth.init();
+      _renderAuthControls();
+      if (window.LockInAuth.isSignedIn()) {
+        await _applySyncedUserPrefs();
+      }
+      window.LockInAuth.onChange(async (_user, meta) => {
+        _renderAuthControls();
+        if (!meta || !meta.changed) return;
+        if (window.LockInAuth.isSignedIn()) {
+          await _applySyncedUserPrefs();
+        }
+        invalidateLockDependentCaches();
+        resetSimulationState();
+        try {
+          await initBootstrap();
+          await loadTab(state.activeTab, true);
+        } catch (err) {
+          showErrorBanner(err.message, () => loadTab(state.activeTab, true));
+        }
+      });
+    }
 
     try {
       await initBootstrap();

@@ -3001,3 +3001,98 @@ body {
   .topbar-controls { grid-template-columns: 1fr 1fr; }
   .lock-card-controls { grid-template-columns: 1fr; }
 }
+
+/* Account & Google Sign-In Controls */
+.auth-controls {
+  display: inline-flex;
+  align-items: center;
+  position: relative;
+}
+.auth-signin-btn,
+.auth-user-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+.google-g-ic {
+  flex-shrink: 0;
+  display: block;
+}
+.auth-avatar {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(56, 189, 248, 0.28), rgba(16, 185, 129, 0.24));
+  border: 1px solid rgba(56, 189, 248, 0.42);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-grid;
+  place-items: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+.auth-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.auth-user-name {
+  max-width: 108px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.auth-popover {
+  margin: auto;
+  padding: 14px 16px;
+  min-width: 240px;
+  max-width: min(320px, calc(100vw - 24px));
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  box-shadow: 0 20px 44px rgba(2, 6, 23, 0.72);
+}
+.auth-popover::backdrop {
+  background: rgba(2, 6, 23, 0.42);
+  backdrop-filter: blur(2px);
+}
+[popover]:is(:popover-open, .\:popover-open) {
+  display: block;
+}
+@supports not selector(:popover-open) {
+  [popover]:not(.\:popover-open) {
+    display: none;
+  }
+}
+.auth-pop-name {
+  font-family: var(--font-display);
+  font-weight: 700;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+.auth-pop-email {
+  font-size: 12px;
+  margin-top: 2px;
+  word-break: break-all;
+}
+.auth-pop-status {
+  margin-top: 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  color: #6EE7B7;
+  font-size: 12px;
+}
+.auth-signout-btn {
+  margin-top: 12px;
+  width: 100%;
+  justify-content: center;
+}
+.error-banner-link {
+  text-decoration: none;
+}
+

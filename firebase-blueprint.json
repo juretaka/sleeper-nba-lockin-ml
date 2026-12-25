@@ -1,0 +1,84 @@
+{
+  "entities": {
+    "LockWeek": {
+      "title": "LockWeek",
+      "description": "Server-managed weekly Lock-In state document scoped to one authenticated owner, league, season, and week.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this lock document.",
+          "maxLength": 128
+        },
+        "leagueId": {
+          "type": "string",
+          "description": "Sleeper league ID.",
+          "maxLength": 64
+        },
+        "season": {
+          "type": "string",
+          "description": "Fantasy season identifier.",
+          "maxLength": 16
+        },
+        "week": {
+          "type": "integer",
+          "description": "Fantasy week number."
+        },
+        "locksByRoster": {
+          "type": "object",
+          "description": "Mapping of roster_id string to player_id lock entries."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["ownerId", "leagueId", "season", "week", "locksByRoster", "updatedAt"]
+    },
+    "UserPrefs": {
+      "title": "UserPrefs",
+      "description": "Per-user dashboard preferences synced directly from the client.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID owning these preferences.",
+          "maxLength": 128
+        },
+        "leagueId": {
+          "type": "string",
+          "description": "Selected Sleeper league ID.",
+          "maxLength": 64
+        },
+        "username": {
+          "type": "string",
+          "description": "Selected Sleeper display name.",
+          "maxLength": 64
+        },
+        "simWorlds": {
+          "type": "integer",
+          "description": "Simulation precision world count."
+        },
+        "createdAt": {
+          "type": "string",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "description": "Last update server timestamp."
+        }
+      },
+      "required": ["ownerId", "leagueId", "username", "simWorlds", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/lock_weeks/{lockWeekId}": {
+      "schema": "LockWeek",
+      "description": "Per-user weekly lock states written exclusively by the backend Admin SDK."
+    },
+    "/user_prefs/{userId}": {
+      "schema": "UserPrefs",
+      "description": "Per-user dashboard preferences scoped by Firebase Auth UID."
+    }
+  }
+}

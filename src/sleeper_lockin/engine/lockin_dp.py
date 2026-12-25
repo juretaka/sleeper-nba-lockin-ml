@@ -6,7 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime
 import itertools
-from math import erf, exp, pi, sqrt
+from math import erf, exp, log, pi, sqrt
 from typing import Any, Iterable, Mapping
 import zlib
 
@@ -14,12 +14,18 @@ import numpy as np
 import pandas as pd
 from scipy.optimize import linear_sum_assignment
 
-from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
+from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState, build_player_bio_map_from_db
 from sleeper_lockin.features import V6_FEATURES, build_live_player_features
 from sleeper_lockin.model import LockInHybridModel
 from sleeper_lockin.utils import calc_fpts_vec
 
 CANONICAL_SLOT_SIMS = 1500
+
+_SOFT_TISSUE_BODY_PARTS = (
+    "hamstring", "groin", "calf", "quad", "achilles", "knee", "acl", "mcl",
+    "meniscus", "ankle", "foot", "hip", "back", "lower back", "concussion",
+    "head", "neck", "shoulder", "oblique",
+)
 
 SLOT_ELIGIBILITY: dict[str, set[str]] = {
     "PG": {"PG"},
@@ -41,8 +47,9 @@ def simulate_skewed_draws(
     rng: np.random.Generator,
     game_shock: np.ndarray | None = None,
     rho: float = 0.20,
+    early_exit_prob: float = 0.0,
 ) -> np.ndarray:
-    """Sample positive skewed outcomes preserving learned q16/q84 asymmetry and game correlation."""
+    """Sample positive skewed outcomes preserving q16/q84 asymmetry, game correlation, and early-exit tail."""
     mu_safe = max(1.0, float(mu))
     d_sd = max(1.5, float(down_sd))
     u_sd = max(1.5, float(up_sd))
@@ -53,6 +60,11 @@ def simulate_skewed_draws(
         z = eps
 
     raw = np.maximum(0.0, np.where(z >= 0.0, mu_safe + u_sd * z, mu_safe + d_sd * z))
+    ee_p = max(0.0, min(0.10, float(early_exit_prob)))
+    if ee_p > 0.0:
+        ee_mask = rng.random(n_sims) < ee_p
+        if np.any(ee_mask):
+            raw[ee_mask] = raw[ee_mask] * rng.uniform(0.15, 0.45, size=int(np.sum(ee_mask)))
     raw_mean = float(np.mean(raw))
     if raw_mean > 0.5:
         raw = raw * (mu_safe / raw_mean)
@@ -68,6 +80,37 @@ def simulate_gamma_draws(
     return rng.gamma(1.0 / (cv**2), mu_safe * (cv**2), size=n_sims)
 
 
+def _sample_play_sequence(
+    p_plays: list[float],
+    n_sims: int,
+    rng: np.random.Generator,
+    is_b2b_flags: list[float] | None = None,
+    injury_status: str | None = None,
+) -> list[np.ndarray]:
+    """Sample correlated multi-game play indicators with Markov injury carryover."""
+    out: list[np.ndarray] = []
+    prev_played: np.ndarray | None = None
+    is_healthy_tier = injury_status not in {
+        "Doubtful", "DTD", "Questionable", "GTD", "Out", "IR", "OFS", "SUS"
+    }
+    for i, p_raw in enumerate(p_plays):
+        p_fresh = float(np.clip(p_raw, 0.0, 1.0))
+        if p_fresh <= 0.0:
+            plays = np.zeros(n_sims, dtype=bool)
+        elif p_fresh >= 1.0:
+            plays = np.ones(n_sims, dtype=bool)
+        elif prev_played is None:
+            plays = rng.random(n_sims) < p_fresh
+        else:
+            is_b2b = bool(is_b2b_flags and i < len(is_b2b_flags) and float(is_b2b_flags[i]) >= 0.5)
+            p_carry = min(p_fresh, 0.72 if (is_healthy_tier and is_b2b) else 0.38)
+            probs_i = np.where(prev_played, p_fresh, p_carry)
+            plays = rng.random(n_sims) < probs_i
+        out.append(plays)
+        prev_played = plays
+    return out
+
+
 def solve_ev_dp(
     game_preds: list[tuple[float, ...]],
     p_plays: list[float] | None = None,
@@ -76,6 +119,9 @@ def solve_ev_dp(
     n_sims: int = 40_000,
     rng: np.random.Generator | None = None,
     game_shocks: list[np.ndarray | None] | None = None,
+    is_b2b_flags: list[float] | None = None,
+    early_exit_prob: float = 0.0,
+    injury_status: str | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Solve EV-optimal Lock-In backward induction DP over remaining games."""
     n_g = len(game_preds)
@@ -84,6 +130,9 @@ def solve_ev_dp(
 
     gen = rng or np.random.default_rng(2026)
     probs = p_plays if p_plays is not None else [0.96] * n_g
+    play_seq = _sample_play_sequence(
+        probs, n_sims, gen, is_b2b_flags=is_b2b_flags, injury_status=injury_status
+    )
     draws: list[np.ndarray] = []
     for i, gp in enumerate(game_preds):
         mu = float(gp[0])
@@ -92,8 +141,10 @@ def solve_ev_dp(
         else:
             down_sd = up_sd = float(gp[1])
         shock = game_shocks[i] if game_shocks and i < len(game_shocks) else None
-        sim = simulate_skewed_draws(mu, down_sd, up_sd, n_sims, gen, game_shock=shock)
-        draws.append(np.where(gen.random(n_sims) < probs[i], sim, 0.0))
+        sim = simulate_skewed_draws(
+            mu, down_sd, up_sd, n_sims, gen, game_shock=shock, early_exit_prob=early_exit_prob
+        )
+        draws.append(np.where(play_seq[i], sim, 0.0))
 
     V = np.zeros(n_g, dtype=float)
     if sat_finish and bench_mu is not None and bench_mu > 0:
@@ -450,6 +501,51 @@ def build_slot_sharing_context(
     game_meta: dict[tuple[str, str], dict] = {}
     local_shocks: dict[str, np.ndarray] = {}
 
+    # Pre-sample Markov-correlated play indicators chronologically per player
+    sim_plays: dict[tuple[str, str], np.ndarray] = {}
+    game_p_play: dict[tuple[str, str], float] = {}
+    games_by_player: dict[str, list[tuple[Any, dict]]] = defaultdict(list)
+    seen_pg: set[tuple[str, str]] = set()
+    for d in days_order:
+        for ts, pid, g in games_by_day[d]:
+            gid = str(g["game_id"])
+            key = (pid, gid)
+            if key in seen_pg:
+                continue
+            seen_pg.add(key)
+            games_by_player[pid].append((ts, g))
+    for pid, g_list in games_by_player.items():
+        plan = plans[pid]
+        p_seq_probs: list[float] = []
+        b2b_flags: list[float] = []
+        gids: list[str] = []
+        for _, g in g_list:
+            gid = str(g["game_id"])
+            p_val = float(
+                g.get(
+                    "p_play",
+                    compute_game_play_prob(
+                        plan.injury_status,
+                        age=plan.player_age,
+                        is_b2b=float(g.get("is_b2b", 0.0)),
+                        games_last_7d=float(g.get("games_last_7d", 3.0)),
+                        avail_rate=plan.avail_rate,
+                        height_in=g.get("player_height_in"),
+                        bmi=g.get("player_bmi"),
+                        injury_body_part=g.get("injury_body_part"),
+                    ),
+                )
+            )
+            p_seq_probs.append(p_val)
+            b2b_flags.append(float(g.get("is_b2b", 0.0)))
+            gids.append(gid)
+            game_p_play[(pid, gid)] = p_val
+        plays_arrs = _sample_play_sequence(
+            p_seq_probs, m_eval, rng, is_b2b_flags=b2b_flags, injury_status=plan.injury_status
+        )
+        for gid, pl_arr in zip(gids, plays_arrs):
+            sim_plays[(pid, gid)] = pl_arr
+
     for d in days_order:
         for ts, pid, g in games_by_day[d]:
             gid = str(g["game_id"])
@@ -464,20 +560,25 @@ def build_slot_sharing_context(
                     local_shocks[gid] = rng.standard_normal(m_eval)
                 shock = local_shocks[gid]
 
-            p_play = _p_play_from_injury(plans[pid].injury_status)
+            plan = plans[pid]
+            p_play = game_p_play.get(key, _p_play_from_injury(plan.injury_status))
             mu_safe = max(1.0, float(g["mu"]))
             d_sd = max(1.5, float(g.get("down_sd", g.get("sd", 6.5))))
             u_sd = max(1.5, float(g.get("up_sd", g.get("sd", 6.5))))
             eps = rng.standard_normal(m_eval)
             z = np.sqrt(rho) * shock[:m_eval] + np.sqrt(1.0 - rho) * eps
             raw = np.maximum(0.0, np.where(z >= 0.0, mu_safe + u_sd * z, mu_safe + d_sd * z))
+            ee_p = max(0.0, min(0.10, float(getattr(plan, "early_exit_rate", 0.0) or 0.0)))
+            if ee_p > 0.0:
+                ee_mask = rng.random(m_eval) < ee_p
+                if np.any(ee_mask):
+                    raw[ee_mask] = raw[ee_mask] * rng.uniform(0.15, 0.45, size=int(np.sum(ee_mask)))
             raw_mean = float(np.mean(raw))
             if raw_mean > 0.5:
                 raw = raw * (mu_safe / raw_mean)
-            plays = rng.random(m_eval) < p_play
+            plays = sim_plays[key]
             sim_scores[key] = np.where(plays, raw, 0.0)
             sim_z[key] = z
-            sim_plays[key] = plays
             obs_eta[key] = rng.standard_normal(m_eval)
             game_meta[key] = {
                 "ts": ts,
@@ -491,7 +592,7 @@ def build_slot_sharing_context(
     for pid in plans:
         for d_idx in range(len(days_order) + 1):
             evs = [
-                float(g["mu"]) * _p_play_from_injury(plans[pid].injury_status)
+                float(g["mu"]) * game_p_play.get((pid, str(g["game_id"])), _p_play_from_injury(plans[pid].injury_status))
                 for j in range(d_idx, len(days_order))
                 for _, p, g in games_by_day[days_order[j]]
                 if p == pid
@@ -839,6 +940,9 @@ class PlayerWeekPlan:
     lock_ineligible_reason: str | None = None
     played_games: list[dict] = field(default_factory=list)
     locked_score_override: float | None = None
+    player_age: float | None = None
+    avail_rate: float | None = None
+    early_exit_rate: float = 0.025
 
 
 def _p_play_from_injury(inj: str | None) -> float:
@@ -851,6 +955,59 @@ def _p_play_from_injury(inj: str | None) -> float:
     if inj == "Probable":
         return 0.90
     return 0.96
+
+
+def compute_game_play_prob(
+    injury_status: str | None,
+    *,
+    age: float | None = None,
+    is_b2b: float = 0.0,
+    games_last_7d: float = 3.0,
+    avail_rate: float | None = None,
+    height_in: float | None = None,
+    bmi: float | None = None,
+    injury_body_part: str | None = None,
+) -> float:
+    """Player-specific game availability probability anchored on Sleeper injury tier."""
+    base_p = _p_play_from_injury(injury_status)
+    if base_p <= 0.0:
+        return 0.0
+    if base_p >= 1.0:
+        return 1.0
+
+    delta = 0.0
+    if avail_rate is not None:
+        delta += 2.05 * (float(avail_rate) - 0.85)
+    b2b_flag = 1.0 if float(is_b2b or 0.0) >= 0.5 else 0.0
+    if b2b_flag > 0.0:
+        delta -= 0.44
+        if age is not None:
+            delta -= 0.086 * max(0.0, float(age) - 24.0)
+    if age is not None:
+        delta -= 0.034 * max(0.0, float(age) - 28.0)
+    if games_last_7d is not None:
+        delta -= 0.041 * max(0.0, float(games_last_7d) - 3.0)
+    if height_in is not None:
+        delta -= 0.033 * max(0.0, float(height_in) - 80.0)
+    if bmi is not None:
+        delta -= 0.018 * max(0.0, float(bmi) - 25.0)
+    if injury_body_part and injury_status in {"Doubtful", "DTD", "Questionable", "GTD", "Probable"}:
+        bp = str(injury_body_part).lower()
+        if any(kw in bp for kw in _SOFT_TISSUE_BODY_PARTS):
+            delta -= 0.18
+
+    if abs(delta) < 1e-9:
+        return base_p
+
+    logit_p = log(base_p / (1.0 - base_p)) + delta
+    p_out = 1.0 / (1.0 + exp(-max(-10.0, min(10.0, logit_p))))
+    if injury_status == "Doubtful":
+        return float(np.clip(p_out, 0.08, 0.35))
+    if injury_status in {"DTD", "Questionable", "GTD"}:
+        return float(np.clip(p_out, 0.35, 0.80))
+    if injury_status == "Probable":
+        return float(np.clip(p_out, 0.65, 0.96))
+    return float(np.clip(p_out, 0.72, 0.985))
 
 
 def _pos_bucket_from_sleeper(fpos: tuple[str, ...]) -> str:
@@ -869,15 +1026,18 @@ def _predict_player_games(
     rem_sched: pd.DataFrame,
     model: LockInHybridModel,
 ) -> dict[str, list[dict]]:
-    """Build v6 live features and predict remaining games once for a player set."""
+    """Build v6.2 live features and predict remaining games once for a player set."""
     player_team_map: dict[str, str] = {}
     player_pos_map: dict[str, str] = {}
+    player_inj_map: dict[str, str | None] = {}
     for pid in player_ids:
         info = snapshot.players_db.get(pid)
         if info:
             player_team_map[info.player_key] = info.team
             player_pos_map[info.player_key] = _pos_bucket_from_sleeper(info.fantasy_positions)
+            player_inj_map[info.player_key] = info.injury_status
 
+    bio_map = build_player_bio_map_from_db(snapshot.players_db)
     feat_df = build_live_player_features(
         history_df=history_df,
         upcoming_games_df=rem_sched,
@@ -885,6 +1045,7 @@ def _predict_player_games(
         injured_out_keys_by_team=snapshot.injured_out_keys_by_team,
         scoring=snapshot.scoring_settings,
         player_pos_map=player_pos_map,
+        player_bio_map=bio_map,
     )
 
     preds_by_key: dict[str, list[dict]] = {}
@@ -904,29 +1065,59 @@ def _predict_player_games(
         feat_df["pred_up_sd"] = preds["up_sd"]
         feat_df["pred_minutes"] = preds["pred_minutes"]
         for pk, grp in feat_df.sort_values("game_date").groupby("player_key"):
-            preds_by_key[pk] = [
-                {
-                    "game_id": str(r.game_id),
-                    "date": str(r.game_date.date()),
-                    "tipoff_utc": tipoff_by_gid.get(str(r.game_id), ""),
-                    "label": f"{r.game_date.strftime('%m/%d')} {'vs' if r.home else '@'} {r.opponent}"
-                    + (" [Cup]" if r.is_nba_cup else ""),
-                    "mu": float(r.pred_mu),
-                    "q16": float(r.pred_q16),
-                    "q84": float(r.pred_q84),
-                    "sd": float(r.pred_sd),
-                    "down_sd": float(r.pred_down_sd),
-                    "up_sd": float(r.pred_up_sd),
-                    "pred_minutes": float(r.pred_minutes),
-                    "vegas_total": float(r.vegas_total),
-                    "implied_team_total": float(r.implied_team_total),
-                    "abs_spread": float(r.abs_spread),
-                    "vac": float(r.teammate_fpts_vacuum),
-                    "defm": float(r.opp_def_mult),
-                    "dvpm": float(r.opp_dvp_mult),
-                }
-                for r in grp.itertuples(index=False)
-            ]
+            inj_status = player_inj_map.get(pk)
+            rows_list: list[dict] = []
+            for r in grp.itertuples(index=False):
+                b2b_v = float(getattr(r, "is_b2b", 0.0))
+                g7d_v = float(getattr(r, "games_last_7d", 3.0))
+                p_age_v = float(getattr(r, "player_age", 25.5))
+                p_ht_v = float(getattr(r, "player_height_in", 78.5))
+                p_bmi_v = float(getattr(r, "player_bmi", 24.5))
+                avail_v = float(getattr(r, "player_avail_rate", 0.85))
+                ee_v = float(getattr(r, "player_early_exit_rate", 0.025))
+                bp_v = getattr(r, "injury_body_part", None)
+                p_play_v = compute_game_play_prob(
+                    inj_status,
+                    age=p_age_v,
+                    is_b2b=b2b_v,
+                    games_last_7d=g7d_v,
+                    avail_rate=avail_v,
+                    height_in=p_ht_v,
+                    bmi=p_bmi_v,
+                    injury_body_part=bp_v,
+                )
+                rows_list.append(
+                    {
+                        "game_id": str(r.game_id),
+                        "date": str(r.game_date.date()),
+                        "tipoff_utc": tipoff_by_gid.get(str(r.game_id), ""),
+                        "label": f"{r.game_date.strftime('%m/%d')} {'vs' if r.home else '@'} {r.opponent}"
+                        + (" [Cup]" if r.is_nba_cup else ""),
+                        "mu": float(r.pred_mu),
+                        "q16": float(r.pred_q16),
+                        "q84": float(r.pred_q84),
+                        "sd": float(r.pred_sd),
+                        "down_sd": float(r.pred_down_sd),
+                        "up_sd": float(r.pred_up_sd),
+                        "pred_minutes": float(r.pred_minutes),
+                        "vegas_total": float(r.vegas_total),
+                        "implied_team_total": float(r.implied_team_total),
+                        "abs_spread": float(r.abs_spread),
+                        "vac": float(r.teammate_fpts_vacuum),
+                        "defm": float(r.opp_def_mult),
+                        "dvpm": float(r.opp_dvp_mult),
+                        "is_b2b": b2b_v,
+                        "games_last_7d": g7d_v,
+                        "player_age": p_age_v,
+                        "player_height_in": p_ht_v,
+                        "player_bmi": p_bmi_v,
+                        "avail_rate": avail_v,
+                        "early_exit_rate": ee_v,
+                        "injury_body_part": bp_v,
+                        "p_play": p_play_v,
+                    }
+                )
+            preds_by_key[pk] = rows_list
     return preds_by_key
 
 
@@ -1232,7 +1423,9 @@ def analyze_team_week(
         else:
             g_triples = [(g["mu"], g["down_sd"], g["up_sd"]) for g in rem_games]
             shocks = [game_shock_map.get(g["game_id"]) for g in rem_games] if game_shock_map else None
-            p_list = [p_play_val] * len(g_triples)
+            p_list = [float(g.get("p_play", p_play_val)) for g in rem_games]
+            b2b_list = [float(g.get("is_b2b", 0.0)) for g in rem_games]
+            pl_ee_rate = float(rem_games[0].get("early_exit_rate", 0.025))
             finishes_before_sun = rem_games[-1]["date"] < sunday_str
             b_mu = default_sunday_bench_mu if finishes_before_sun else None
             rem_draws, V = solve_ev_dp(
@@ -1243,6 +1436,9 @@ def analyze_team_week(
                 n_sims=n_sims,
                 rng=rng,
                 game_shocks=shocks,
+                is_b2b_flags=b2b_list,
+                early_exit_prob=pl_ee_rate,
+                injury_status=info.injury_status,
             )
             for idx_g, g_dict in enumerate(rem_games):
                 g_dict["ev_cutoff"] = (
@@ -1271,6 +1467,10 @@ def analyze_team_week(
             player_evs[pid] = ev_total
             player_pos[pid] = info.fantasy_positions
 
+        pl_age = float(rem_games[0]["player_age"]) if (rem_games and rem_games[0].get("player_age") is not None) else info.age
+        pl_avail = float(rem_games[0]["avail_rate"]) if (rem_games and rem_games[0].get("avail_rate") is not None) else None
+        pl_ee = float(rem_games[0]["early_exit_rate"]) if (rem_games and rem_games[0].get("early_exit_rate") is not None) else 0.025
+
         plans[pid] = PlayerWeekPlan(
             player_id=pid,
             player_name=info.full_name,
@@ -1295,6 +1495,9 @@ def analyze_team_week(
             lock_ineligible_reason=inelig_reason,
             played_games=player_played_games,
             locked_score_override=locked_score_ov,
+            player_age=pl_age,
+            avail_rate=pl_avail,
+            early_exit_rate=pl_ee,
         )
 
     effective_pinned_slots: dict[str, str] = {}
@@ -2148,9 +2351,17 @@ def analyze_matchup(
         other_draws = my_tot - plan.draws
         g_triples = [(g["mu"], g["down_sd"], g["up_sd"]) for g in plan.remaining_games]
         shocks = [game_shock_map.get(g["game_id"]) for g in plan.remaining_games]
-        p_list = [_p_play_from_injury(plan.injury_status)] * len(g_triples)
+        p_list = [float(g.get("p_play", _p_play_from_injury(plan.injury_status))) for g in plan.remaining_games]
+        b2b_list = [float(g.get("is_b2b", 0.0)) for g in plan.remaining_games]
         rem_draws, V_ev = solve_ev_dp(
-            g_triples, p_list, n_sims=n_sims, rng=rng, game_shocks=shocks
+            g_triples,
+            p_list,
+            n_sims=n_sims,
+            rng=rng,
+            game_shocks=shocks,
+            is_b2b_flags=b2b_list,
+            early_exit_prob=float(getattr(plan, "early_exit_rate", 0.025) or 0.025),
+            injury_status=plan.injury_status,
         )
 
         cur_score = plan.sleeper_score if plan.status == "PLAYED_OPEN" else None
@@ -2540,7 +2751,7 @@ def compute_weekly_win_trajectory(
                     continue
                 g_sd = float(0.5 * (g.get("down_sd", g.get("sd", 6.5)) + g.get("up_sd", g.get("sd", 6.5))))
                 g_mu = float(g.get("mu", 18.0))
-                p_play = _p_play_from_injury(pl.injury_status)
+                p_play = float(g.get("p_play", _p_play_from_injury(pl.injury_status)))
                 eff_sd = g_sd * sqrt(p_play) * (1.0 if pl.slot not in {"BN", "IR"} else 0.45)
                 wp_up = float(np.mean((diff_now + sign * eff_sd) > 0.0))
                 wp_dn = float(np.mean((diff_now - sign * eff_sd) > 0.0))
