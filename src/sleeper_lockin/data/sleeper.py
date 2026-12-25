@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -214,6 +215,54 @@ class SleeperClient:
 
     def get_nba_state(self) -> dict[str, Any]:
         return self._get_json("state/nba")
+
+    def get_user(self, username: str) -> dict[str, Any] | None:
+        handle = urllib.parse.quote(str(username or "").strip(), safe="")
+        if not handle:
+            return None
+        try:
+            raw = self._get_json(f"user/{handle}")
+        except RuntimeError:
+            return None
+        return raw if isinstance(raw, dict) and raw.get("user_id") else None
+
+    def get_user_nba_leagues(self, username: str, season: str | int | None = None) -> dict[str, Any]:
+        clean = str(username or "").strip()
+        user_obj = self.get_user(clean)
+        if user_obj is None:
+            raise ValueError(f"Sleeper user '{clean}' not found.")
+        user_id = str(user_obj["user_id"])
+        explicit_season = season is not None and str(season).strip() != ""
+        used_season = str(season).strip() if explicit_season else str((self.get_nba_state() or {}).get("season") or "")
+        leagues_raw = self._get_json(f"user/{user_id}/leagues/nba/{used_season}") if used_season else []
+        if (not leagues_raw) and (not explicit_season) and used_season.isdigit():
+            prev_season = str(int(used_season) - 1)
+            prev_leagues = self._get_json(f"user/{user_id}/leagues/nba/{prev_season}")
+            if prev_leagues:
+                used_season = prev_season
+                leagues_raw = prev_leagues
+        leagues_out: list[dict[str, Any]] = []
+        for lg in leagues_raw if isinstance(leagues_raw, list) else []:
+            if not isinstance(lg, dict) or not lg.get("league_id"):
+                continue
+            settings = lg.get("settings") or {}
+            leagues_out.append(
+                {
+                    "league_id": str(lg["league_id"]),
+                    "name": str(lg.get("name") or f"League {lg['league_id']}"),
+                    "season": str(lg.get("season") or used_season),
+                    "total_rosters": int(lg.get("total_rosters") or 0),
+                    "status": str(lg.get("status") or ""),
+                    "is_lockin": bool(settings.get("game_pick_type") or settings.get("type") == 2),
+                }
+            )
+        return {
+            "user_id": user_id,
+            "username": str(user_obj.get("username") or clean),
+            "display_name": str(user_obj.get("display_name") or user_obj.get("username") or clean),
+            "season": used_season,
+            "leagues": leagues_out,
+        }
 
     def get_league(self, league_id: str) -> dict[str, Any]:
         return self._get_json(f"league/{league_id}")

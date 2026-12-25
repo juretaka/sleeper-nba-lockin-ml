@@ -3140,10 +3140,14 @@ def test_cloud_auth_and_firestore_lock_store_isolation(tmp_path, monkeypatch):
     from sleeper_lockin.lock_store import FirestoreLockStateStore
     from sleeper_lockin.web.server import clear_caches, create_app
 
-    # Missing config -> disabled
+    # Missing config -> disabled locally, fail-closed on Cloud Run (K_SERVICE set)
     missing_cfg = load_firebase_runtime_config(tmp_path)
     assert missing_cfg.enabled is False
     assert missing_cfg.client_config is None
+    monkeypatch.setenv("K_SERVICE", "sleeper-nba-lockin")
+    with pytest.raises(RuntimeError):
+        load_firebase_runtime_config(tmp_path)
+    monkeypatch.delenv("K_SERVICE", raising=False)
 
     # Valid config -> enabled with public client fields only
     cfg_file = tmp_path / "firebase-applet-config.json"
@@ -3168,6 +3172,18 @@ def test_cloud_auth_and_firestore_lock_store_isolation(tmp_path, monkeypatch):
     assert loaded.client_config is not None
     assert "privateSecretShouldBeIgnored" not in loaded.client_config
     assert "admin@example.com" in loaded.admin_emails
+    from sleeper_lockin.cloud_auth import AuthUser, is_admin_user, verify_bearer_token
+    empty_admin_cfg = FirebaseRuntimeConfig(enabled=True, client_config=loaded.client_config, project_id="test-proj", firestore_database_id="lockin-db", admin_emails=frozenset())
+    sample_user = AuthUser(uid="uid_x", email="anyone@example.com", email_verified=True, name="Anyone")
+    assert is_admin_user(sample_user, empty_admin_cfg) is False
+    assert is_admin_user(AuthUser(uid="uid_a", email="admin@example.com", email_verified=True, name="Alice"), loaded) is True
+    assert is_admin_user(AuthUser(uid="uid_a", email="admin@example.com", email_verified=False, name="Alice"), loaded) is False
+    str_unv = verify_bearer_token(
+        "Bearer fake",
+        loaded,
+        verifier=lambda _t: {"uid": "uid_s", "email": "admin@example.com", "email_verified": "false"},
+    )
+    assert str_unv is not None and str_unv.email_verified is False
 
     # Unit-test FirestoreLockStateStore isolation and cache invalidation
     fake_db = _FakeFirestoreClient()
@@ -3231,6 +3247,7 @@ def test_cloud_auth_and_firestore_lock_store_isolation(tmp_path, monkeypatch):
         json={"roster_id": 1, "player_id": "p1", "locked": True},
         headers={"Authorization": "Bearer bad_tok"},
     ).status_code == 401
+    assert client.get("/api/locks", headers={"Authorization": "Bearer bad_tok"}).status_code == 401
 
     # Non-admin user gets 403 on admin endpoints
     assert client.post("/api/refresh", headers={"Authorization": "Bearer tok_b"}).status_code == 403
@@ -3316,3 +3333,71 @@ def test_waiver_endpoint_cache_and_plotly_fallback(monkeypatch):
     assert r_cdn.headers["location"].startswith("https://cdn.plot.ly/")
 
 
+def test_sleeper_leagues_endpoint_and_resolve_team_fallback(monkeypatch):
+    from fastapi.testclient import TestClient
+    import sleeper_lockin.web.server as srv
+    from sleeper_lockin.cloud_auth import FirebaseRuntimeConfig
+    from sleeper_lockin.data.sleeper import LeagueSnapshot, SleeperClient, TeamState
+
+    srv.clear_caches()
+
+    def _fake_get_user_nba_leagues(self, username: str, season=None):
+        if username.strip().lower() == "unknown_user_xyz":
+            raise ValueError(f"Sleeper user '{username}' not found.")
+        return {
+            "user_id": "42",
+            "username": "friend_handle",
+            "display_name": "FriendTeam",
+            "season": str(season or "2026"),
+            "leagues": [
+                {
+                    "league_id": "999000111",
+                    "name": "Friend Lock-In League",
+                    "season": "2026",
+                    "total_rosters": 12,
+                    "status": "in_season",
+                    "is_lockin": True,
+                }
+            ],
+        }
+
+    monkeypatch.setattr(SleeperClient, "get_user_nba_leagues", _fake_get_user_nba_leagues)
+
+    app = srv.create_app(firebase_config=FirebaseRuntimeConfig(enabled=False))
+    client = TestClient(app)
+
+    r_blank = client.get("/api/sleeper/leagues", params={"username": "   "})
+    assert r_blank.status_code == 400
+
+    r_miss = client.get("/api/sleeper/leagues", params={"username": "unknown_user_xyz"})
+    assert r_miss.status_code == 404
+
+    r_ok = client.get("/api/sleeper/leagues", params={"username": "friend_handle"})
+    assert r_ok.status_code == 200
+    body = r_ok.json()
+    assert body["username"] == "friend_handle"
+    assert body["leagues"][0]["league_id"] == "999000111"
+    assert body["leagues"][0]["is_lockin"] is True
+
+    # _resolve_team falls back cleanly when default username is absent in another user's league
+    t1 = TeamState(1, "u1", "Alpha", 4, 2, 0, 510.0, 480.0, [], [], [], {}, 1, 0.0)
+    t2 = TeamState(2, "u2", "Beta", 5, 1, 0, 550.0, 470.0, [], [], [], {}, 1, 0.0)
+    snap = LeagueSnapshot(
+        league_id="999000111",
+        league_name="Friend League",
+        season="2026",
+        week=1,
+        season_start_date="2026-10-20",
+        playoff_week_start=21,
+        playoff_teams=6,
+        num_teams=2,
+        roster_positions=["PG", "UTIL"],
+        scoring_settings={},
+        teams={1: t1, 2: t2},
+        players_db={},
+        rostered_ids=set(),
+        free_agent_ids=[],
+        injured_out_keys_by_team={},
+    )
+    assert srv._resolve_team(snap, "Alpha").roster_id == 1
+    assert srv._resolve_team(snap, "jiraka").roster_id == 2

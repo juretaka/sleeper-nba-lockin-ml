@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import threading
 import uuid
 from pathlib import Path
@@ -310,6 +311,12 @@ class FirestoreLockStateStore(LockStateStore):
     """
 
     COLLECTION = "lock_weeks"
+    MAX_CACHE_ENTRIES = 128
+    MAX_ROSTERS_PER_WEEK = 64
+    MAX_PLAYERS_PER_ROSTER = 50
+    MAX_DOC_JSON_BYTES = 65536
+    _LEAGUE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+    _SEASON_RE = re.compile(r"^[0-9]{4}(?:-[0-9]{2,4})?$")
 
     def __init__(
         self,
@@ -339,9 +346,21 @@ class FirestoreLockStateStore(LockStateStore):
         self._client = firestore.Client(project=self.project_id, database=db_arg)
         return self._client
 
-    @staticmethod
-    def _doc_id(owner_uid: str, league_id: str, season: str | int, week: int) -> str:
-        return f"{owner_uid}__{str(league_id).strip()}_{str(season).strip()}_{int(week)}"
+    @classmethod
+    def _doc_id(cls, owner_uid: str, league_id: str, season: str | int, week: int) -> str:
+        uid = str(owner_uid or "").strip()
+        if not uid or len(uid) > 128 or "/" in uid or "__" in uid:
+            raise ValueError("Invalid owner_uid for lock document ID.")
+        lid = str(league_id or "").strip()
+        if not lid or len(lid) > 64 or "__" in lid or not cls._LEAGUE_ID_RE.match(lid):
+            raise ValueError("Invalid league_id for lock document ID.")
+        sea = str(season or "").strip()
+        if not sea or len(sea) > 16 or not cls._SEASON_RE.match(sea):
+            raise ValueError("Invalid season for lock document ID.")
+        wk = int(week)
+        if wk < 1 or wk > 30:
+            raise ValueError("Invalid week for lock document ID.")
+        return f"{uid}__{lid}_{sea}_{wk}"
 
     def _cache_key(self, league_id: str, season: str | int, week: int) -> tuple[str, str, str, int]:
         return (str(self.owner_uid or ""), str(league_id).strip(), str(season).strip(), int(week))
@@ -405,8 +424,22 @@ class FirestoreLockStateStore(LockStateStore):
         week: int,
         week_entry: dict[str, Any],
     ) -> None:
+        if week_entry:
+            if len(week_entry) > self.MAX_ROSTERS_PER_WEEK:
+                raise ValueError(f"Too many rosters in lock document (max {self.MAX_ROSTERS_PER_WEEK}).")
+            for pmap in week_entry.values():
+                if isinstance(pmap, dict) and len(pmap) > self.MAX_PLAYERS_PER_ROSTER:
+                    raise ValueError(f"Too many locked players on roster (max {self.MAX_PLAYERS_PER_ROSTER}).")
+            encoded_bytes = len(json.dumps(week_entry, separators=(",", ":")).encode("utf-8"))
+            if encoded_bytes > self.MAX_DOC_JSON_BYTES:
+                raise ValueError(f"Lock document payload exceeds {self.MAX_DOC_JSON_BYTES} bytes.")
         doc_id = self._doc_id(owner_uid, league_id, season, week)
         doc_ref = self._get_client().collection(self.COLLECTION).document(doc_id)
+        existing = doc_ref.get()
+        if existing.exists:
+            edata = existing.to_dict() or {}
+            if isinstance(edata, dict) and edata.get("ownerId") != owner_uid:
+                raise PermissionError("Cannot modify lock document owned by another user.")
         if not week_entry:
             doc_ref.delete()
         else:
@@ -438,7 +471,14 @@ class FirestoreLockStateStore(LockStateStore):
                 return json.loads(json.dumps(hit[1]))
             raw_map = self._read_week_raw(self.owner_uid, league_id, season, week)
             norm = self._normalize_week_map(raw_map)
-            self._cache[ckey] = (time.monotonic(), norm)
+            now_write = time.monotonic()
+            expired_keys = [k for k, (ts, _val) in self._cache.items() if (now_write - ts) >= self.cache_ttl_sec]
+            for ek in expired_keys:
+                self._cache.pop(ek, None)
+            while len(self._cache) >= self.MAX_CACHE_ENTRIES:
+                oldest_key = min(self._cache.items(), key=lambda item: item[1][0])[0]
+                self._cache.pop(oldest_key, None)
+            self._cache[ckey] = (now_write, norm)
             return json.loads(json.dumps(norm))
 
     def set_player_lock(
@@ -455,7 +495,9 @@ class FirestoreLockStateStore(LockStateStore):
     ) -> dict[str, dict[str, bool]]:
         owner_uid = self._require_owner()
         rid_key = str(roster_id)
-        pid_key = str(player_id)
+        pid_key = str(player_id or "").strip()
+        if not pid_key:
+            raise ValueError("player_id cannot be blank.")
         encoded = self._encode_entry(locked, slot, score, game_label)
         with self._lock:
             week_entry = self._read_week_raw(owner_uid, league_id, season, week)

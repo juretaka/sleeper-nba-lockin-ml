@@ -8,6 +8,7 @@ import html
 import json
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -20,7 +21,7 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from sleeper_lockin.cli import get_week_date_bounds, load_combined_game_logs, run_fetch_data
 from sleeper_lockin.cloud_auth import (
@@ -70,6 +71,7 @@ _CACHE_PREFIX_LIMITS: dict[str, int] = {
     "rankings": 2,
     "draft_adp": 2,
     "manager_hist_raw": 2,
+    "sleeper_user_leagues": 8,
 }
 _HEAVY_CACHE_PREFIXES: frozenset[str] = frozenset(
     {
@@ -515,10 +517,32 @@ def _sample_draws(arr: np.ndarray | list[float], max_points: int = 1500) -> list
     return [round(float(x), 1) for x in a[::step][:max_points]]
 
 
+_LEAGUE_ID_PATTERN = r"^[A-Za-z0-9_-]+$"
+_SLOT_RE = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def _validate_clean_player_id(v: str) -> str:
+    s = str(v or "").strip()
+    if not s:
+        raise ValueError("player_id cannot be blank")
+    return s
+
+
+def _validate_clean_slot(v: str | None) -> str | None:
+    if v is None:
+        return None
+    s = str(v).strip()
+    if not s:
+        return None
+    if len(s) > 16 or not _SLOT_RE.match(s):
+        raise ValueError("slot contains invalid characters or exceeds 16 chars")
+    return s
+
+
 class MatchupRequest(BaseModel):
-    league_id: str | None = None
-    week: int | None = None
-    user: str | None = None
+    league_id: str | None = Field(default=None, max_length=64, pattern=_LEAGUE_ID_PATTERN)
+    week: int | None = Field(default=None, ge=1, le=30)
+    user: str | None = Field(default=None, max_length=64)
     locked_overrides: dict[str, bool] | None = None
     opp_locked_overrides: dict[str, bool] | None = None
     locked_slots: dict[str, str] | None = None
@@ -528,33 +552,93 @@ class MatchupRequest(BaseModel):
     locked_game_labels: dict[str, str] | None = None
     opp_locked_game_labels: dict[str, str] | None = None
     simulate: bool = False
-    slot_sims: int | None = None
+    slot_sims: int | None = Field(default=None, ge=100, le=50000)
+
+    @model_validator(mode="after")
+    def _validate_override_dicts(self) -> "MatchupRequest":
+        for name in (
+            "locked_overrides",
+            "opp_locked_overrides",
+            "locked_slots",
+            "opp_locked_slots",
+            "locked_scores",
+            "opp_locked_scores",
+            "locked_game_labels",
+            "opp_locked_game_labels",
+        ):
+            mapping = getattr(self, name)
+            if mapping is None:
+                continue
+            if len(mapping) > 50:
+                raise ValueError(f"{name} exceeds maximum of 50 entries")
+            for k in mapping:
+                if not isinstance(k, str) or not (1 <= len(k) <= 64):
+                    raise ValueError(f"{name} keys must be 1..64 characters")
+        for name in ("locked_slots", "opp_locked_slots"):
+            mapping = getattr(self, name)
+            if mapping:
+                for val in mapping.values():
+                    if len(str(val)) > 16:
+                        raise ValueError(f"{name} values must be <= 16 characters")
+        for name in ("locked_game_labels", "opp_locked_game_labels"):
+            mapping = getattr(self, name)
+            if mapping:
+                for val in mapping.values():
+                    if len(str(val)) > 128:
+                        raise ValueError(f"{name} values must be <= 128 characters")
+        for name in ("locked_scores", "opp_locked_scores"):
+            mapping = getattr(self, name)
+            if mapping:
+                for val in mapping.values():
+                    if not math.isfinite(val) or val < -500.0 or val > 500.0:
+                        raise ValueError(f"{name} values must be finite numbers in [-500, 500]")
+        return self
 
 
 class LockUpdateRequest(BaseModel):
-    league_id: str | None = None
-    week: int | None = None
-    roster_id: int
-    player_id: str
+    league_id: str | None = Field(default=None, max_length=64, pattern=_LEAGUE_ID_PATTERN)
+    week: int | None = Field(default=None, ge=1, le=30)
+    roster_id: int = Field(ge=1, le=64)
+    player_id: str = Field(min_length=1, max_length=64)
     locked: bool | None = None
-    slot: str | None = None
-    score: float | None = None
-    game_label: str | None = None
+    slot: str | None = Field(default=None, max_length=16)
+    score: float | None = Field(default=None, ge=-500.0, le=500.0, allow_inf_nan=False)
+    game_label: str | None = Field(default=None, max_length=128)
+
+    @field_validator("player_id")
+    @classmethod
+    def _clean_pid(cls, v: str) -> str:
+        return _validate_clean_player_id(v)
+
+    @field_validator("slot")
+    @classmethod
+    def _clean_slot(cls, v: str | None) -> str | None:
+        return _validate_clean_slot(v)
 
 
 class LockBatchItem(BaseModel):
-    player_id: str
+    player_id: str = Field(min_length=1, max_length=64)
     locked: bool | None = True
-    slot: str | None = None
-    score: float | None = None
-    game_label: str | None = None
+    slot: str | None = Field(default=None, max_length=16)
+    score: float | None = Field(default=None, ge=-500.0, le=500.0, allow_inf_nan=False)
+    game_label: str | None = Field(default=None, max_length=128)
+
+    @field_validator("player_id")
+    @classmethod
+    def _clean_pid(cls, v: str) -> str:
+        return _validate_clean_player_id(v)
+
+    @field_validator("slot")
+    @classmethod
+    def _clean_slot(cls, v: str | None) -> str | None:
+        return _validate_clean_slot(v)
 
 
 class LockBatchRequest(BaseModel):
-    league_id: str | None = None
-    week: int | None = None
-    roster_id: int
-    locks: list[LockBatchItem] = Field(default_factory=list)
+    league_id: str | None = Field(default=None, max_length=64, pattern=_LEAGUE_ID_PATTERN)
+    week: int | None = Field(default=None, ge=1, le=30)
+    roster_id: int = Field(ge=1, le=64)
+    locks: list[LockBatchItem] = Field(default_factory=list, max_length=50)
 
 
 class TradeEvaluateRequest(BaseModel):
@@ -596,6 +680,20 @@ def _sim_config_payload(cfg: SuiteConfig, slot_sims: int | None = None) -> dict[
     }
 
 
+def _resolve_team(snap, username: str | None):
+    """Find team matching username, falling back to standings leader when absent in another user's league."""
+    teams_sorted = sorted(
+        snap.teams.values(),
+        key=lambda t: (-t.wins, t.losses, -t.fpts, t.display_name),
+    )
+    if username and str(username).strip():
+        try:
+            return snap.find_team_by_username(str(username))
+        except Exception:
+            pass
+    return teams_sorted[0]
+
+
 def _compute_matchup_object(
     cfg: SuiteConfig,
     week: int | None,
@@ -612,7 +710,7 @@ def _compute_matchup_object(
     snap, wk_sched, _, _, _, _ = _load_snapshot_bundles(cfg, week)
     model = _load_model_cached(cfg)
     raw_df = _load_logs_cached(cfg)
-    my_team = snap.find_team_by_username(user or cfg.username)
+    my_team = _resolve_team(snap, user or cfg.username)
     opp_team = snap.find_opponent(my_team.roster_id)
     store = _get_lock_store(cfg)
 
@@ -848,7 +946,12 @@ def create_app(
             if fb_cfg.enabled:
                 auth_header = request.headers.get("authorization")
                 if auth_header:
-                    auth_user = verify_bearer_token(auth_header, fb_cfg, verifier=token_verifier)
+                    auth_user = verify_bearer_token(
+                        auth_header,
+                        fb_cfg,
+                        verifier=token_verifier,
+                        check_revoked=(request.url.path in {"/api/refresh", "/api/backtest/run"}),
+                    )
                     if auth_user is None:
                         auth_err = True
             tok_user = _CURRENT_AUTH_USER.set(auth_user)
@@ -934,6 +1037,27 @@ def create_app(
             }
         )
 
+    @app.get("/api/sleeper/leagues")
+    def api_sleeper_leagues(
+        username: str = Query(...),
+        season: str | None = Query(default=None),
+    ):
+        u = str(username or "").strip()
+        if not u or len(u) > 64:
+            raise HTTPException(status_code=400, detail="Enter a valid Sleeper username.")
+        cfg = load_config()
+        try:
+            payload = _cached(
+                ("sleeper_user_leagues", u.lower(), str(season or "").strip()),
+                300.0,
+                lambda: SleeperClient(cache_dir=cfg.cache_dir).get_user_nba_leagues(u, season=season),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Unable to look up Sleeper leagues: {exc}") from exc
+        return _sanitize(payload)
+
     @app.get("/api/bootstrap")
     def bootstrap(
         league_id: str | None = Query(default=None),
@@ -956,10 +1080,7 @@ def create_app(
             }
             for t in teams_sorted
         ]
-        try:
-            my_team = snap.find_team_by_username(user or cfg.username)
-        except Exception:
-            my_team = teams_sorted[0]
+        my_team = _resolve_team(snap, user or cfg.username)
         opp_team = snap.find_opponent(my_team.roster_id)
         live_wk = int(getattr(snap, "live_week", snap.week) or snap.week)
         wk_start, wk_end = get_week_date_bounds(snap.season_start_date, snap.week)
@@ -1015,9 +1136,14 @@ def create_app(
 
     @app.get("/api/locks")
     def api_locks_get(
-        league_id: str | None = Query(default=None),
-        week: int | None = Query(default=None),
+        league_id: str | None = Query(default=None, max_length=64, pattern=_LEAGUE_ID_PATTERN),
+        week: int | None = Query(default=None, ge=1, le=30),
     ):
+        if fb_cfg.enabled and _AUTH_TOKEN_ERROR.get():
+            raise HTTPException(
+                status_code=401,
+                detail="Your sign-in session expired or is invalid. Please sign in with Google again.",
+            )
         cfg = _get_cfg(league_id)
         snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, week)
         store = _get_lock_store(cfg)
@@ -1039,17 +1165,20 @@ def create_app(
         cfg = _get_cfg(req.league_id)
         snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, req.week)
         store = _get_lock_store(cfg)
-        locks_by_roster = store.set_player_lock(
-            snap.league_id,
-            snap.season,
-            snap.week,
-            req.roster_id,
-            req.player_id,
-            req.locked,
-            slot=req.slot,
-            score=req.score,
-            game_label=req.game_label,
-        )
+        try:
+            locks_by_roster = store.set_player_lock(
+                snap.league_id,
+                snap.season,
+                snap.week,
+                req.roster_id,
+                req.player_id,
+                req.locked,
+                slot=req.slot,
+                score=req.score,
+                game_label=req.game_label,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
         _invalidate_prefix("league_matchups")
         _invalidate_prefix("waivers")
@@ -1079,13 +1208,16 @@ def create_app(
             }
             for x in req.locks
         ]
-        locks_by_roster = store.set_roster_locks_batch(
-            snap.league_id,
-            snap.season,
-            snap.week,
-            req.roster_id,
-            items,
-        )
+        try:
+            locks_by_roster = store.set_roster_locks_batch(
+                snap.league_id,
+                snap.season,
+                snap.week,
+                req.roster_id,
+                items,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
         _invalidate_prefix("league_matchups")
         _invalidate_prefix("waivers")
@@ -1101,20 +1233,23 @@ def create_app(
 
     @app.delete("/api/locks")
     def api_locks_delete(
-        league_id: str | None = Query(default=None),
-        week: int | None = Query(default=None),
-        roster_id: int | None = Query(default=None),
+        league_id: str | None = Query(default=None, max_length=64, pattern=_LEAGUE_ID_PATTERN),
+        week: int | None = Query(default=None, ge=1, le=30),
+        roster_id: int | None = Query(default=None, ge=1, le=64),
     ):
         _require_auth_user()
         cfg = _get_cfg(league_id)
         snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, week)
         store = _get_lock_store(cfg)
-        locks_by_roster = store.clear_roster_locks(
-            snap.league_id,
-            snap.season,
-            snap.week,
-            roster_id=roster_id,
-        )
+        try:
+            locks_by_roster = store.clear_roster_locks(
+                snap.league_id,
+                snap.season,
+                snap.week,
+                roster_id=roster_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
         _invalidate_prefix("league_matchups")
         _invalidate_prefix("waivers")
@@ -1617,10 +1752,7 @@ def create_app(
         model = _load_model_cached(cfg)
         raw_df = _load_logs_cached(cfg)
         store = _get_lock_store(cfg)
-        try:
-            my_team = snap.find_team_by_username(user or cfg.username)
-        except Exception:
-            my_team = next(iter(snap.teams.values()))
+        my_team = _resolve_team(snap, user or cfg.username)
         opp_team = snap.find_opponent(my_team.roster_id)
 
         locks_by_roster = store.get_week_locks(snap.league_id, snap.season, snap.week)
@@ -2024,8 +2156,11 @@ def create_app(
     def api_trade_evaluate(req: TradeEvaluateRequest):
         cfg = _get_cfg(req.league_id, req.user)
         snap, _, _, fut_sched, po_start, po_end = _load_snapshot_bundles(cfg, req.week)
-        my_team = snap.find_team_by_username(req.user or cfg.username)
-        partner_team = snap.find_team_by_username(req.partner)
+        my_team = _resolve_team(snap, req.user or cfg.username)
+        try:
+            partner_team = snap.find_team_by_username(req.partner)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if req.health_overrides:
             model = _load_model_cached(cfg)
             raw_df = _load_logs_cached(cfg)
@@ -2174,7 +2309,9 @@ def create_app(
         return _sanitize({"ready": True, "sim_config": sim_cfg, **rep})
 
     @app.post("/api/backtest/run")
-    def api_backtest_run(league_id: str | None = Query(default=None)):
+    def api_backtest_run(
+        league_id: str | None = Query(default=None, max_length=64, pattern=_LEAGUE_ID_PATTERN),
+    ):
         _require_auth_user(require_admin=True)
         cfg = _get_cfg(league_id)
         snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, None)
@@ -2189,7 +2326,9 @@ def create_app(
         return _sanitize({"ready": True, "sim_config": _sim_config_payload(cfg), **rep})
 
     @app.post("/api/refresh")
-    def api_refresh(league_id: str | None = Query(default=None)):
+    def api_refresh(
+        league_id: str | None = Query(default=None, max_length=64, pattern=_LEAGUE_ID_PATTERN),
+    ):
         _require_auth_user(require_admin=True)
         cfg = _get_cfg(league_id)
         counts = run_fetch_data(cfg, include_prev_season=not cfg.game_logs_25_26_path.exists())

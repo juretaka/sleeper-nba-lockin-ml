@@ -30,7 +30,8 @@
         },
         "updatedAt": {
           "type": "string",
-          "description": "Server timestamp of last update."
+          "format": "date-time",
+          "description": "Firestore server Timestamp (request.time / SERVER_TIMESTAMP) of last update."
         }
       },
       "required": ["ownerId", "leagueId", "season", "week", "locksByRoster", "updatedAt"]
@@ -59,16 +60,78 @@
           "type": "integer",
           "description": "Simulation precision world count."
         },
+        "sleeperUsername": {
+          "type": "string",
+          "description": "Optional remembered Sleeper handle for league lookup.",
+          "maxLength": 64
+        },
         "createdAt": {
           "type": "string",
-          "description": "Creation server timestamp."
+          "format": "date-time",
+          "description": "Firestore server Timestamp (request.time / SERVER_TIMESTAMP) at creation."
         },
         "updatedAt": {
           "type": "string",
-          "description": "Last update server timestamp."
+          "format": "date-time",
+          "description": "Firestore server Timestamp (request.time / SERVER_TIMESTAMP) of last update."
         }
       },
       "required": ["ownerId", "leagueId", "username", "simWorlds", "createdAt", "updatedAt"]
+    },
+    "SimWeek": {
+      "title": "SimWeek",
+      "description": "Private per-user saved What-If matchup lock scenarios for one league, season, week, and roster.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID owning these saved scenarios.",
+          "maxLength": 128
+        },
+        "leagueId": {
+          "type": "string",
+          "description": "Sleeper league ID.",
+          "maxLength": 64
+        },
+        "season": {
+          "type": "string",
+          "description": "Fantasy season identifier.",
+          "maxLength": 16
+        },
+        "week": {
+          "type": "integer",
+          "description": "Fantasy week number (1..30)."
+        },
+        "rosterId": {
+          "type": "integer",
+          "description": "Sleeper roster ID (1..64)."
+        },
+        "rosterUser": {
+          "type": "string",
+          "description": "Team display name for the saved roster.",
+          "maxLength": 64
+        },
+        "scenarioCount": {
+          "type": "integer",
+          "description": "Number of saved scenarios (0..8)."
+        },
+        "scenariosJson": {
+          "type": "string",
+          "description": "Compact JSON array of saved What-If scenarios (without raw draw vectors).",
+          "maxLength": 32768
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server Timestamp (request.time / SERVER_TIMESTAMP) at creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server Timestamp (request.time / SERVER_TIMESTAMP) of last update."
+        }
+      },
+      "required": ["ownerId", "leagueId", "season", "week", "rosterId", "rosterUser", "scenarioCount", "scenariosJson", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -79,6 +142,10 @@
     "/user_prefs/{userId}": {
       "schema": "UserPrefs",
       "description": "Per-user dashboard preferences scoped by Firebase Auth UID."
+    },
+    "/user_prefs/{userId}/sim_weeks/{weekKey}": {
+      "schema": "SimWeek",
+      "description": "Per-user saved What-If matchup lock scenarios scoped by Firebase Auth UID."
     }
   }
 }

@@ -6,16 +6,29 @@ rules_version = '2';
 //                season: string (required, <= 16), week: int (required), locksByRoster: map (required),
 //                updatedAt: timestamp (required)
 //   Collection user_prefs (ID: {uid})
-//     -> fields: ownerId: string (required, immutable, == uid, <= 128), leagueId: string (required, <= 64),
-//                username: string (required, <= 64), simWorlds: int (required, in [600, 1500, 3000, 5000, 10000]),
+//     -> fields: ownerId: string (required, immutable, == uid, <= 128), leagueId: string (required, '' or ^[A-Za-z0-9-]+$, <= 64),
+//                username: string (required, <= 64 chars / <= 256 UTF-8 bytes),
+//                simWorlds: int (required, in [600, 1500, 3000, 5000, 10000]),
+//                sleeperUsername: string (optional, <= 64 chars / <= 256 UTF-8 bytes),
+//                createdAt: timestamp (required, immutable), updatedAt: timestamp (required)
+//   Subcollection user_prefs/{uid}/sim_weeks (ID: {leagueId}_{season}_{week}_{rosterId})
+//     -> fields: ownerId: string (required, immutable, == uid, <= 128),
+//                leagueId: string (required, immutable, ^[A-Za-z0-9-]+$, 1..64),
+//                season: string (required, immutable, ^[0-9]{4}(-[0-9]{2,4})?$, 1..16),
+//                week: int (required, immutable, 1..30), rosterId: int (required, immutable, 1..64),
+//                rosterUser: string (required, <= 64 chars / <= 256 UTF-8 bytes),
+//                scenarioCount: int (required, 0..8),
+//                scenariosJson: string (required, <= 32768 UTF-8 bytes; '[]' when count == 0, JSON array when count >= 1),
 //                createdAt: timestamp (required, immutable), updatedAt: timestamp (required)
 //
 // Access Matrix:
-//   Collection lock_weeks -> get/list: owner only (resource.data.ownerId == request.auth.uid);
-//                            create/update/delete: server only (false for clients)
+//   Collection lock_weeks -> read/write: server Admin SDK only (false for clients)
 //   Collection user_prefs -> get: owner only (request.auth.uid == userId); list: denied (false);
 //                            create/update: owner only with strict schema & timestamp checks;
 //                            delete: owner only (request.auth.uid == userId)
+//   Subcollection user_prefs/{uid}/sim_weeks -> get/list/delete: owner only (request.auth.uid == userId);
+//                                               create: owner only with deterministic weekKey & strict schema;
+//                                               update: owner only -> rosterUser, scenarioCount, scenariosJson, updatedAt
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -33,17 +46,34 @@ service cloud.firestore {
 
     function isValidUserPrefs(data) {
       return data.keys().hasAll(['ownerId', 'leagueId', 'username', 'simWorlds', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'leagueId', 'username', 'simWorlds', 'createdAt', 'updatedAt'])
-        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
-        && data.leagueId is string && data.leagueId.size() <= 64
-        && data.username is string && data.username.size() <= 64
+        && data.keys().hasOnly(['ownerId', 'leagueId', 'username', 'simWorlds', 'sleeperUsername', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128 && data.ownerId.toUtf8().size() <= 128
+        && data.leagueId is string && data.leagueId.size() <= 64 && data.leagueId.matches('^([A-Za-z0-9-]+)?$')
+        && data.username is string && data.username.size() <= 64 && data.username.toUtf8().size() <= 256
         && data.simWorlds is int && data.simWorlds in [600, 1500, 3000, 5000, 10000]
+        && (!('sleeperUsername' in data) || (data.sleeperUsername is string && data.sleeperUsername.size() <= 64 && data.sleeperUsername.toUtf8().size() <= 256))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSimWeek(data) {
+      return data.keys().hasAll(['ownerId', 'leagueId', 'season', 'week', 'rosterId', 'rosterUser', 'scenarioCount', 'scenariosJson', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'leagueId', 'season', 'week', 'rosterId', 'rosterUser', 'scenarioCount', 'scenariosJson', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128 && data.ownerId.toUtf8().size() <= 128
+        && data.leagueId is string && data.leagueId.size() > 0 && data.leagueId.size() <= 64 && data.leagueId.matches('^[A-Za-z0-9-]+$')
+        && data.season is string && data.season.size() > 0 && data.season.size() <= 16 && data.season.matches('^[0-9]{4}(-[0-9]{2,4})?$')
+        && data.week is int && data.week >= 1 && data.week <= 30
+        && data.rosterId is int && data.rosterId >= 1 && data.rosterId <= 64
+        && data.rosterUser is string && data.rosterUser.size() <= 64 && data.rosterUser.toUtf8().size() <= 256
+        && data.scenarioCount is int && data.scenarioCount >= 0 && data.scenarioCount <= 8
+        && data.scenariosJson is string && data.scenariosJson.toUtf8().size() <= 32768
+        && ((data.scenarioCount == 0 && data.scenariosJson == '[]') || (data.scenarioCount >= 1 && data.scenariosJson.size() >= 4 && data.scenariosJson.matches('(?s)^\\[.*\\]$')))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     match /lock_weeks/{lockWeekId} {
-      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow get, list: if false;
       allow create, update, delete: if false;
     }
 
@@ -60,6 +90,21 @@ service cloud.firestore {
         && areImmutableFieldsUnchanged(['ownerId', 'createdAt'])
         && request.resource.data.updatedAt == request.time;
       allow delete: if isOwner(userId);
+
+      match /sim_weeks/{weekKey} {
+        allow get, list: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidSimWeek(request.resource.data)
+          && request.resource.data.ownerId == userId
+          && weekKey == request.resource.data.leagueId + '_' + request.resource.data.season + '_' + string(request.resource.data.week) + '_' + string(request.resource.data.rosterId)
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.updatedAt == request.time;
+        allow update: if isOwner(userId)
+          && isValidSimWeek(request.resource.data)
+          && areImmutableFieldsUnchanged(['ownerId', 'leagueId', 'season', 'week', 'rosterId', 'createdAt'])
+          && request.resource.data.updatedAt == request.time;
+        allow delete: if isOwner(userId);
+      }
     }
 
     match /{document=**} {
