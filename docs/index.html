@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./static/styles.css?v=0.7.12" />
+  <link rel="stylesheet" href="./static/styles.css?v=0.7.17" />
   <script src="./static/plotly.min.js" defer></script>
 </head>
 <body>
@@ -59,7 +59,7 @@
         </button>
         <button class="nav-item" data-tab="backtest">
           <span class="nav-ic">🧪</span>
-          <span class="nav-lbl">Model Lab (v6.1)</span>
+          <span class="nav-lbl">Model Lab (v6.2)</span>
         </button>
       </nav>
 
@@ -96,6 +96,13 @@
             <button id="settings-btn" class="btn btn-ghost" title="League ID & Simulation Settings" aria-label="League and Simulation Settings"><span class="btn-ic" aria-hidden="true">⚙️</span><span class="btn-lbl">Settings</span></button>
             <div id="settings-popover" class="popover hidden">
               <div class="popover-title">Suite Settings</div>
+              <label class="field-lbl" for="settings-sleeper-user">Find Leagues by Sleeper Username</label>
+              <div class="sleeper-lookup-row">
+                <input id="settings-sleeper-user" class="field-input" type="text" maxlength="64" placeholder="e.g. your_sleeper_handle" />
+                <button id="settings-find-leagues-btn" type="button" class="btn btn-ghost btn-sm">Find</button>
+              </div>
+              <div id="settings-leagues-status" class="field-hint hidden" role="status" aria-live="polite"></div>
+              <div id="settings-leagues-list" class="sleeper-league-list hidden"></div>
               <label class="field-lbl" for="league-id-input">Sleeper League ID</label>
               <input id="league-id-input" class="field-input mono" type="text" placeholder="e.g. 1411447269626003456" />
               <label class="field-lbl" for="sim-worlds-select">Simulation Precision (Worlds)</label>
@@ -116,6 +123,25 @@
             <span id="refresh-spin" class="btn-ic">🔄</span>
             <span class="btn-lbl">Refresh Data</span>
           </button>
+          <div id="auth-controls" class="auth-controls hidden">
+            <button id="auth-signin-btn" type="button" class="btn btn-ghost auth-signin-btn hidden" aria-label="Sign in with Google">
+              <svg class="google-g-ic" viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+                <path fill="#EA4335" d="M12 10.2v3.9h5.5c-.2 1.3-1.5 3.9-5.5 3.9-3.3 0-6-2.7-6-6s2.7-6 6-6c1.9 0 3.1.8 3.9 1.5l2.6-2.5C16.8 3.4 14.6 2.5 12 2.5 6.8 2.5 2.5 6.8 2.5 12s4.3 9.5 9.5 9.5c5.5 0 9.1-3.9 9.1-9.3 0-.6-.1-1.1-.2-1.6H12z"/>
+              </svg>
+              <span class="btn-lbl">Sign in</span>
+            </button>
+            <button id="auth-user-btn" type="button" class="btn btn-ghost auth-user-btn hidden" popovertarget="auth-menu-popover" aria-label="Account menu">
+              <span id="auth-avatar" class="auth-avatar" aria-hidden="true"></span>
+              <span id="auth-user-name" class="btn-lbl auth-user-name">Account</span>
+            </button>
+            <div id="auth-menu-popover" popover="auto" class="auth-popover" aria-label="Account details">
+              <div class="auth-pop-name" id="auth-pop-name">Signed in</div>
+              <div class="auth-pop-email muted" id="auth-pop-email"></div>
+              <div class="auth-pop-status">Your locks, settings &amp; What-If scenarios are private and synced to your account</div>
+              <button id="auth-setup-league-btn" type="button" class="btn btn-ghost btn-sm auth-setup-btn">Connect / Switch Sleeper League</button>
+              <button id="auth-signout-btn" type="button" class="btn btn-ghost btn-sm auth-signout-btn">Sign out</button>
+            </div>
+          </div>
         </div>
       </header>
 
@@ -171,13 +197,44 @@
     </div>
   </div>
 
+  <!-- First-Sign-In / League Switcher Modal -->
+  <dialog id="onboarding-dialog" class="onboarding-dialog" closedby="any" aria-labelledby="onboarding-title">
+    <div class="onb-head">
+      <div>
+        <h1 id="onboarding-title" class="onb-title">Connect Your Sleeper Team</h1>
+        <p class="onb-sub">Each Google account gets its own private saved league, team, player locks &amp; What-If scenarios.</p>
+      </div>
+      <button type="button" id="onb-close-btn" class="icon-btn" aria-label="Close">✕</button>
+    </div>
+    <div class="onb-body">
+      <label class="field-lbl" for="onb-sleeper-user">Search by Sleeper Username</label>
+      <div class="sleeper-lookup-row">
+        <input id="onb-sleeper-user" class="field-input" type="text" maxlength="64" placeholder="Enter your Sleeper username" autofocus />
+        <button id="onb-find-btn" type="button" class="btn btn-primary btn-sm">Find My Leagues</button>
+      </div>
+      <div id="onb-status" class="field-hint hidden" role="status" aria-live="polite"></div>
+      <div id="onb-leagues-list" class="sleeper-league-list hidden"></div>
+
+      <div class="onb-divider"><span>Or enter details manually</span></div>
+      <label class="field-lbl" for="onb-league-id">Sleeper League ID</label>
+      <input id="onb-league-id" class="field-input mono" type="text" maxlength="64" placeholder="e.g. 1411447269626003456" />
+      <label class="field-lbl" for="onb-username">Team / Manager Display Name (optional)</label>
+      <input id="onb-username" class="field-input" type="text" maxlength="64" placeholder="Auto-selects your team once loaded" />
+    </div>
+    <form method="dialog" class="onb-foot">
+      <button type="submit" value="cancel" class="btn btn-ghost btn-sm">Skip for Now</button>
+      <button type="button" id="onb-save-btn" class="btn btn-primary btn-sm">Save &amp; Load My Team</button>
+    </form>
+  </dialog>
+
   <!-- Global Floating Tooltip & Toast Notifications -->
   <div id="floating-tooltip" class="floating-tooltip" role="tooltip" aria-hidden="true"></div>
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script>window.LOCKIN_STATIC_MODE = true;</script>
-  <script src="./static/tables.js?v=0.7.12" defer></script>
-  <script src="./static/charts.js?v=0.7.12" defer></script>
-  <script src="./static/app.js?v=0.7.12" defer></script>
+  <script src="./static/tables.js?v=0.7.17" defer></script>
+  <script src="./static/charts.js?v=0.7.17" defer></script>
+  <script src="./static/auth.js?v=0.7.17" defer></script>
+  <script src="./static/app.js?v=0.7.17" defer></script>
 </body>
 </html>

@@ -683,6 +683,14 @@
       opp_pace_ewma: "Opponent Pace",
       team_pace_ewma: "Team Pace",
       is_home: "Home Court",
+      player_age: "Player Age",
+      years_exp: "NBA Experience (Yrs)",
+      age_x_b2b: "Age × Back-to-Back",
+      player_height_in: "Height (in)",
+      player_bmi: "BMI (Body Frame)",
+      fpts_cv_10g: "FPTS Volatility CV (10g)",
+      three_pt_rate_10g: "3PT Make Rate (10g)",
+      stocks_pm_10g: "Stocks/Min (10g)",
     };
     const title = opts.title || "Stage 2 · Context FPTS Drivers (per 1-SD shift)";
     const xTitle = opts.xTitle || "|Beta| (FPTS per 1-SD shift)";

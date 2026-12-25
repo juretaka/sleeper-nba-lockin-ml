@@ -100,20 +100,24 @@
       t === "ELITE" ||
       t.includes("STEAL") ||
       t === "A+" || t === "A" ||
-      t === "HEALTHY" || t === "ACTIVE" || t === "SOLID HIT" || t === "SMASH"
+      t === "HEALTHY" || t === "ACTIVE" || t === "SOLID HIT" || t === "SMASH" ||
+      t === "STICKY BREAKOUT"
     ) return "badge-emerald";
     if (
       t === "A-" || t === "B+" || t === "B" ||
-      t === "AUTO" || t === "UPCOMING" || t === "NEW ADD" || t === "KEEP" || t === "WATCH" || t.includes("FAIR")
+      t === "AUTO" || t === "UPCOMING" || t === "NEW ADD" || t === "KEEP" || t === "WATCH" || t.includes("FAIR") ||
+      t === "YOUTH UPSIDE" || t === "DURABLE CORE"
     ) return "badge-cyan";
     if (
       t.includes("PASS") && t.includes("LOCK") ||
       t === "OPEN" || t === "SWAP OUT" || t === "HOLD" || t === "WAIT" || t === "DTD" || t === "GTD" ||
-      t === "QUESTIONABLE" || t.startsWith("INJ") || t === "B-" || t === "C+" || t === "C" || t === "PLAYED_OPEN"
+      t === "QUESTIONABLE" || t.startsWith("INJ") || t === "B-" || t === "C+" || t === "C" || t === "PLAYED_OPEN" ||
+      t === "SHORT-TERM RENTAL" || t === "WATCH RETURN" || t === "IR STASH"
     ) return "badge-amber";
     if (
       t.includes("PASS") || t === "OUT" || t === "IR" || t === "FADE" ||
-      t.includes("BUST") || t.includes("MISS") || t === "D" || t === "D-" || t === "F"
+      t.includes("BUST") || t.includes("MISS") || t === "D" || t === "D-" || t === "F" ||
+      t.startsWith("FRAGILE")
     ) return "badge-rose";
     if (t === "BENCH" || t === "DONE" || t === "INELIGIBLE") return "badge-slate";
     return "badge-slate";

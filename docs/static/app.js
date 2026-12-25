@@ -25,6 +25,9 @@
   const state = {
     leagueId: null,
     user: null,
+    sleeperUsername: "",
+    hasSavedPrefs: false,
+    onboardingPrompted: false,
     week: 0,
     liveWeek: null,
     maxWeek: 24,
@@ -55,6 +58,8 @@
     simCompareOpen: false,
     simExpandedIds: {},
     simOverlayIds: {},
+    simScenariosScope: null,
+    simHydratingKey: null,
     lastRenderedGameDayData: null,
     activeTableRows: { my: [], opp: [] },
     myRosterId: null,
@@ -66,6 +71,7 @@
     guideDayIdx: 0,
     guideScope: "action",
     waiverPos: "All",
+    waiverLens: "short",
     tradeLensHealthy: false,
     tradePartner: null,
     tradeGiveA: new Set(),
@@ -89,8 +95,8 @@
       canonical_slot_sims: initialSimWorlds,
       dp_sims: 40000,
       season_sims: 10000,
-      model_version: "v6.1",
-      n_features: 33,
+      model_version: "v6.2",
+      n_features: 41,
     },
   };
 
@@ -106,33 +112,120 @@
 
   let _lastRetryFn = null;
 
-  function showErrorBanner(msg, retryFn = null) {
+  function showErrorBanner(msg, retryFn = null, linkOpts = null) {
     const banner = document.getElementById("global-error-banner");
     const txt = document.getElementById("error-banner-text");
     const retryBtn = document.getElementById("error-retry-btn");
+    const actionsEl = banner ? banner.querySelector(".error-banner-actions") : null;
     if (!banner || !txt) return;
     _lastRetryFn = typeof retryFn === "function" ? retryFn : null;
     txt.textContent = msg;
+    const prevLink = banner.querySelector("#error-link-btn");
+    if (prevLink) prevLink.remove();
+    const prevFastRetry = banner.querySelector("#error-fast-retry-btn");
+    if (prevFastRetry) prevFastRetry.remove();
+    if (linkOpts && linkOpts.href && actionsEl) {
+      const a = document.createElement("a");
+      a.id = "error-link-btn";
+      a.className = "btn btn-sm btn-primary error-banner-link";
+      a.href = String(linkOpts.href);
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = String(linkOpts.label || "Open in Browser to Sign In");
+      actionsEl.insertBefore(a, actionsEl.firstChild);
+    }
+    const isTimeoutOrNet = /timed out|took longer|connection|cannot reach|http 50[0234]|http 429/i.test(String(msg || ""));
+    if (_lastRetryFn && !IS_STATIC && state.simWorlds > 1500 && isTimeoutOrNet && actionsEl) {
+      const fastBtn = document.createElement("button");
+      fastBtn.id = "error-fast-retry-btn";
+      fastBtn.type = "button";
+      fastBtn.className = "btn btn-sm btn-ghost";
+      fastBtn.textContent = "Retry at 1,500 worlds";
+      fastBtn.addEventListener("click", () => {
+        const fn = _lastRetryFn;
+        state.simWorlds = 1500;
+        state.simConfig = { ...state.simConfig, canonical_slot_sims: 1500 };
+        const simSel = document.getElementById("sim-worlds-select");
+        if (simSel) simSel.value = "1500";
+        try { localStorage.setItem("sleeper_lockin:sim_worlds", "1500"); } catch (_) {}
+        if (window.LockInAuth && window.LockInAuth.isSignedIn()) {
+          window.LockInAuth.saveUserPrefs({
+            leagueId: state.leagueId,
+            username: state.user || "",
+            sleeperUsername: state.sleeperUsername || "",
+            simWorlds: 1500,
+          }).catch(() => {});
+        }
+        state.cache = {};
+        clearErrorBanner();
+        showToast("Switched to 1,500 simulation worlds for faster response.");
+        if (typeof fn === "function") fn();
+      });
+      actionsEl.insertBefore(fastBtn, retryBtn || actionsEl.firstChild);
+    }
     if (retryBtn) retryBtn.classList.toggle("hidden", !_lastRetryFn);
     banner.classList.remove("hidden");
   }
 
   function clearErrorBanner() {
     const banner = document.getElementById("global-error-banner");
-    if (banner) banner.classList.add("hidden");
+    if (banner) {
+      banner.classList.add("hidden");
+      const prevLink = banner.querySelector("#error-link-btn");
+      if (prevLink) prevLink.remove();
+      const prevFastRetry = banner.querySelector("#error-fast-retry-btn");
+      if (prevFastRetry) prevFastRetry.remove();
+    }
     _lastRetryFn = null;
+  }
+
+  async function _getAuthHeaders() {
+    if (window.LockInAuth && typeof window.LockInAuth.getAuthHeaders === "function") {
+      try {
+        return await window.LockInAuth.getAuthHeaders();
+      } catch (_) {
+        return {};
+      }
+    }
+    return {};
+  }
+
+  async function _requireSignInForAction(actionLabel = "save changes") {
+    if (!window.LockInAuth || !window.LockInAuth.isEnabled() || window.LockInAuth.isSignedIn()) {
+      return true;
+    }
+    const res = await window.LockInAuth.signIn();
+    if (res && res.ok) return true;
+    const msg = (res && res.message) || `Sign in with Google to ${actionLabel}.`;
+    const linkOpts = res && res.openInBrowserUrl
+      ? { href: res.openInBrowserUrl, label: "Open in Browser to Sign In" }
+      : null;
+    showErrorBanner(msg, null, linkOpts);
+    showToast(msg, true);
+    return false;
   }
 
   function friendlyErrorMessage(err) {
     if (!err) return "Unknown error occurred.";
-    if (err.name === "AbortError") {
-      return "Request timed out while waiting for analytics computation. Try Retry or check the local server.";
+    const cause = err.cause || null;
+    const errName = (err && err.name) || "";
+    const causeName = (cause && cause.name) || "";
+    if (errName === "TimeoutError" || errName === "AbortError" || causeName === "TimeoutError" || causeName === "AbortError") {
+      return "Analytics computation took longer than expected and timed out. Completed runs are cached on the server, so Retry is often instant.";
     }
-    const raw = String(err.message || err);
-    if (err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(raw)) {
-      return "Cannot reach local server (http://127.0.0.1:8050). Make sure `.venv\\Scripts\\sleeper-lockin.exe serve` is running, then click Retry.";
+    const raw = String((cause && cause.message) || err.message || err);
+    if (
+      err instanceof TypeError ||
+      cause instanceof TypeError ||
+      /failed to fetch|networkerror|load failed/i.test(raw)
+    ) {
+      const host = String(window.location.hostname || "").toLowerCase();
+      if (host === "localhost" || host === "127.0.0.1") {
+        return "Cannot reach local server (http://127.0.0.1:8050). Make sure `.venv\\Scripts\\sleeper-lockin.exe serve` is running, then click Retry.";
+      }
+      return "Connection dropped while waiting for the analytics server (common if your phone locked or switched tabs). Completed results are cached, so click Retry for an instant load.";
     }
-    return raw;
+    return String(err.message || err);
   }
 
   async function _parseFetchError(res) {
@@ -152,7 +245,7 @@
       estMs: 3600,
       stages: [
         "Loading Sleeper snapshot & NBA schedule...",
-        "Computing v6.1 Minutes x Efficiency projections...",
+        "Computing v6.2 Minutes x Efficiency projections...",
         "Running 1,500 correlated Lock-In worlds (40,000 DP trials)...",
         "Solving collision-free holistic lock plans...",
       ],
@@ -259,6 +352,8 @@
   let _progressActiveId = 0;
   let _progressTimer = null;
   let _progressHideTimer = null;
+  let _progressOverrideStage = null;
+  let _perfScale = 1.0;
 
   function _profileKeyFromUrl(url) {
     const u = String(url || "");
@@ -276,13 +371,37 @@
     return null;
   }
 
-  function _simEstMs(profileKey, worlds = state.simWorlds) {
+  function _baseSimEstMs(profileKey, worlds = state.simWorlds) {
     const prof = ACTION_PROFILES[profileKey];
     const baseMs = (prof && prof.estMs) || 4000;
     if (["matchup", "lock", "simulate", "league_matchups", "guide", "waivers"].includes(profileKey)) {
       return Math.max(1500, Math.round(baseMs * (Number(worlds || 1500) / 1500)));
     }
     return baseMs;
+  }
+
+  function _simEstMs(profileKey, worlds = state.simWorlds) {
+    return Math.max(1500, Math.round(_baseSimEstMs(profileKey, worlds) * _perfScale));
+  }
+
+  function _recordLatency(profileKey, elapsedMs) {
+    if (!profileKey || !["matchup", "lock", "simulate", "league_matchups", "guide", "waivers"].includes(profileKey)) {
+      return;
+    }
+    // Skip fast cache hits so EMA tracks real server compute speed
+    if (elapsedMs <= 1500) return;
+    const base = _baseSimEstMs(profileKey, state.simWorlds);
+    const ratio = Math.max(0.5, Math.min(4.0, elapsedMs / Math.max(1000, base)));
+    _perfScale = Math.max(0.5, Math.min(4.0, _perfScale * 0.6 + ratio * 0.4));
+  }
+
+  function setActionProgressStage(token, msg) {
+    if (!token || _progressActiveId !== token) return;
+    _progressOverrideStage = msg ? String(msg) : null;
+    const stageEl = document.getElementById("ap-stage");
+    if (stageEl && _progressOverrideStage) {
+      stageEl.textContent = _progressOverrideStage;
+    }
   }
 
   function _simCounterText(profileKey, pct, isFinal = false) {
@@ -334,6 +453,7 @@
 
     const token = ++_progressSeq;
     _progressActiveId = token;
+    _progressOverrideStage = null;
     bar.dataset.profileKey = profileKey;
     const startMs = performance.now();
     const estMs = Math.max(1200, _simEstMs(profileKey, state.simWorlds));
@@ -341,7 +461,7 @@
     const stages = profileKey === "matchup"
       ? [
           "Loading Sleeper snapshot & NBA schedule...",
-          "Computing v6.1 Minutes x Efficiency projections...",
+          "Computing v6.2 Minutes x Efficiency projections...",
           `Running ${slotCountTxt} correlated Lock-In worlds (40,000 DP trials)...`,
           "Solving collision-free holistic lock plans...",
         ]
@@ -357,7 +477,7 @@
       const pct = Math.min(94, Math.max(6, Math.round(95 * (1 - Math.exp(-elapsed / (estMs * 0.48))))));
       const remSec = Math.max(0.2, (estMs - elapsed) / 1000);
       const stIdx = Math.min(stages.length - 1, Math.floor((pct / 95) * stages.length));
-      if (stageEl) stageEl.textContent = stages[stIdx];
+      if (stageEl) stageEl.textContent = _progressOverrideStage || stages[stIdx];
       if (simsEl) {
         const sTxt = _simCounterText(profileKey, pct, false);
         simsEl.textContent = sTxt;
@@ -375,6 +495,7 @@
   function finishActionProgress(token, isErr = false) {
     if (!token || _progressActiveId !== token) return;
     if (_progressTimer) { clearInterval(_progressTimer); _progressTimer = null; }
+    _progressOverrideStage = null;
     const bar = document.getElementById("global-progress-bar");
     const stageEl = document.getElementById("ap-stage");
     const simsEl = document.getElementById("ap-sims");
@@ -609,26 +730,152 @@
     };
   }
 
-  async function apiGet(url, opts = {}) {
-    const timeoutMs = opts.timeoutMs ?? Math.max(90000, _simEstMs(opts.progressKey ?? _profileKeyFromUrl(url), state.simWorlds) * 3);
+  function _makeTimeoutSignal(ms) {
+    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+      return { signal: AbortSignal.timeout(ms), cleanup: () => {} };
+    }
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    const pKey = opts.progressKey ?? _profileKeyFromUrl(url);
-    const pTok = startActionProgress(pKey);
-    let hadErr = false;
+    const timer = setTimeout(() => {
+      const err = new Error("Request timed out");
+      err.name = "TimeoutError";
+      ctrl.abort(err);
+    }, ms);
+    return { signal: ctrl.signal, cleanup: () => clearTimeout(timer) };
+  }
+
+  function _computeTimeoutMs(_url, pKey, opts = {}) {
+    if (opts.timeoutMs) return opts.timeoutMs;
+    if (["matchup", "lock", "simulate", "league_matchups", "guide", "waivers"].includes(pKey)) {
+      return Math.min(270000, Math.max(120000, Math.round(_simEstMs(pKey, state.simWorlds) * 4 + 45000)));
+    }
+    if (["backtest", "refresh", "rankings", "history", "trade", "draft"].includes(pKey)) {
+      return 180000;
+    }
+    return 90000;
+  }
+
+  async function _waitForVisibleAndDelay(delayMs) {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      await new Promise((resolve) => {
+        const onVis = () => {
+          if (document.visibilityState === "visible") {
+            document.removeEventListener("visibilitychange", onVis);
+            resolve();
+          }
+        };
+        document.addEventListener("visibilitychange", onVis);
+      });
+    }
+    if (delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+
+  function _isIdempotentEndpoint(method, url) {
+    const m = String(method || "GET").toUpperCase();
+    if (m === "GET") return true;
+    if (m !== "POST") return false;
     try {
-      const targetUrl = IS_STATIC ? (resolveStaticDataUrl(url) || url) : url;
-      const res = await fetch(targetUrl, { signal: ctrl.signal });
-      if (!res.ok) throw new Error(await _parseFetchError(res));
-      clearErrorBanner();
-      return await res.json();
+      const path = new URL(String(url || ""), window.location.origin).pathname;
+      return path === "/api/matchup" || path === "/api/guide" || path === "/api/trade/evaluate";
+    } catch (_) {
+      const u = String(url || "");
+      return u.includes("/api/matchup") || u.includes("/api/guide") || u.includes("/api/trade/evaluate");
+    }
+  }
+
+  function _isTransientError(err, status = null) {
+    if (status !== null && status !== undefined) {
+      return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+    }
+    if (!err) return false;
+    if (err.httpStatus !== undefined && err.httpStatus !== null) {
+      return _isTransientError(null, err.httpStatus);
+    }
+    const name = String(err.name || "");
+    if (name === "TimeoutError" || name === "AbortError") return true;
+    const raw = String(err.message || err);
+    return err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(raw);
+  }
+
+  async function _fetchJsonWithRetry(method, url, body, opts = {}) {
+    const pKey = opts.progressKey ?? _profileKeyFromUrl(url);
+    const timeoutMs = _computeTimeoutMs(url, pKey, opts);
+    const maxRetries = (opts.noRetry || IS_STATIC || !_isIdempotentEndpoint(method, url))
+      ? 0
+      : (opts.maxRetries ?? 2);
+    const startedAt = performance.now();
+    const totalBudgetMs = Math.min(285000, timeoutMs + 60000);
+    const deadline = startedAt + totalBudgetMs;
+    const pTok = startActionProgress(pKey);
+    const targetUrl = IS_STATIC ? (resolveStaticDataUrl(url) || url) : url;
+    let hadErr = false;
+    let lastErr = null;
+    try {
+      if (IS_STATIC && method !== "GET" && !resolveStaticDataUrl(url)) {
+        throw new Error("This action requires the live local server (`sleeper-lockin serve`).");
+      }
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        const remaining = deadline - performance.now();
+        if (attempt > 0 && remaining < 4000) break;
+        const attemptTimeoutMs = attempt === 0
+          ? timeoutMs
+          : Math.max(4000, Math.min(timeoutMs, Math.floor(remaining)));
+        const { signal, cleanup } = _makeTimeoutSignal(attemptTimeoutMs);
+        try {
+          const authHeaders = IS_STATIC ? {} : await _getAuthHeaders();
+          const fetchOpts = { headers: { ...authHeaders }, signal };
+          if (method !== "GET") {
+            fetchOpts.method = method;
+            fetchOpts.headers["Content-Type"] = "application/json";
+            fetchOpts.body = JSON.stringify(body || {});
+          }
+          const res = await fetch(targetUrl, fetchOpts);
+          if (!res.ok) {
+            const errMsg = await _parseFetchError(res);
+            const httpErr = new Error(errMsg);
+            httpErr.httpStatus = res.status;
+            throw httpErr;
+          }
+          const data = await res.json();
+          if (!IS_STATIC) _recordLatency(pKey, performance.now() - startedAt);
+          clearErrorBanner();
+          return data;
+        } catch (err) {
+          lastErr = err;
+          const canRetry = attempt < maxRetries && _isTransientError(err, err && err.httpStatus);
+          if (!canRetry) break;
+          const isHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+          if (isHidden) {
+            setActionProgressStage(pTok, "Paused while tab is in background — will resume automatically...");
+          } else if (err && (err.httpStatus === 429 || err.httpStatus >= 500)) {
+            setActionProgressStage(pTok, "Server warming up — retrying automatically...");
+          } else if (err && (err.name === "TimeoutError" || err.name === "AbortError")) {
+            setActionProgressStage(pTok, "Checking server cache for completed result...");
+          } else {
+            setActionProgressStage(pTok, "Reconnecting & checking server cache...");
+          }
+          const backoffMs = attempt === 0 ? 1500 : 3500;
+          await _waitForVisibleAndDelay(backoffMs);
+          if (performance.now() >= deadline - 4000) break;
+          setActionProgressStage(pTok, "Retrying request (cached results return instantly)...");
+        } finally {
+          cleanup();
+        }
+      }
+      hadErr = true;
+      throw new Error(friendlyErrorMessage(lastErr), { cause: lastErr });
     } catch (err) {
       hadErr = true;
-      throw new Error(friendlyErrorMessage(err));
+      if (err && err.cause) throw err;
+      throw new Error(friendlyErrorMessage(err), { cause: err });
     } finally {
-      clearTimeout(timer);
       finishActionProgress(pTok, hadErr);
     }
+  }
+
+  async function apiGet(url, opts = {}) {
+    return _fetchJsonWithRetry("GET", url, null, opts);
   }
 
   async function apiPost(url, body, opts = {}) {
@@ -642,37 +889,7 @@
       clearErrorBanner();
       return evaluateTradeStatic(body || {}, rosData);
     }
-    const timeoutMs = opts.timeoutMs ?? Math.max(90000, _simEstMs(opts.progressKey ?? _profileKeyFromUrl(url), state.simWorlds) * 3);
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    const pKey = opts.progressKey ?? _profileKeyFromUrl(url);
-    const pTok = startActionProgress(pKey);
-    let hadErr = false;
-    try {
-      if (IS_STATIC) {
-        const staticUrl = resolveStaticDataUrl(url);
-        if (!staticUrl) throw new Error("This action requires the live local server (`sleeper-lockin serve`).");
-        const res = await fetch(staticUrl, { signal: ctrl.signal });
-        if (!res.ok) throw new Error(await _parseFetchError(res));
-        clearErrorBanner();
-        return await res.json();
-      }
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body || {}),
-        signal: ctrl.signal,
-      });
-      if (!res.ok) throw new Error(await _parseFetchError(res));
-      clearErrorBanner();
-      return await res.json();
-    } catch (err) {
-      hadErr = true;
-      throw new Error(friendlyErrorMessage(err));
-    } finally {
-      clearTimeout(timer);
-      finishActionProgress(pTok, hadErr);
-    }
+    return _fetchJsonWithRetry("POST", url, body, opts);
   }
 
   const METHODOLOGIES = {
@@ -695,12 +912,14 @@
       ["Daily Leverage & DP Targets", "Combines number of your active starters vs opponent starters with Vegas O/U, DvP boost, and remaining DP cutoffs for every NBA game day."],
     ],
     waivers: [
-      ["Bipartite Swap Valuation", "Every active free agent is paired with your weakest legally replaceable rostered slot via Hungarian assignment rather than comparing raw FPTS in a vacuum."],
-      ["EV + & Matchup Win% +", "EV + measures net remaining-week Lock-In gain this week; Win% + re-simulates your H2H distribution with the add swapped in."],
-      ["Carryover Horizon", "Next Wk EV solves Skew DP over next week's NBA schedule so multi-week holds separate from 1-week streamers."],
+      ["Dual-Lens Valuation (Short-Term vs ROS)", "Toggle between ⚡ Short-Term streaming (Win% + / EV + this week), 📈 ROS & Breakouts (rest-of-season EV, Playoff EV, durability, breakout upside & IR stashes), and 🔀 Blended."],
+      ["Bipartite Swap Valuation", "Every free agent is paired against your weakest legally replaceable rostered slot via Hungarian assignment rather than comparing raw FPTS in a vacuum."],
+      ["4 Empirical Role-Stickiness Factors", "Validated across 497 NBA injury-return events (48.1% avg retention): (1) Age ≤22 runway & FPM efficiency, (2) Lineup compatibility vs pure-C/PG backup or positional squeeze, (3) 2nd long-term injury keeping minutes open, and (4) Tanking/rebuilding team vs contender squeeze."],
+      ["IR Stashes & Health Weighting", "Out/IR free agents with proven talent appear in ROS & Blended lenses discounted by player-specific v6.2 health%, age, durability, and soft-tissue body-part risk."],
     ],
     trade: [
-      ["Injury-Adjusted vs Healthy Talent", "ROS values each player across the remaining regular season + Playoff Wks 22–24, weighting active per-game projections by injury return probabilities (customizable with sliders)."],
+      ["Injury-Adjusted vs Healthy Talent", "ROS values each player across the remaining regular season + Playoff Wks 22–24 using player-specific v6.2 health%, durability, age, height, and soft-tissue injury risk (customizable with sliders)."],
+      ["Vacuum Decay & Role Stickiness", "Beyond 14 days, short-term injury vacuum decays toward long-term IR share while fill-in players adjust by their empirical role-stickiness multiplier (separating Sticky Breakouts from Short-Term Rentals)."],
       ["Replacement-Level Fairness", "When evaluating uneven N-for-M trades, empty roster spots created by sending away extra players are backfilled at league Waiver Replacement EV."],
     ],
     rankings: [
@@ -825,7 +1044,7 @@
     const oppTxt = boot.opponent
       ? `vs ${boot.opponent.display_name} (${boot.opponent.wins}-${boot.opponent.losses})`
       : "Bye Week";
-    const mVer = (state.simConfig && state.simConfig.model_version) || "v6.1";
+    const mVer = (state.simConfig && state.simConfig.model_version) || "v6.2";
     document.getElementById("topbar-matchup-sub").textContent =
       `${boot.my_team.display_name} (${boot.my_team.wins}-${boot.my_team.losses}) ${oppTxt} • ${weekStatusTag} • ${mVer} Minutes × Efficiency + Skew DP`;
 
@@ -1005,6 +1224,140 @@
     return state.simDraft;
   }
 
+  function _currentSimScope(data = null) {
+    const d = data || state.cache[_savedGameDayKey()] || state.lastRenderedGameDayData;
+    const boot = state.bootstrap || {};
+    const leagueId = String((d && d.league_id) || boot.league_id || state.leagueId || "").trim();
+    const season = String((d && d.season) || boot.season || "").trim();
+    const week = Number((d && d.week) || boot.week || state.week || state.liveWeek || 0);
+    const rawRosterId = (d && d.my_roster_id != null)
+      ? d.my_roster_id
+      : (state.myRosterId != null ? state.myRosterId : (boot.my_team && boot.my_team.roster_id));
+    const rosterId = Number(rawRosterId);
+    const rosterUser = String((d && d.my_team_name) || (boot.my_team && boot.my_team.display_name) || state.user || "").trim();
+    if (!leagueId || !season || !Number.isInteger(week) || week < 1 || !Number.isInteger(rosterId) || rosterId < 1) {
+      return null;
+    }
+    return { leagueId, season, week, rosterId, rosterUser };
+  }
+
+  function _simHistoryStorageKey(scope) {
+    if (!scope) return "";
+    return `sleeper_lockin:sim_history:${scope.leagueId}:${scope.season}:${scope.week}:${scope.rosterId}`;
+  }
+
+  function _serializeSimHistoryForStorage(entries) {
+    return (Array.isArray(entries) ? entries : []).slice(-8).map((e) => ({
+      id: String(e.id || ""),
+      seq: Number(e.seq || 1),
+      fingerprint: String(e.fingerprint || ""),
+      color: String(e.color || SIM_COMPARE_COLORS[1]),
+      name: String(e.name || "Scenario").slice(0, 120),
+      customName: Boolean(e.customName),
+      draft: cloneLockBundle(e.draft),
+      summary: e.summary || {},
+    }));
+  }
+
+  function _persistSimHistory(scopeOverride = null) {
+    const scope = scopeOverride || state.simScenariosScope || _currentSimScope();
+    if (!scope) return;
+    const serialized = _serializeSimHistoryForStorage(state.simHistory);
+    const isAuthed = !IS_STATIC && window.LockInAuth && window.LockInAuth.isSignedIn();
+    if (isAuthed) {
+      if (serialized.length === 0) {
+        window.LockInAuth.clearSimScenarios(scope).catch((err) => console.warn("Could not clear synced scenarios:", err));
+      } else {
+        window.LockInAuth.saveSimScenarios(scope, serialized).catch((err) => console.warn("Could not sync scenarios:", err));
+      }
+      return;
+    }
+    const key = _simHistoryStorageKey(scope);
+    try {
+      if (serialized.length === 0) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify(serialized));
+    } catch (_) {
+      // ignore storage errors
+    }
+  }
+
+  async function _hydrateSimHistoryForScope(data) {
+    const scope = _currentSimScope(data);
+    if (!scope) return;
+    state.simScenariosScope = scope;
+    const scopeKey = _simHistoryStorageKey(scope);
+    if (state.simHydratingKey === scopeKey) return;
+    state.simHydratingKey = scopeKey;
+    try {
+      let loaded = [];
+      const isAuthed = !IS_STATIC && window.LockInAuth && window.LockInAuth.isSignedIn();
+      if (isAuthed) {
+        loaded = await window.LockInAuth.loadSimScenarios(scope);
+      } else {
+        try {
+          const raw = localStorage.getItem(scopeKey);
+          if (raw) {
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) loaded = parsed;
+          }
+        } catch (_) {
+          loaded = [];
+        }
+      }
+      const curKey = _simHistoryStorageKey(state.simScenariosScope);
+      if (curKey !== scopeKey || !Array.isArray(loaded) || loaded.length === 0) return;
+
+      const existingFps = new Set(state.simHistory.map((e) => e.fingerprint));
+      let maxSeq = state.simHistorySeq || 0;
+      let added = 0;
+      loaded.slice(-8).forEach((rawItem, idx) => {
+        if (!rawItem || typeof rawItem !== "object" || !rawItem.draft || !rawItem.summary) return;
+        const fp = String(rawItem.fingerprint || _lockBundleFingerprint(rawItem.draft));
+        if (existingFps.has(fp)) return;
+        existingFps.add(fp);
+        const seq = Math.max(1, Number(rawItem.seq) || (idx + 1));
+        if (seq > maxSeq) maxSeq = seq;
+        const color = typeof rawItem.color === "string" && rawItem.color
+          ? rawItem.color
+          : SIM_COMPARE_COLORS[((seq - 1) % (SIM_COMPARE_COLORS.length - 1)) + 1];
+        state.simHistory.push({
+          id: typeof rawItem.id === "string" && rawItem.id ? rawItem.id : `sim_${seq}`,
+          seq,
+          fingerprint: fp,
+          color,
+          name: String(rawItem.name || `Sim #${seq}`).slice(0, 120),
+          customName: Boolean(rawItem.customName),
+          draft: cloneLockBundle(rawItem.draft),
+          data: null,
+          summary: rawItem.summary,
+        });
+        added += 1;
+      });
+      if (state.simHistory.length > 8) {
+        state.simHistory = state.simHistory.slice(-8);
+      }
+      state.simHistorySeq = Math.max(state.simHistorySeq, maxSeq);
+      if (added > 0) {
+        state.simCompareOpen = true;
+        if (state.activeTab === "gameday" && !state.simBusy) {
+          const view = document.getElementById("view-gameday");
+          const activeData = state.lastRenderedGameDayData || state.cache[_savedGameDayKey()];
+          if (view && activeData) {
+            const openStates = [...view.querySelectorAll("details")].map((d) => d.open);
+            renderGameDay(activeData);
+            _restoreDetailsState(view, openStates);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn("Could not load saved What-If scenarios:", err);
+    } finally {
+      if (state.simHydratingKey === scopeKey) {
+        state.simHydratingKey = null;
+      }
+    }
+  }
+
   function clearSimHistory() {
     state.simHistory = [];
     state.simHistorySeq = 0;
@@ -1097,6 +1450,7 @@
       existing.data = data;
       existing.summary = summary;
       state.simActiveId = existing.id;
+      _persistSimHistory(_currentSimScope(data));
       return existing;
     }
     const seq = ++state.simHistorySeq;
@@ -1125,6 +1479,7 @@
     if (state.simHistory.length >= 2) {
       state.simCompareOpen = true;
     }
+    _persistSimHistory(_currentSimScope(data));
     return entry;
   }
 
@@ -1145,6 +1500,12 @@
     }
     const entry = state.simHistory.find((e) => e.id === simId);
     if (!entry) return;
+    if (!entry.data) {
+      runLockSimulation(cloneLockBundle(entry.draft), {
+        successToast: `Loaded saved scenario: ${entry.name}`,
+      });
+      return;
+    }
     state.lockMode = "simulate";
     state.simActiveId = entry.id;
     state.simDraft = cloneLockBundle(entry.draft);
@@ -1158,12 +1519,27 @@
     if (state.simBusy) return;
     if (simId === "baseline") {
       state.lockMode = "simulate";
+      viewSimHistoryEntry(simId);
+      const tbl = document.getElementById("gd-matrix-table");
+      if (tbl) tbl.scrollIntoView({ behavior: "smooth", block: "start" });
+      showToast("Loaded Baseline — edit locks in the tables & click Run Simulation to branch.");
+      return;
+    }
+    const entry = state.simHistory.find((e) => e.id === simId);
+    if (!entry) return;
+    if (!entry.data) {
+      runLockSimulation(cloneLockBundle(entry.draft), {
+        successToast: `Loaded ${entry.name} — edit locks in the tables & click Run Simulation to branch.`,
+      }).then(() => {
+        const tbl = document.getElementById("gd-matrix-table");
+        if (tbl) tbl.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      return;
     }
     viewSimHistoryEntry(simId);
     const tbl = document.getElementById("gd-matrix-table");
     if (tbl) tbl.scrollIntoView({ behavior: "smooth", block: "start" });
-    const entry = state.simHistory.find((e) => e.id === simId);
-    showToast(`Loaded ${entry ? entry.name : "Baseline"} — edit locks in the tables & click Run Simulation to branch.`);
+    showToast(`Loaded ${entry.name} — edit locks in the tables & click Run Simulation to branch.`);
   }
 
   function commitSimHistoryEntry(simId) {
@@ -1181,8 +1557,9 @@
     if (entered === null) return;
     const clean = entered.trim();
     if (!clean) return;
-    entry.name = clean;
+    entry.name = clean.slice(0, 120);
     entry.customName = true;
+    _persistSimHistory();
     const view = document.getElementById("view-gameday");
     const openStates = view ? [...view.querySelectorAll("details")].map((d) => d.open) : [];
     const activeData = state.lastRenderedGameDayData || state.cache[_savedGameDayKey()];
@@ -1199,9 +1576,10 @@
     state.simHistory.splice(idx, 1);
     delete state.simOverlayIds[simId];
     delete state.simExpandedIds[simId];
+    _persistSimHistory();
     if (state.simActiveId === simId) {
       const next = state.simHistory[state.simHistory.length - 1];
-      if (next) {
+      if (next && next.data) {
         viewSimHistoryEntry(next.id);
       } else {
         viewSimHistoryEntry("baseline");
@@ -1266,7 +1644,7 @@
       state.simOverlayIds = {};
     } else {
       state.simOverlayIds = { baseline: true };
-      state.simHistory.slice(-4).forEach((e) => {
+      state.simHistory.filter((e) => Boolean(e.data)).slice(-4).forEach((e) => {
         state.simOverlayIds[e.id] = true;
       });
     }
@@ -1283,11 +1661,13 @@
   function _renderSimCompareTray() {
     if (!Array.isArray(state.simHistory) || state.simHistory.length === 0) return "";
     const baseData = state.cache[_savedGameDayKey()];
+    const isAuthed = !IS_STATIC && window.LockInAuth && window.LockInAuth.isSignedIn();
     const rows = [];
     if (baseData && baseData.my) {
       rows.push({
         id: "baseline",
         isBaseline: true,
+        isHydrated: true,
         color: SIM_COMPARE_COLORS[0],
         name: "Baseline (Saved)",
         isViewing: state.simActiveId == null,
@@ -1309,6 +1689,7 @@
       rows.push({
         id: e.id,
         isBaseline: false,
+        isHydrated: Boolean(e.data),
         color: e.color,
         name: e.name,
         isViewing: state.simActiveId === e.id,
@@ -1331,11 +1712,12 @@
       const deltaTxt = r.winDeltaPct != null ? ` ${_deltaPillHtml(r.winDeltaPct, 1, "%")}` : "";
       const marginTxt = r.margin != null ? _fmtSigned(r.margin, 1) : "—";
       const oppTxt = r.oppEv != null ? `Opp ${r.oppEv.toFixed(1)}` : "";
+      const viewLabel = r.isViewing ? "Viewing" : (r.isHydrated ? "View" : "Load & View");
 
       const rowHtml = `
         <tr class="sim-cmp-row${r.isViewing ? " is-viewing" : ""}${r.isBaseline ? " is-baseline" : ""}">
           <td style="width:28px;text-align:center;">
-            <input type="checkbox" class="sim-cmp-overlay-cb" data-sim-id="${escapeHtml(r.id)}" ${overlayChecked ? "checked" : ""} title="Overlay ${escapeHtml(r.name)} on distribution chart" />
+            <input type="checkbox" class="sim-cmp-overlay-cb" data-sim-id="${escapeHtml(r.id)}" ${overlayChecked ? "checked" : ""} title="${r.isHydrated ? `Overlay ${escapeHtml(r.name)} on distribution chart` : "Click Load & View first to compute curve"}" />
           </td>
           <td>
             <div class="sim-cmp-name-cell">
@@ -1351,19 +1733,19 @@
             <b>${wpTxt}</b>${deltaTxt}${isBestWin ? `<span class="sim-cmp-win-tag" title="Highest Win Probability">🏆 Best</span>` : ""}
           </td>
           <td class="num">
-            <b>${r.myEv.toFixed(1)}</b>${isBestEv ? `<span class="sim-cmp-win-tag" title="Highest Expected Points">EV+</span>` : ""}
-            <span class="sim-cmp-sub">P10–90: ${r.myP10.toFixed(0)}–${r.myP90.toFixed(0)}${isBestFloor ? " ★" : ""}</span>
+            <b>${Number(r.myEv || 0).toFixed(1)}</b>${isBestEv ? `<span class="sim-cmp-win-tag" title="Highest Expected Points">EV+</span>` : ""}
+            <span class="sim-cmp-sub">P10–90: ${Number(r.myP10 || 0).toFixed(0)}–${Number(r.myP90 || 0).toFixed(0)}${isBestFloor ? " ★" : ""}</span>
           </td>
-          <td class="num">${r.mySd.toFixed(1)}</td>
+          <td class="num">${Number(r.mySd || 0).toFixed(1)}</td>
           <td class="num">
             <b>${marginTxt}</b>
             ${oppTxt ? `<span class="sim-cmp-sub">${oppTxt}</span>` : ""}
           </td>
           <td class="num">
             <div class="sim-cmp-actions">
-              <button type="button" class="btn btn-xs ${r.isViewing ? "btn-ghost" : ""} sim-cmp-view-btn" data-sim-id="${escapeHtml(r.id)}" ${r.isViewing ? "disabled" : ""}>${r.isViewing ? "Viewing" : "View"}</button>
+              <button type="button" class="btn btn-xs ${r.isViewing ? "btn-ghost" : ""} sim-cmp-view-btn" data-sim-id="${escapeHtml(r.id)}" ${r.isViewing ? "disabled" : ""}>${viewLabel}</button>
               <button type="button" class="btn btn-xs sim-cmp-tweak-btn" data-sim-id="${escapeHtml(r.id)}" title="Load into tables to modify & branch">Tweak</button>
-              ${!r.isBaseline ? `<button type="button" class="btn btn-xs btn-emerald sim-cmp-save-btn" data-sim-id="${escapeHtml(r.id)}" title="Commit this scenario's locks to disk">💾 Save</button>` : ""}
+              ${!r.isBaseline ? `<button type="button" class="btn btn-xs btn-emerald sim-cmp-save-btn" data-sim-id="${escapeHtml(r.id)}" title="Commit this scenario's locks">💾 Save</button>` : ""}
               ${!r.isBaseline ? `<button type="button" class="btn btn-xs btn-ghost sim-cmp-del-btn" data-sim-id="${escapeHtml(r.id)}" title="Remove from compare list">×</button>` : ""}
             </div>
           </td>
@@ -1383,12 +1765,12 @@
         ? `${Math.round(r.winProbLow * 100)}–${Math.round(r.winProbHigh * 100)}%`
         : "—";
       const detailHtml = r.isBaseline
-        ? `<span class="sim-cmp-detail-lbl">Saved Baseline:</span> ${Object.values(state.savedLockState.myLocks || {}).filter(Boolean).length} your locks · ${Object.values(state.savedLockState.oppLocks || {}).filter(Boolean).length} opp locks · Win% Range: <b>${wpRange}</b>${r.marginSd != null ? ` · Margin SD ±${r.marginSd.toFixed(1)}` : ""}`
+        ? `<span class="sim-cmp-detail-lbl">Saved Baseline:</span> ${Object.values(state.savedLockState.myLocks || {}).filter(Boolean).length} your locks · ${Object.values(state.savedLockState.oppLocks || {}).filter(Boolean).length} opp locks · Win% Range: <b>${wpRange}</b>${r.marginSd != null ? ` · Margin SD ±${Number(r.marginSd).toFixed(1)}` : ""}`
         : `
           <div class="sim-cmp-detail-grid">
             <div><span class="sim-cmp-detail-lbl">My Changes:</span> ${myCh.length ? myCh.map((c) => `<span class="badge badge-violet">${escapeHtml(fmtCh(c))}</span>`).join(" ") : "<span class='muted'>None</span>"}</div>
             <div><span class="sim-cmp-detail-lbl">Opp Changes:</span> ${oppCh.length ? oppCh.map((c) => `<span class="badge badge-amber">${escapeHtml(fmtCh(c))}</span>`).join(" ") : "<span class='muted'>None</span>"}</div>
-            <div><span class="sim-cmp-detail-lbl">Win% Range:</span> <b>${wpRange}</b>${r.marginSd != null ? ` · Margin SD ±${r.marginSd.toFixed(1)}` : ""}</div>
+            <div><span class="sim-cmp-detail-lbl">Win% Range:</span> <b>${wpRange}</b>${r.marginSd != null ? ` · Margin SD ±${Number(r.marginSd).toFixed(1)}` : ""}</div>
           </div>`;
 
       return `${rowHtml}<tr class="sim-cmp-detail-row"><td colspan="7">${detailHtml}</td></tr>`;
@@ -1400,7 +1782,8 @@
           <div class="sim-compare-head-left">
             <span class="sim-compare-title">📊 Compare Simulations</span>
             <span class="badge badge-violet">${state.simHistory.length} saved</span>
-            <span class="muted" style="font-size:11.5px;">Click View for instant 0ms switch • Check rows to overlay curves below</span>
+            ${isAuthed ? `<span class="badge sim-cmp-saved-badge" title="Saved privately to your Google account">☁️ Synced</span>` : ""}
+            <span class="muted" style="font-size:11.5px;">Click View to switch • Check loaded rows to overlay curves below</span>
           </div>
           <div class="sim-compare-head-right">
             <button type="button" class="btn btn-xs${overlayCount > 0 ? " btn-sim" : ""}" id="sim-cmp-overlay-all-btn">${overlayCount > 0 ? `Clear Overlay (${overlayCount})` : "Overlay on Chart"}</button>
@@ -1864,6 +2247,7 @@
       updatePendingLockUI();
       return;
     }
+    if (!(await _requireSignInForAction("save locks"))) return;
     state.simBusy = true;
     const view = document.getElementById("view-gameday");
     const pill = document.getElementById("top-win-pill");
@@ -2043,6 +2427,7 @@
       state.cache[key] = data;
       renderGameDay(data);
       _restoreDetailsState(view, openStates);
+      _hydrateSimHistoryForScope(data);
     } catch (err) {
       if (seq !== state.gamedaySeq) return;
       if (pill) {
@@ -2307,6 +2692,7 @@
       discardSimulation(true);
       return;
     }
+    if (!(await _requireSignInForAction("save simulated locks"))) return;
     state.simBusy = true;
     const view = document.getElementById("view-gameday");
     const pill = document.getElementById("top-win-pill");
@@ -2507,6 +2893,7 @@
 
   async function applyHolisticPlan(rosterId, locksList, planLabel) {
     if (rosterId == null || !Array.isArray(locksList) || locksList.length === 0 || state.simBusy) return;
+    if (!(await _requireSignInForAction("apply this lock plan"))) return;
     state.simBusy = true;
     const view = document.getElementById("view-gameday");
     const pill = document.getElementById("top-win-pill");
@@ -2556,14 +2943,21 @@
   }
 
   async function apiPostOrPutLocks(method, body, endpoint = "/api/locks") {
+    const ok = await _requireSignInForAction("save locks");
+    if (!ok) {
+      const authErr = new Error("Sign in with Google to save locks.");
+      authErr.handled = true;
+      throw authErr;
+    }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 25000);
     const pTok = startActionProgress("lock");
     let hadErr = false;
     try {
+      const authHeaders = await _getAuthHeaders();
       const res = await fetch(endpoint, {
         method,
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify(body),
         signal: ctrl.signal,
       });
@@ -2581,6 +2975,7 @@
 
   async function clearSavedLocks(rosterId, label) {
     if (state.simBusy) return;
+    if (!(await _requireSignInForAction("clear saved locks"))) return;
     state.simBusy = true;
     const view = document.getElementById("view-gameday");
     const pill = document.getElementById("top-win-pill");
@@ -2593,7 +2988,8 @@
     const timer = setTimeout(() => ctrl.abort(), 25000);
     try {
       const q = qs({ league_id: state.leagueId, week: state.week || null, roster_id: rosterId });
-      const res = await fetch(`/api/locks?${q}`, { method: "DELETE", signal: ctrl.signal });
+      const authHeaders = await _getAuthHeaders();
+      const res = await fetch(`/api/locks?${q}`, { method: "DELETE", headers: authHeaders, signal: ctrl.signal });
       if (!res.ok) throw new Error(await _parseFetchError(res));
       clearErrorBanner();
       invalidateLockDependentCaches();
@@ -3089,6 +3485,7 @@
     if (simCmpClearBtn) {
       simCmpClearBtn.addEventListener("click", () => {
         clearSimHistory();
+        _persistSimHistory();
         const openStates = [...view.querySelectorAll("details")].map((d) => d.open);
         const activeData = state.lastRenderedGameDayData || state.cache[_savedGameDayKey()];
         if (activeData) {
@@ -3101,6 +3498,14 @@
     view.querySelectorAll(".sim-cmp-overlay-cb").forEach((cb) => {
       cb.addEventListener("change", () => {
         const sid = cb.dataset.simId;
+        if (sid !== "baseline" && cb.checked) {
+          const entry = state.simHistory.find((e) => e.id === sid);
+          if (!entry || !entry.data) {
+            cb.checked = false;
+            showToast("Click Load & View first to compute this scenario's curve.");
+            return;
+          }
+        }
         if (cb.checked) state.simOverlayIds[sid] = true;
         else delete state.simOverlayIds[sid];
         refreshDistChartOverlay();
@@ -3354,7 +3759,11 @@
       schedBox.appendChild(h.buildSchedule(row, "rem_schedule"));
       card.appendChild(schedBox);
 
-      const hasDetails = Boolean(row.call_tooltip || row.slot_reason || row.next_min != null || row.vegas_total != null || row.rem_schedule_tooltip);
+      const hasDetails = Boolean(
+        row.call_tooltip || row.slot_reason || row.next_min != null || row.vegas_total != null
+        || row.player_age != null || row.avail_rate_pct != null || row.next_play_prob_pct != null
+        || row.rem_schedule_tooltip
+      );
       if (hasDetails) {
         const det = document.createElement("details");
         det.className = "lock-card-more";
@@ -3366,6 +3775,9 @@
         const pills = [];
         if (row.next_min != null) pills.push(`<span class="st-slot-pill">Min ${Number(row.next_min).toFixed(1)}</span>`);
         if (row.vegas_total != null) pills.push(`<span class="st-slot-pill">O/U ${Number(row.vegas_total).toFixed(1)}</span>`);
+        if (row.player_age != null) pills.push(`<span class="st-slot-pill">Age ${Number(row.player_age).toFixed(1)}</span>`);
+        if (row.avail_rate_pct != null) pills.push(`<span class="st-slot-pill">Dur ${Number(row.avail_rate_pct).toFixed(0)}%</span>`);
+        if (row.next_play_prob_pct != null) pills.push(`<span class="st-slot-pill">Play ${Number(row.next_play_prob_pct).toFixed(0)}%</span>`);
         if (row.ev_cutoff != null && !isOpp) pills.push(`<span class="st-slot-pill">EV Cut ${Number(row.ev_cutoff).toFixed(1)}</span>`);
         const lines = [];
         if (pills.length) lines.push(`<div class="lock-card-more-pills">${pills.join("")}</div>`);
@@ -3462,8 +3874,11 @@
         { key: "ev_cutoff", label: "EV Cut", type: "num", decimals: 1, optional: true, help: "Minimum score to lock now for maximum expected weekly points" },
         { key: "next_game", label: "Next Game", type: "text", optional: true, help: "Next scheduled NBA game & opponent" },
         { key: "next_pred", label: "Next Pred", type: "num", decimals: 1, optional: true, grad: "seq", help: "v6 model projected FPTS for next game" },
-        { key: "next_min", label: "Min", type: "num", decimals: 1, optional: true, grad: "seq", help: "v6 Stage-1 predicted minutes" },
+        { key: "next_min", label: "Min", type: "num", decimals: 1, optional: true, grad: "seq", help: "v6.2 Stage-1 predicted minutes" },
         { key: "vegas_total", label: "O/U", type: "num", decimals: 1, optional: true, grad: "seq", help: "Vegas Over/Under game total" },
+        { key: "player_age", label: "Age", type: "num", decimals: 1, optional: true, help: "Exact player age on next game date" },
+        { key: "avail_rate_pct", label: "Dur%", type: "pct", decimals: 0, optional: true, help: "Multi-season Empirical-Bayes availability durability rate" },
+        { key: "next_play_prob_pct", label: "Play%", type: "pct", decimals: 0, optional: true, help: "Player-specific next-game play probability (injury, age×B2B, durability, height/BMI, body part)" },
       ],
       onCheckboxChange: (row, checked, cbEl) => {
         const explicitUnlock = !checked && Boolean(row.detected_earlier_lock);
@@ -4338,33 +4753,71 @@
 
   function renderWaivers(data) {
     const view = document.getElementById("view-waivers");
-    const top3 = data.top3 || [];
+    const allRows = data.rows || [];
+    const lens = state.waiverLens || "short";
+
+    const getTop3 = () => {
+      if (lens === "ros") {
+        if (Array.isArray(data.top3_ros) && data.top3_ros.length) return data.top3_ros;
+        return [...allRows].sort((a, b) => (Number(b.ros_weekly_ev || 0) + 0.08 * Number(b.breakout_score || 50)) - (Number(a.ros_weekly_ev || 0) + 0.08 * Number(a.breakout_score || 50))).slice(0, 3);
+      }
+      if (lens === "blended") {
+        return [...allRows].sort((a, b) => Number(b.blended_score || 0) - Number(a.blended_score || 0)).slice(0, 3);
+      }
+      if (Array.isArray(data.top3_short) && data.top3_short.length) return data.top3_short;
+      return data.top3 || allRows.filter((r) => !r.is_ir_stash).slice(0, 3);
+    };
+
+    const top3 = getTop3();
     const cardsHtml = top3.map((r, i) => {
-      const badge = r.win_pct_gain_pct !== null && r.win_pct_gain_pct !== undefined
-        ? `${r.win_pct_gain_pct >= 0 ? "+" : ""}${Number(r.win_pct_gain_pct).toFixed(2)}% Win%`
-        : `${r.ev_gain >= 0 ? "+" : ""}${Number(r.ev_gain).toFixed(1)} EV`;
+      let badge = "";
+      if (lens === "ros") {
+        badge = `${Number(r.ros_weekly_ev || 0).toFixed(1)} ROS/wk`;
+      } else if (lens === "blended") {
+        badge = `Score ${Number(r.blended_score || 0).toFixed(1)}`;
+      } else {
+        badge = r.win_pct_gain_pct !== null && r.win_pct_gain_pct !== undefined
+          ? `${r.win_pct_gain_pct >= 0 ? "+" : ""}${Number(r.win_pct_gain_pct).toFixed(2)}% Win%`
+          : `${Number(r.ev_gain || 0) >= 0 ? "+" : ""}${Number(r.ev_gain || 0).toFixed(1)} EV`;
+      }
+      const tagBadge = r.role_tag ? `<span class="badge ${r.role_tag === "Sticky Breakout" ? "badge-emerald" : (r.role_tag === "Youth Upside" || r.role_tag === "Durable Core" ? "badge-cyan" : (r.role_tag === "Fragile / Risk" ? "badge-rose" : "badge-amber"))}">${escapeHtml(r.role_tag)}</span>` : "";
+      const swapLine = lens === "ros"
+        ? `ROS Swap: <b>${escapeHtml(r.ros_replaces || r.replaces || "—")}</b>`
+        : `Replaces: <b>${escapeHtml(r.replaces || "—")}</b>`;
+      const statLine = lens === "short"
+        ? `Pos: <b>${escapeHtml(r.positions)}</b> • Rem: <b>${Number(r.rem_week_ev || 0).toFixed(1)}</b> (${r.rem_games}g) • Next: <b>${Number(r.next_week_ev || 0).toFixed(1)}</b> • ROS: <b>${Number(r.ros_weekly_ev || 0).toFixed(1)}</b>`
+        : `Pos: <b>${escapeHtml(r.positions)}</b> • ROS: <b>${Number(r.ros_weekly_ev || 0).toFixed(1)}</b> • PO: <b>${Number(r.playoff_weekly_ev || 0).toFixed(1)}</b> • Hlth: <b>${r.ros_health_pct ?? "—"}%</b> • Stick: <b>${r.stickiness_pct ?? "—"}%</b> • Up: <b>${r.breakout_score ?? "—"}</b>`;
       return `
         <div class="call-card stream">
           <div class="call-head">
-            <div><span class="badge badge-cyan">#${i + 1}</span> <span class="call-player">${escapeHtml(r.player_name)}</span><span class="team-tag">${escapeHtml(r.team)}</span></div>
+            <div><span class="badge badge-cyan">#${i + 1}</span> <span class="call-player">${escapeHtml(r.player_name)}</span><span class="team-tag">${escapeHtml(r.team)}</span> ${tagBadge}</div>
             <span class="badge badge-emerald">${escapeHtml(badge)}</span>
           </div>
           <div class="call-why">
-            Pos: <b>${escapeHtml(r.positions)}</b> • Rem EV: <b>${Number(r.rem_week_ev).toFixed(1)}</b> (${r.rem_games}g) • Next Wk: <b>${Number(r.next_week_ev).toFixed(1)}</b><br>
-            Replaces: <b>${escapeHtml(r.replaces)}</b><br>
-            <span class="muted">${escapeHtml(r.tags)}</span>
+            ${statLine}<br>
+            ${swapLine}<br>
+            <span class="muted">${escapeHtml(r.role_reason || r.tags || "")}</span>
           </div>
         </div>`;
     }).join("");
 
     view.innerHTML = `
-      <div class="section-header">
+      <div class="section-header" style="flex-wrap:wrap;gap:10px;">
         <div>
-          <div class="section-title">Best Legal Waiver &amp; Streaming Adds This Week</div>
-          <div class="section-sub">Evaluated with bipartite positional swap constraints across this week + next week</div>
+          <div class="section-title">Waiver Wire — Streaming vs ROS &amp; Breakouts</div>
+          <div class="section-sub">Compare immediate streaming Win%/EV+ against rest-of-season value, health, role stickiness &amp; IR stashes</div>
         </div>
-        <div class="segmented" id="waiver-pos-seg">
-          ${["All", "Guard (PG/SG)", "Forward (SF/PF)", "Center (C)"].map((p) => `<button class="seg-btn${state.waiverPos === p ? " active" : ""}" data-pos="${p}">${p}</button>`).join("")}
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <div class="segmented" id="waiver-lens-seg">
+            ${[
+              ["short", "⚡ Short-Term"],
+              ["ros", "📈 ROS & Breakouts"],
+              ["blended", "🔀 Blended"],
+            ].map(([k, lbl]) => `<button class="seg-btn${lens === k ? " active" : ""}" data-lens="${k}">${lbl}</button>`).join("")}
+          </div>
+          <div class="segmented" id="waiver-pos-seg">
+            ${["All", "Guard (PG/SG)", "Forward (SF/PF)", "Center (C)"].map((p) => `<button class="seg-btn${state.waiverPos === p ? " active" : ""}" data-pos="${p}">${p}</button>`).join("")}
+          </div>
         </div>
       </div>
       <div class="calls-grid">${cardsHtml}</div>
@@ -4373,36 +4826,109 @@
     `;
 
     function paintWaiverTable() {
-      let rows = data.rows || [];
+      let rows = allRows.slice();
+      if (lens === "short") rows = rows.filter((r) => !r.is_ir_stash);
       if (state.waiverPos === "Guard (PG/SG)") rows = rows.filter((r) => /PG|SG|G/.test(r.positions || ""));
       else if (state.waiverPos === "Forward (SF/PF)") rows = rows.filter((r) => /SF|PF|F/.test(r.positions || ""));
       else if (state.waiverPos === "Center (C)") rows = rows.filter((r) => /C/.test(r.positions || ""));
 
-      renderTable({
-        container: "#waivers-table",
-        rows,
-        defaultSort: { key: "ev_gain", asc: false },
-        searchPlaceholder: "Filter free agent, team, replaced player...",
-        columns: [
-          { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Free agent name & NBA team" },
+      let columns;
+      let defaultSort;
+      let legend;
+      let colorKey;
+
+      if (lens === "ros") {
+        defaultSort = { key: "ros_weekly_ev", asc: false };
+        columns = [
+          { key: "player_name", label: "Player", type: "player", teamKey: "team", injuryKey: "injury_status", pinned: true, help: "Free agent or IR stash name, team & injury badge" },
           { key: "positions", label: "Pos", type: "badge", help: "Sleeper eligible positions" },
+          { key: "role_tag", label: "Profile", type: "badge", tooltipKey: "role_reason", help: "Empirical role-stickiness / breakout / health tag. Hover or tap for drivers." },
+          { key: "ros_weekly_ev", label: "ROS/wk", type: "bar", decimals: 1, help: "Injury- & role-stickiness-adjusted expected weekly Lock-In EV" },
+          { key: "ros_ev_gain", label: "ROS +", type: "num", signed: true, decimals: 1, grad: "div", help: "Estimated ROS weekly EV gain vs your roster's weakest swap/bench" },
+          { key: "playoff_weekly_ev", label: "PO/wk", type: "num", decimals: 1, grad: "seq", help: "Projected Playoff weekly Lock-In EV (Wks 22–24)" },
+          { key: "ros_health_pct", label: "Hlth%", type: "pct", decimals: 0, grad: "seq", help: "Player-specific v6.2 ROS expected availability %" },
+          { key: "avail_rate_pct", label: "Dur%", type: "pct", decimals: 0, grad: "seq", help: "Multi-season Empirical-Bayes durability %" },
+          { key: "stickiness_pct", label: "Stick%", type: "pct", decimals: 0, grad: "seq", help: "Estimated probability current minutes hold if injured teammates return" },
+          { key: "breakout_score", label: "Upside", type: "num", decimals: 0, grad: "seq", help: "0–100 breakout score (youth runway, minutes surge, FPM, tanking context, handcuff upside)" },
+          { key: "player_age", label: "Age", type: "num", decimals: 1, help: "Exact player age" },
+          { key: "ros_replaces", label: "ROS Swap", type: "text", help: "Weakest roster slot or IR stash comparison for ROS" },
+          { key: "next_week_ev", label: "Next Wk", type: "num", decimals: 1, grad: "seq", help: "Projected Lock-In EV next week (0 for IR stashes)" },
+          { key: "rem_week_ev", label: "Rem EV", type: "num", decimals: 1, optional: true, help: "Remaining EV this scoring week" },
+          { key: "tags", label: "Context", type: "text", optional: true, help: "Injury, vacuum & Vegas context" },
+          { key: "schedule", label: "Schedule", type: "text", optional: true, help: "Remaining weekly schedule" },
+        ];
+        legend = [
+          ["Profile & Stick%", "Role stickiness separates Sticky Breakouts from Short-Term Rentals when stars return"],
+          ["ROS/wk & PO/wk", "Decays temporary injury vacuum after 14 days while keeping long-term IR share"],
+          ["Upside (0–100)", "Combines youth runway (≤22), L5 surge, efficiency, tanking context & vet handcuffs"],
+        ];
+        colorKey = "Emerald badge = Sticky Breakout; Cyan = Youth Upside / Durable Core; Amber = Watch Return / Short-Term Rental / IR Stash; Rose = Fragile.";
+      } else if (lens === "blended") {
+        defaultSort = { key: "blended_score", asc: false };
+        columns = [
+          { key: "player_name", label: "Player", type: "player", teamKey: "team", injuryKey: "injury_status", pinned: true, help: "Free agent or IR stash" },
+          { key: "positions", label: "Pos", type: "badge", help: "Sleeper eligible positions" },
+          { key: "role_tag", label: "Profile", type: "badge", tooltipKey: "role_reason", help: "Empirical role-stickiness / breakout / health tag" },
+          { key: "blended_score", label: "Score", type: "bar", decimals: 1, help: "Blended score combining Short-Term EV, Next Wk, ROS EV, and Breakout Upside" },
+          { key: "rem_week_ev", label: "Rem EV", type: "num", decimals: 1, grad: "seq", help: "Remaining Lock-In EV this week" },
+          { key: "next_week_ev", label: "Next Wk", type: "num", decimals: 1, grad: "seq", help: "Projected Lock-In EV next week" },
+          { key: "ros_weekly_ev", label: "ROS/wk", type: "num", decimals: 1, grad: "seq", help: "Adjusted ROS weekly Lock-In EV" },
+          { key: "playoff_weekly_ev", label: "PO/wk", type: "num", decimals: 1, grad: "seq", help: "Playoff Wks 22–24 weekly EV" },
+          { key: "ros_health_pct", label: "Hlth%", type: "pct", decimals: 0, grad: "seq", help: "Player-specific v6.2 ROS health %" },
+          { key: "stickiness_pct", label: "Stick%", type: "pct", decimals: 0, grad: "seq", help: "Role stickiness %" },
+          { key: "breakout_score", label: "Upside", type: "num", decimals: 0, grad: "seq", help: "0–100 breakout score" },
+          { key: "replaces", label: "Replaces", type: "text", help: "Short-term replacement slot" },
+        ];
+        legend = [
+          ["Blended Score", "0.40 × max(Rem, Next Wk) + 0.45 × ROS/wk + 0.15 × (Upside/4) + 1.5 × max(0, EV+)"],
+        ];
+        colorKey = "Higher Score balances immediate streaming points with lasting rest-of-season value & upside.";
+      } else {
+        defaultSort = { key: "ev_gain", asc: false };
+        columns = [
+          { key: "player_name", label: "Player", type: "player", teamKey: "team", injuryKey: "injury_status", pinned: true, help: "Active free agent name & NBA team" },
+          { key: "positions", label: "Pos", type: "badge", help: "Sleeper eligible positions" },
+          { key: "role_tag", label: "Profile", type: "badge", tooltipKey: "role_reason", help: "Empirical role-stickiness / breakout / health tag. Hover or tap for drivers." },
           { key: "rem_games", label: "G", type: "rank", grad: "seq", help: "Remaining NBA games left this scoring week" },
           { key: "rem_week_ev", label: "Rem EV", type: "bar", decimals: 1, help: "Projected Lock-In EV across remaining games this week" },
           { key: "ev_gain", label: "EV +", type: "num", signed: true, decimals: 1, grad: "div", help: "Net weekly EV gain replacing your weakest legal roster spot" },
           { key: "next_week_ev", label: "Next Wk", type: "num", decimals: 1, grad: "seq", help: "Projected Lock-In EV across next week's schedule" },
+          { key: "ros_weekly_ev", label: "ROS/wk", type: "num", decimals: 1, grad: "seq", help: "Rest-of-season adjusted weekly Lock-In EV" },
           { key: "win_pct_gain_pct", label: "Win% +", type: "pct", signed: true, decimals: 2, grad: "div", help: "H2H matchup Win% improvement from adding right now" },
           { key: "replaces", label: "Replaces", type: "text", help: "Weakest legal swap candidate on your roster" },
           { key: "tags", label: "Context", type: "text", help: "Schedule density, DvP & Vegas drivers" },
+          { key: "playoff_weekly_ev", label: "PO/wk", type: "num", decimals: 1, optional: true, help: "Playoff Wks 22–24 weekly EV" },
+          { key: "ros_health_pct", label: "Hlth%", type: "pct", decimals: 0, optional: true, help: "v6.2 ROS health %" },
+          { key: "avail_rate_pct", label: "Dur%", type: "pct", decimals: 0, optional: true, help: "Multi-season durability %" },
+          { key: "stickiness_pct", label: "Stick%", type: "pct", decimals: 0, optional: true, help: "Role stickiness %" },
+          { key: "breakout_score", label: "Upside", type: "num", decimals: 0, optional: true, help: "0–100 breakout score" },
+          { key: "player_age", label: "Age", type: "num", decimals: 1, optional: true, help: "Exact player age" },
           { key: "schedule", label: "Schedule", type: "text", optional: true, help: "Full remaining weekly schedule" },
-        ],
-        legend: [
+        ];
+        legend = [
           ["EV + / Win% +", "Net gain over the weakest legal positional replacement on your roster"],
-          ["Rem EV / Next Wk", "Expected Lock-In value over remaining games this week & full slate next week"],
-        ],
-        colorKey: "Emerald/Rose = positive vs negative EV + and Win% +; Blue → Emerald = higher Next Wk & G.",
+          ["Rem EV / Next Wk / ROS", "Compare this week's stream against next week & rest-of-season hold value"],
+        ];
+        colorKey = "Emerald/Rose = positive vs negative EV + and Win% +; Blue → Emerald = higher Next Wk, ROS/wk & G.";
+      }
+
+      renderTable({
+        container: "#waivers-table",
+        rows,
+        defaultSort,
+        searchPlaceholder: "Filter free agent, team, profile, replaced player...",
+        columns,
+        legend,
+        colorKey,
       });
     }
 
+    view.querySelectorAll("#waiver-lens-seg .seg-btn").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.waiverLens = b.dataset.lens;
+        renderWaivers(data);
+      });
+    });
     view.querySelectorAll("#waiver-pos-seg .seg-btn").forEach((b) => {
       b.addEventListener("click", () => {
         state.waiverPos = b.dataset.pos;
@@ -4588,13 +5114,18 @@
         columns: [
           { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Player full name & NBA team" },
           { key: "injury_status", label: "Status", type: "badge", help: "Current injury designation" },
+          { key: "role_tag", label: "Profile", type: "badge", tooltipKey: "role_reason", help: "Empirical role-stickiness / breakout / durability tag. Hover or tap for drivers." },
           { key: "ros_health_pct", label: "Hlth%", type: "pct", decimals: 0, grad: "seq", help: "Expected rest-of-season availability %" },
           { key: "ros_pg_mu", label: "PG", type: "num", decimals: 1, grad: "seq", help: "Projected per-game FPTS when active" },
           { key: "healthy_weekly_ev", label: "Hlth/wk", type: "num", decimals: 1, grad: "seq", help: "Weekly Lock-In EV assuming 100% health" },
-          { key: "weekly_lockin_ev", label: "Adj/wk", type: "num", decimals: 1, grad: "seq", help: "Injury-adjusted expected weekly Lock-In value" },
+          { key: "weekly_lockin_ev", label: "Adj/wk", type: "num", decimals: 1, grad: "seq", help: "Injury- & role-stickiness-adjusted expected weekly Lock-In value" },
           { key: "injury_discount_ev", label: "Drag", type: "num", signed: true, decimals: 1, grad: "div", help: "Weekly Lock-In EV lost to injury risk" },
           { key: "po_ev_disp", label: "PO/wk", type: "num", decimals: 1, grad: "seq", help: "Projected Playoff weekly Lock-In EV (Wks 22–24)" },
           { key: "playoff_games", label: "PO G", type: "rank", grad: "seq", help: "Scheduled NBA games during Sleeper Playoffs" },
+          { key: "stickiness_pct", label: "Stick%", type: "pct", decimals: 0, optional: true, help: "Estimated probability current minutes hold if injured teammates return" },
+          { key: "breakout_score", label: "Upside", type: "num", decimals: 0, optional: true, help: "0–100 breakout score (youth runway, minutes surge, FPM, tanking context, handcuffs)" },
+          { key: "player_age", label: "Age", type: "num", decimals: 1, optional: true, help: "Exact player age" },
+          { key: "avail_rate_pct", label: "Dur%", type: "pct", decimals: 0, optional: true, help: "Multi-season Empirical-Bayes durability %" },
         ],
         legend: [
           ["Hlth/wk vs Adj/wk", "Weekly Lock-In value before vs after injury-risk discounting"],
@@ -5282,8 +5813,8 @@
     const maeKey = m.v6_mae !== undefined ? "v6_mae" : "v5_mae";
     const dpKey = pol.v6_dp_fpts !== undefined ? "v6_dp_fpts" : "v5_dp_fpts";
     const tierRows = (rep.tier_calibration || []).map((r) => ({ ...r, model_mae: r.v6_mae ?? r.v5_mae }));
-    const mVer = rep.version || sc.model_version || "v6.1";
-    const nFeats = rep.n_features || sc.n_features || 33;
+    const mVer = rep.version || sc.model_version || "v6.2";
+    const nFeats = rep.n_features || sc.n_features || 41;
     const nSlotSims = Number(sc.canonical_slot_sims || 2000);
     const nDpSims = Number(sc.dp_sims || 40000);
     const nTrainRows = sc.n_training_rows ? `${Number(sc.n_training_rows).toLocaleString()} boxscores` : "2+ seasons";
@@ -5319,11 +5850,11 @@
         </div>
         <div class="pipeline-step-card stage-anc">
           <div class="pipeline-step-num">Stage 2 · Scoring Anchor + Context</div>
-          <div class="pipeline-step-title">Minutes × FPTS/Min + Matchup</div>
-          <div class="pipeline-step-desc">Multiplies <code>Pred Min × FPTS/Min</code> and blends <code>45%→78%</code> (scaling dynamically when same-position teammates sit) with season &amp; 10g baselines, then adjusts for defense, DvP, pace, recent usage, and Vegas O/U.</div>
+          <div class="pipeline-step-title">Minutes × FPTS/Min + Bio</div>
+          <div class="pipeline-step-desc">Multiplies <code>Pred Min × FPTS/Min</code> and blends <code>45%→78%</code> (scaling dynamically when same-position teammates sit) with season &amp; 10g baselines, then adjusts for defense, DvP, pace, usage, <b>age×B2B, height/BMI, volatility CV, 3PT &amp; stocks</b>.</div>
           <div class="pipeline-step-tags">
             <span class="badge badge-emerald">FPTS MAE ${Number(m[maeKey]).toFixed(3)}</span>
-            <span class="badge badge-slate">5g Usage &amp; Eff</span>
+            <span class="badge badge-slate">Bio &amp; Playstyle</span>
           </div>
         </div>
         <div class="pipeline-step-card stage-q">
@@ -5338,7 +5869,7 @@
         <div class="pipeline-step-card stage-sim">
           <div class="pipeline-step-num">Stage 4 · Lock-In Optimizer</div>
           <div class="pipeline-step-title">${nSlotSims.toLocaleString()} Correlated Worlds</div>
-          <div class="pipeline-step-desc">Simulates both rosters across ${nSlotSims.toLocaleString()} shared game-shock worlds, including staggered tipoffs, bench rescues, and positional slot collisions — keeping Win% identical across Gauge, Calls, Plans, Trajectory, and League Matchups.</div>
+          <div class="pipeline-step-desc">Simulates both rosters across ${nSlotSims.toLocaleString()} shared game-shock worlds with <b>player-specific play%, age×B2B rest, Markov injury carryover, and in-game early-exit tails</b>, plus staggered tipoffs, bench rescues, and slot collisions.</div>
           <div class="pipeline-step-tags">
             <span class="badge badge-amber">+${Number(pol.edge_vs_naive).toFixed(2)} FPTS/Slot Edge</span>
             <span class="badge badge-emerald">${Number(pol.diff_win_rate_pct).toFixed(1)}% Override Win</span>
@@ -5430,6 +5961,7 @@
   }
 
   async function triggerBacktestRun() {
+    if (!(await _requireSignInForAction("run the backtest"))) return;
     const btn = document.getElementById("run-bt-btn");
     if (btn) { btn.disabled = true; btn.textContent = "⏳ Running Walk-Forward..."; }
     try {
@@ -5472,6 +6004,23 @@
       document.getElementById("rail-backdrop").classList.remove("open");
     });
 
+    async function _syncUserPrefsIfSignedIn() {
+      if (IS_STATIC || !window.LockInAuth || !window.LockInAuth.isSignedIn()) return false;
+      try {
+        const ok = await window.LockInAuth.saveUserPrefs({
+          leagueId: state.leagueId || "",
+          username: state.user || "",
+          sleeperUsername: state.sleeperUsername || "",
+          simWorlds: state.simWorlds,
+        });
+        if (ok) state.hasSavedPrefs = true;
+        return ok;
+      } catch (err) {
+        console.warn("Could not sync preferences:", err);
+        return false;
+      }
+    }
+
     document.getElementById("user-select").addEventListener("change", (e) => {
       state.user = e.target.value;
       state.tradeGiveA.clear();
@@ -5479,7 +6028,14 @@
       resetSimulationState();
       invalidateLockDependentCaches();
       initBootstrap()
-        .then(() => loadTab(state.activeTab, true))
+        .then(() => {
+          _syncUserPrefsIfSignedIn().then((saved) => {
+            if (saved && state.user) {
+              showToast(`Switched to ${state.user} (saved to your account).`);
+            }
+          });
+          return loadTab(state.activeTab, true);
+        })
         .catch((err) => {
           showErrorBanner(err.message, () => initBootstrap().then(() => loadTab(state.activeTab, true)));
           showToast(err.message, true);
@@ -5533,9 +6089,72 @@
       });
     }
 
+    async function _lookupSleeperLeagues(handle, btnEl, listEl, statusEl, onSelect) {
+      const clean = String(handle || "").trim();
+      if (!statusEl || !listEl) return;
+      if (!clean) {
+        statusEl.textContent = "Enter a Sleeper username first.";
+        statusEl.classList.remove("hidden");
+        listEl.classList.add("hidden");
+        listEl.replaceChildren();
+        return;
+      }
+      const prevTxt = btnEl ? btnEl.textContent : "";
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = "Searching...";
+      }
+      statusEl.textContent = `Looking up NBA leagues for ${clean}...`;
+      statusEl.classList.remove("hidden");
+      listEl.classList.add("hidden");
+      listEl.replaceChildren();
+      try {
+        const payload = await apiGet(`/api/sleeper/leagues?username=${encodeURIComponent(clean)}`, { timeoutMs: 30000 });
+        const leagues = Array.isArray(payload.leagues) ? payload.leagues : [];
+        if (payload.username) state.sleeperUsername = String(payload.username);
+        if (leagues.length === 0) {
+          statusEl.textContent = `No NBA leagues found for ${payload.display_name || clean} in season ${payload.season || "current"}.`;
+          return;
+        }
+        statusEl.textContent = `Found ${leagues.length} NBA league${leagues.length === 1 ? "" : "s"} for ${payload.display_name || clean} (${payload.season}):`;
+        leagues.forEach((lg) => {
+          const optBtn = document.createElement("button");
+          optBtn.type = "button";
+          optBtn.className = "sleeper-league-opt";
+          if (String(lg.league_id) === String(state.leagueId)) optBtn.classList.add("active");
+          const lockTag = lg.is_lockin ? `<span class="badge badge-cyan">Lock-In</span>` : "";
+          optBtn.innerHTML = `
+            <span class="sleeper-league-opt-main">
+              <span class="sleeper-league-opt-name">${escapeHtml(lg.name)}</span>
+              <span class="sleeper-league-opt-meta mono">${escapeHtml(lg.league_id)} · ${lg.total_rosters || "?"} teams · ${escapeHtml(lg.season)}</span>
+            </span>
+            ${lockTag}`;
+          optBtn.addEventListener("click", () => {
+            listEl.querySelectorAll(".sleeper-league-opt").forEach((b) => b.classList.remove("active"));
+            optBtn.classList.add("active");
+            if (typeof onSelect === "function") onSelect(lg, payload);
+          });
+          listEl.appendChild(optBtn);
+        });
+        listEl.classList.remove("hidden");
+      } catch (err) {
+        statusEl.textContent = err.message || "Could not look up Sleeper leagues.";
+      } finally {
+        if (btnEl) {
+          btnEl.disabled = false;
+          btnEl.textContent = prevTxt || "Find";
+        }
+      }
+    }
+
     const settingsPop = document.getElementById("settings-popover");
+    const settingsSleeperInput = document.getElementById("settings-sleeper-user");
+    const settingsFindBtn = document.getElementById("settings-find-leagues-btn");
+    const settingsLeaguesList = document.getElementById("settings-leagues-list");
+    const settingsLeaguesStatus = document.getElementById("settings-leagues-status");
     const simSel = document.getElementById("sim-worlds-select");
     const simEst = document.getElementById("sim-worlds-est");
+    let _settingsPickedUser = null;
     function _updateSimWorldsHint(wVal) {
       if (!simEst) return;
       const w = Number(wVal || state.simWorlds || 1500);
@@ -5554,11 +6173,35 @@
         simSel.addEventListener("change", () => _updateSimWorldsHint(simSel.value));
       }
     }
+    if (settingsFindBtn && settingsSleeperInput) {
+      const runSettingsLookup = () => _lookupSleeperLeagues(
+        settingsSleeperInput.value,
+        settingsFindBtn,
+        settingsLeaguesList,
+        settingsLeaguesStatus,
+        (lg, payload) => {
+          const lidInput = document.getElementById("league-id-input");
+          if (lidInput) lidInput.value = lg.league_id;
+          _settingsPickedUser = String(payload.display_name || payload.username || "").trim() || null;
+          state.sleeperUsername = String(payload.username || settingsSleeperInput.value || "").trim();
+        }
+      );
+      settingsFindBtn.addEventListener("click", runSettingsLookup);
+      settingsSleeperInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          runSettingsLookup();
+        }
+      });
+    }
     document.getElementById("settings-btn").addEventListener("click", (e) => {
       e.stopPropagation();
       if (simSel) {
         simSel.value = String(state.simWorlds);
         _updateSimWorldsHint(state.simWorlds);
+      }
+      if (settingsSleeperInput && state.sleeperUsername && !settingsSleeperInput.value) {
+        settingsSleeperInput.value = state.sleeperUsername;
       }
       settingsPop.classList.toggle("hidden");
     });
@@ -5577,20 +6220,256 @@
         state.simConfig = { ...state.simConfig, canonical_slot_sims: nextWorlds };
         try { localStorage.setItem("sleeper_lockin:sim_worlds", String(nextWorlds)); } catch (_) {}
       }
+      if (settingsSleeperInput && settingsSleeperInput.value.trim()) {
+        state.sleeperUsername = settingsSleeperInput.value.trim();
+      }
       state.leagueId = lid;
-      if (leagueChanged) state.user = null;
+      if (leagueChanged) {
+        state.user = _settingsPickedUser || null;
+      }
+      _settingsPickedUser = null;
       state.cache = {};
       resetSimulationState();
       settingsPop.classList.add("hidden");
       const afterBoot = leagueChanged ? initBootstrap() : Promise.resolve();
       afterBoot
-        .then(() => loadTab(state.activeTab, true))
+        .then(() => {
+          _syncUserPrefsIfSignedIn();
+          return loadTab(state.activeTab, true);
+        })
         .then(() => showToast(`Settings applied (${state.simWorlds.toLocaleString()} simulation worlds).`))
         .catch((err) => {
           showErrorBanner(err.message, () => initBootstrap().then(() => loadTab(state.activeTab, true)));
           showToast(err.message, true);
         });
     });
+
+    const onbDialog = document.getElementById("onboarding-dialog");
+    const onbSleeperInput = document.getElementById("onb-sleeper-user");
+    const onbFindBtn = document.getElementById("onb-find-btn");
+    const onbLeaguesList = document.getElementById("onb-leagues-list");
+    const onbStatus = document.getElementById("onb-status");
+    const onbLeagueInput = document.getElementById("onb-league-id");
+    const onbUserInput = document.getElementById("onb-username");
+    const onbCloseBtn = document.getElementById("onb-close-btn");
+    const onbSaveBtn = document.getElementById("onb-save-btn");
+
+    if (onbDialog) {
+      onbDialog.addEventListener("close", () => {
+        onbDialog.returnValue = "";
+      });
+      if (!("closedBy" in HTMLDialogElement.prototype)) {
+        let pressedOutside = false;
+        const outside = (e) => {
+          const r = onbDialog.getBoundingClientRect();
+          return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+        };
+        onbDialog.addEventListener("pointerdown", (e) => { pressedOutside = outside(e); });
+        onbDialog.addEventListener("pointerup", (e) => {
+          if (pressedOutside && outside(e)) onbDialog.close("cancel");
+        });
+      }
+    }
+    if (onbCloseBtn && onbDialog) {
+      onbCloseBtn.addEventListener("click", () => onbDialog.close("cancel"));
+    }
+    function openOnboardingDialog() {
+      if (!onbDialog || IS_STATIC) return;
+      if (onbSleeperInput) onbSleeperInput.value = state.sleeperUsername || "";
+      if (onbLeagueInput) onbLeagueInput.value = state.leagueId || "";
+      if (onbUserInput) onbUserInput.value = state.user || "";
+      if (onbStatus) {
+        onbStatus.textContent = "";
+        onbStatus.classList.add("hidden");
+      }
+      if (onbLeaguesList) {
+        onbLeaguesList.replaceChildren();
+        onbLeaguesList.classList.add("hidden");
+      }
+      if (!onbDialog.open && typeof onbDialog.showModal === "function") {
+        onbDialog.showModal();
+      }
+    }
+    if (onbFindBtn && onbSleeperInput) {
+      const runOnbLookup = () => _lookupSleeperLeagues(
+        onbSleeperInput.value,
+        onbFindBtn,
+        onbLeaguesList,
+        onbStatus,
+        (lg, payload) => {
+          if (onbLeagueInput) onbLeagueInput.value = lg.league_id;
+          if (onbUserInput) onbUserInput.value = String(payload.display_name || payload.username || "").trim();
+          state.sleeperUsername = String(payload.username || onbSleeperInput.value || "").trim();
+        }
+      );
+      onbFindBtn.addEventListener("click", runOnbLookup);
+      onbSleeperInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          runOnbLookup();
+        }
+      });
+    }
+    if (onbSaveBtn && onbDialog) {
+      onbSaveBtn.addEventListener("click", async () => {
+        const lid = onbLeagueInput ? onbLeagueInput.value.trim() : "";
+        const handle = onbSleeperInput ? onbSleeperInput.value.trim() : "";
+        const mgr = onbUserInput ? onbUserInput.value.trim() : "";
+        if (!lid) {
+          if (onbStatus) {
+            onbStatus.textContent = "Pick a league above or enter a Sleeper League ID.";
+            onbStatus.classList.remove("hidden");
+          }
+          if (onbLeagueInput) onbLeagueInput.focus();
+          return;
+        }
+        onbSaveBtn.disabled = true;
+        try {
+          state.leagueId = lid;
+          state.user = mgr || null;
+          if (handle) state.sleeperUsername = handle;
+          state.cache = {};
+          resetSimulationState();
+          onbDialog.close("save");
+          await initBootstrap();
+          await _syncUserPrefsIfSignedIn();
+          await loadTab(state.activeTab, true);
+          showToast(`Connected ${state.user || "your team"} & saved to your account.`);
+        } catch (err) {
+          showErrorBanner(err.message, openOnboardingDialog);
+          showToast(err.message, true);
+        } finally {
+          onbSaveBtn.disabled = false;
+        }
+      });
+    }
+
+    function _renderAuthControls() {
+      const wrap = document.getElementById("auth-controls");
+      const signInBtn = document.getElementById("auth-signin-btn");
+      const userBtn = document.getElementById("auth-user-btn");
+      const avatarEl = document.getElementById("auth-avatar");
+      const userNameEl = document.getElementById("auth-user-name");
+      const popNameEl = document.getElementById("auth-pop-name");
+      const popEmailEl = document.getElementById("auth-pop-email");
+      if (!wrap || !signInBtn || !userBtn) return;
+
+      if (!window.LockInAuth || !window.LockInAuth.isEnabled()) {
+        wrap.classList.add("hidden");
+        return;
+      }
+      wrap.classList.remove("hidden");
+      const u = window.LockInAuth.getUser();
+      if (!u) {
+        signInBtn.classList.remove("hidden");
+        userBtn.classList.add("hidden");
+        const pop = document.getElementById("auth-menu-popover");
+        if (pop) {
+          pop.classList.remove(":popover-open");
+          try { if (typeof pop.hidePopover === "function" && pop.matches(":popover-open")) pop.hidePopover(); } catch (_) {}
+        }
+        return;
+      }
+      signInBtn.classList.add("hidden");
+      userBtn.classList.remove("hidden");
+      const shortName = (u.displayName || u.email || "Account").split(/\s+/)[0].slice(0, 16);
+      if (userNameEl) userNameEl.textContent = shortName;
+      if (popNameEl) popNameEl.textContent = u.displayName || "Signed in";
+      if (popEmailEl) popEmailEl.textContent = u.email || "";
+      if (avatarEl) {
+        avatarEl.textContent = "";
+        if (u.photoURL && /^https:\/\//i.test(u.photoURL)) {
+          const img = document.createElement("img");
+          img.src = u.photoURL;
+          img.alt = "";
+          img.referrerPolicy = "no-referrer";
+          avatarEl.appendChild(img);
+        } else {
+          avatarEl.textContent = shortName.charAt(0).toUpperCase() || "A";
+        }
+      }
+    }
+
+    async function _applySyncedUserPrefs() {
+      if (!window.LockInAuth || !window.LockInAuth.isSignedIn()) {
+        state.hasSavedPrefs = false;
+        return { loaded: false, changed: false };
+      }
+      try {
+        const prefs = await window.LockInAuth.loadUserPrefs();
+        if (!prefs) {
+          state.hasSavedPrefs = false;
+          return { loaded: false, changed: false };
+        }
+        state.hasSavedPrefs = true;
+        let changed = false;
+        if (prefs.leagueId && prefs.leagueId !== state.leagueId) {
+          state.leagueId = prefs.leagueId;
+          changed = true;
+        }
+        if (prefs.username && prefs.username !== state.user) {
+          state.user = prefs.username;
+          changed = true;
+        }
+        if (prefs.sleeperUsername && prefs.sleeperUsername !== state.sleeperUsername) {
+          state.sleeperUsername = prefs.sleeperUsername;
+        }
+        if (ALLOWED_SIM_WORLDS.includes(prefs.simWorlds) && prefs.simWorlds !== state.simWorlds) {
+          state.simWorlds = prefs.simWorlds;
+          state.simConfig = { ...state.simConfig, canonical_slot_sims: prefs.simWorlds };
+          changed = true;
+        }
+        return { loaded: true, changed };
+      } catch (err) {
+        console.warn("Failed to load synced preferences:", err);
+        return { loaded: false, changed: false };
+      }
+    }
+
+    const authSignInBtn = document.getElementById("auth-signin-btn");
+    const authSignOutBtn = document.getElementById("auth-signout-btn");
+    const authSetupLeagueBtn = document.getElementById("auth-setup-league-btn");
+    const authUserBtn = document.getElementById("auth-user-btn");
+    const authPop = document.getElementById("auth-menu-popover");
+    if (authPop && authUserBtn && !Object.hasOwn(HTMLElement.prototype, "popover")) {
+      authUserBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        authPop.classList.toggle(":popover-open");
+      });
+      document.addEventListener("click", (e) => {
+        if (!authPop.contains(e.target) && !authUserBtn.contains(e.target)) {
+          authPop.classList.remove(":popover-open");
+        }
+      });
+    }
+    if (authSetupLeagueBtn) {
+      authSetupLeagueBtn.addEventListener("click", () => {
+        if (authPop) {
+          authPop.classList.remove(":popover-open");
+          try { if (typeof authPop.hidePopover === "function" && authPop.matches(":popover-open")) authPop.hidePopover(); } catch (_) {}
+        }
+        openOnboardingDialog();
+      });
+    }
+    if (authSignInBtn) {
+      authSignInBtn.addEventListener("click", async () => {
+        await _requireSignInForAction("sync your locks & settings");
+      });
+    }
+    if (authSignOutBtn) {
+      authSignOutBtn.addEventListener("click", async () => {
+        if (window.LockInAuth) {
+          await window.LockInAuth.signOut();
+        }
+        state.hasSavedPrefs = false;
+        state.onboardingPrompted = false;
+        if (authPop) {
+          authPop.classList.remove(":popover-open");
+          try { if (typeof authPop.hidePopover === "function" && authPop.matches(":popover-open")) authPop.hidePopover(); } catch (_) {}
+        }
+        showToast("Signed out.");
+      });
+    }
 
     if (IS_STATIC) {
       try {
@@ -5634,11 +6513,12 @@
         window.open(actionsUrl, "_blank", "noopener");
         return;
       }
+      if (!(await _requireSignInForAction("refresh live data"))) return;
       const btn = document.getElementById("refresh-btn");
       btn.disabled = true;
       btn.innerHTML = `<span class="btn-ic">⏳</span><span class="btn-lbl">Syncing...</span>`;
       try {
-        await apiPost(`/api/refresh?${qs({ league_id: state.leagueId })}`, {}, { timeoutMs: 90000 });
+        await apiPost(`/api/refresh?${qs({ league_id: state.leagueId })}`, {}, { timeoutMs: 180000 });
         state.cache = {};
         resetSimulationState();
         await initBootstrap();
@@ -5653,9 +6533,48 @@
       }
     });
 
+    let shouldPromptOnboarding = false;
+    if (!IS_STATIC && window.LockInAuth) {
+      await window.LockInAuth.init();
+      _renderAuthControls();
+      if (window.LockInAuth.isSignedIn()) {
+        const initPrefs = await _applySyncedUserPrefs();
+        if (!initPrefs.loaded && !state.onboardingPrompted) {
+          shouldPromptOnboarding = true;
+        }
+      }
+      window.LockInAuth.onChange(async (_user, meta) => {
+        _renderAuthControls();
+        if (!meta || !meta.changed) return;
+        let prefRes = { loaded: false, changed: false };
+        if (window.LockInAuth.isSignedIn()) {
+          prefRes = await _applySyncedUserPrefs();
+        } else {
+          state.hasSavedPrefs = false;
+          state.onboardingPrompted = false;
+        }
+        invalidateLockDependentCaches();
+        resetSimulationState();
+        try {
+          await initBootstrap();
+          await loadTab(state.activeTab, true);
+          if (window.LockInAuth.isSignedIn() && !prefRes.loaded && !state.onboardingPrompted) {
+            state.onboardingPrompted = true;
+            openOnboardingDialog();
+          }
+        } catch (err) {
+          showErrorBanner(err.message, () => loadTab(state.activeTab, true));
+        }
+      });
+    }
+
     try {
       await initBootstrap();
       await loadGameDay(false);
+      if (shouldPromptOnboarding) {
+        state.onboardingPrompted = true;
+        openOnboardingDialog();
+      }
     } catch (err) {
       showErrorBanner(err.message, boot);
       showToast(err.message, true);
