@@ -117,6 +117,8 @@
     txt.textContent = msg;
     const prevLink = banner.querySelector("#error-link-btn");
     if (prevLink) prevLink.remove();
+    const prevFastRetry = banner.querySelector("#error-fast-retry-btn");
+    if (prevFastRetry) prevFastRetry.remove();
     if (linkOpts && linkOpts.href && actionsEl) {
       const a = document.createElement("a");
       a.id = "error-link-btn";
@@ -126,6 +128,34 @@
       a.rel = "noopener noreferrer";
       a.textContent = String(linkOpts.label || "Open in Browser to Sign In");
       actionsEl.insertBefore(a, actionsEl.firstChild);
+    }
+    const isTimeoutOrNet = /timed out|took longer|connection|cannot reach|http 50[0234]|http 429/i.test(String(msg || ""));
+    if (_lastRetryFn && !IS_STATIC && state.simWorlds > 1500 && isTimeoutOrNet && actionsEl) {
+      const fastBtn = document.createElement("button");
+      fastBtn.id = "error-fast-retry-btn";
+      fastBtn.type = "button";
+      fastBtn.className = "btn btn-sm btn-ghost";
+      fastBtn.textContent = "Retry at 1,500 worlds";
+      fastBtn.addEventListener("click", () => {
+        const fn = _lastRetryFn;
+        state.simWorlds = 1500;
+        state.simConfig = { ...state.simConfig, canonical_slot_sims: 1500 };
+        const simSel = document.getElementById("sim-worlds-select");
+        if (simSel) simSel.value = "1500";
+        try { localStorage.setItem("sleeper_lockin:sim_worlds", "1500"); } catch (_) {}
+        if (window.LockInAuth && window.LockInAuth.isSignedIn()) {
+          window.LockInAuth.saveUserPrefs({
+            leagueId: state.leagueId,
+            username: state.user || "",
+            simWorlds: 1500,
+          }).catch(() => {});
+        }
+        state.cache = {};
+        clearErrorBanner();
+        showToast("Switched to 1,500 simulation worlds for faster response.");
+        if (typeof fn === "function") fn();
+      });
+      actionsEl.insertBefore(fastBtn, retryBtn || actionsEl.firstChild);
     }
     if (retryBtn) retryBtn.classList.toggle("hidden", !_lastRetryFn);
     banner.classList.remove("hidden");
@@ -137,6 +167,8 @@
       banner.classList.add("hidden");
       const prevLink = banner.querySelector("#error-link-btn");
       if (prevLink) prevLink.remove();
+      const prevFastRetry = banner.querySelector("#error-fast-retry-btn");
+      if (prevFastRetry) prevFastRetry.remove();
     }
     _lastRetryFn = null;
   }
@@ -169,18 +201,25 @@
 
   function friendlyErrorMessage(err) {
     if (!err) return "Unknown error occurred.";
-    if (err.name === "AbortError") {
-      return "Request timed out while waiting for analytics computation. Try Retry in a moment.";
+    const cause = err.cause || null;
+    const errName = (err && err.name) || "";
+    const causeName = (cause && cause.name) || "";
+    if (errName === "TimeoutError" || errName === "AbortError" || causeName === "TimeoutError" || causeName === "AbortError") {
+      return "Analytics computation took longer than expected and timed out. Completed runs are cached on the server, so Retry is often instant.";
     }
-    const raw = String(err.message || err);
-    if (err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(raw)) {
+    const raw = String((cause && cause.message) || err.message || err);
+    if (
+      err instanceof TypeError ||
+      cause instanceof TypeError ||
+      /failed to fetch|networkerror|load failed/i.test(raw)
+    ) {
       const host = String(window.location.hostname || "").toLowerCase();
       if (host === "localhost" || host === "127.0.0.1") {
         return "Cannot reach local server (http://127.0.0.1:8050). Make sure `.venv\\Scripts\\sleeper-lockin.exe serve` is running, then click Retry.";
       }
-      return "Cannot reach the analytics server. Check your connection and click Retry.";
+      return "Connection dropped while waiting for the analytics server (common if your phone locked or switched tabs). Completed results are cached, so click Retry for an instant load.";
     }
-    return raw;
+    return String(err.message || err);
   }
 
   async function _parseFetchError(res) {
@@ -307,6 +346,8 @@
   let _progressActiveId = 0;
   let _progressTimer = null;
   let _progressHideTimer = null;
+  let _progressOverrideStage = null;
+  let _perfScale = 1.0;
 
   function _profileKeyFromUrl(url) {
     const u = String(url || "");
@@ -324,13 +365,37 @@
     return null;
   }
 
-  function _simEstMs(profileKey, worlds = state.simWorlds) {
+  function _baseSimEstMs(profileKey, worlds = state.simWorlds) {
     const prof = ACTION_PROFILES[profileKey];
     const baseMs = (prof && prof.estMs) || 4000;
     if (["matchup", "lock", "simulate", "league_matchups", "guide", "waivers"].includes(profileKey)) {
       return Math.max(1500, Math.round(baseMs * (Number(worlds || 1500) / 1500)));
     }
     return baseMs;
+  }
+
+  function _simEstMs(profileKey, worlds = state.simWorlds) {
+    return Math.max(1500, Math.round(_baseSimEstMs(profileKey, worlds) * _perfScale));
+  }
+
+  function _recordLatency(profileKey, elapsedMs) {
+    if (!profileKey || !["matchup", "lock", "simulate", "league_matchups", "guide", "waivers"].includes(profileKey)) {
+      return;
+    }
+    // Skip fast cache hits so EMA tracks real server compute speed
+    if (elapsedMs <= 1500) return;
+    const base = _baseSimEstMs(profileKey, state.simWorlds);
+    const ratio = Math.max(0.5, Math.min(4.0, elapsedMs / Math.max(1000, base)));
+    _perfScale = Math.max(0.5, Math.min(4.0, _perfScale * 0.6 + ratio * 0.4));
+  }
+
+  function setActionProgressStage(token, msg) {
+    if (!token || _progressActiveId !== token) return;
+    _progressOverrideStage = msg ? String(msg) : null;
+    const stageEl = document.getElementById("ap-stage");
+    if (stageEl && _progressOverrideStage) {
+      stageEl.textContent = _progressOverrideStage;
+    }
   }
 
   function _simCounterText(profileKey, pct, isFinal = false) {
@@ -382,6 +447,7 @@
 
     const token = ++_progressSeq;
     _progressActiveId = token;
+    _progressOverrideStage = null;
     bar.dataset.profileKey = profileKey;
     const startMs = performance.now();
     const estMs = Math.max(1200, _simEstMs(profileKey, state.simWorlds));
@@ -405,7 +471,7 @@
       const pct = Math.min(94, Math.max(6, Math.round(95 * (1 - Math.exp(-elapsed / (estMs * 0.48))))));
       const remSec = Math.max(0.2, (estMs - elapsed) / 1000);
       const stIdx = Math.min(stages.length - 1, Math.floor((pct / 95) * stages.length));
-      if (stageEl) stageEl.textContent = stages[stIdx];
+      if (stageEl) stageEl.textContent = _progressOverrideStage || stages[stIdx];
       if (simsEl) {
         const sTxt = _simCounterText(profileKey, pct, false);
         simsEl.textContent = sTxt;
@@ -423,6 +489,7 @@
   function finishActionProgress(token, isErr = false) {
     if (!token || _progressActiveId !== token) return;
     if (_progressTimer) { clearInterval(_progressTimer); _progressTimer = null; }
+    _progressOverrideStage = null;
     const bar = document.getElementById("global-progress-bar");
     const stageEl = document.getElementById("ap-stage");
     const simsEl = document.getElementById("ap-sims");
@@ -657,30 +724,152 @@
     };
   }
 
-  async function apiGet(url, opts = {}) {
-    const timeoutMs = opts.timeoutMs ?? Math.max(90000, _simEstMs(opts.progressKey ?? _profileKeyFromUrl(url), state.simWorlds) * 3);
+  function _makeTimeoutSignal(ms) {
+    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+      return { signal: AbortSignal.timeout(ms), cleanup: () => {} };
+    }
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    const pKey = opts.progressKey ?? _profileKeyFromUrl(url);
-    const pTok = startActionProgress(pKey);
-    let hadErr = false;
-    try {
-      const targetUrl = IS_STATIC ? (resolveStaticDataUrl(url) || url) : url;
-      const authHeaders = IS_STATIC ? {} : await _getAuthHeaders();
-      const res = await fetch(targetUrl, {
-        headers: authHeaders,
-        signal: ctrl.signal,
+    const timer = setTimeout(() => {
+      const err = new Error("Request timed out");
+      err.name = "TimeoutError";
+      ctrl.abort(err);
+    }, ms);
+    return { signal: ctrl.signal, cleanup: () => clearTimeout(timer) };
+  }
+
+  function _computeTimeoutMs(_url, pKey, opts = {}) {
+    if (opts.timeoutMs) return opts.timeoutMs;
+    if (["matchup", "lock", "simulate", "league_matchups", "guide", "waivers"].includes(pKey)) {
+      return Math.min(270000, Math.max(120000, Math.round(_simEstMs(pKey, state.simWorlds) * 4 + 45000)));
+    }
+    if (["backtest", "refresh", "rankings", "history", "trade", "draft"].includes(pKey)) {
+      return 180000;
+    }
+    return 90000;
+  }
+
+  async function _waitForVisibleAndDelay(delayMs) {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      await new Promise((resolve) => {
+        const onVis = () => {
+          if (document.visibilityState === "visible") {
+            document.removeEventListener("visibilitychange", onVis);
+            resolve();
+          }
+        };
+        document.addEventListener("visibilitychange", onVis);
       });
-      if (!res.ok) throw new Error(await _parseFetchError(res));
-      clearErrorBanner();
-      return await res.json();
+    }
+    if (delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+
+  function _isIdempotentEndpoint(method, url) {
+    const m = String(method || "GET").toUpperCase();
+    if (m === "GET") return true;
+    if (m !== "POST") return false;
+    try {
+      const path = new URL(String(url || ""), window.location.origin).pathname;
+      return path === "/api/matchup" || path === "/api/guide" || path === "/api/trade/evaluate";
+    } catch (_) {
+      const u = String(url || "");
+      return u.includes("/api/matchup") || u.includes("/api/guide") || u.includes("/api/trade/evaluate");
+    }
+  }
+
+  function _isTransientError(err, status = null) {
+    if (status !== null && status !== undefined) {
+      return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+    }
+    if (!err) return false;
+    if (err.httpStatus !== undefined && err.httpStatus !== null) {
+      return _isTransientError(null, err.httpStatus);
+    }
+    const name = String(err.name || "");
+    if (name === "TimeoutError" || name === "AbortError") return true;
+    const raw = String(err.message || err);
+    return err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(raw);
+  }
+
+  async function _fetchJsonWithRetry(method, url, body, opts = {}) {
+    const pKey = opts.progressKey ?? _profileKeyFromUrl(url);
+    const timeoutMs = _computeTimeoutMs(url, pKey, opts);
+    const maxRetries = (opts.noRetry || IS_STATIC || !_isIdempotentEndpoint(method, url))
+      ? 0
+      : (opts.maxRetries ?? 2);
+    const startedAt = performance.now();
+    const totalBudgetMs = Math.min(285000, timeoutMs + 60000);
+    const deadline = startedAt + totalBudgetMs;
+    const pTok = startActionProgress(pKey);
+    const targetUrl = IS_STATIC ? (resolveStaticDataUrl(url) || url) : url;
+    let hadErr = false;
+    let lastErr = null;
+    try {
+      if (IS_STATIC && method !== "GET" && !resolveStaticDataUrl(url)) {
+        throw new Error("This action requires the live local server (`sleeper-lockin serve`).");
+      }
+      for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        const remaining = deadline - performance.now();
+        if (attempt > 0 && remaining < 4000) break;
+        const attemptTimeoutMs = attempt === 0
+          ? timeoutMs
+          : Math.max(4000, Math.min(timeoutMs, Math.floor(remaining)));
+        const { signal, cleanup } = _makeTimeoutSignal(attemptTimeoutMs);
+        try {
+          const authHeaders = IS_STATIC ? {} : await _getAuthHeaders();
+          const fetchOpts = { headers: { ...authHeaders }, signal };
+          if (method !== "GET") {
+            fetchOpts.method = method;
+            fetchOpts.headers["Content-Type"] = "application/json";
+            fetchOpts.body = JSON.stringify(body || {});
+          }
+          const res = await fetch(targetUrl, fetchOpts);
+          if (!res.ok) {
+            const errMsg = await _parseFetchError(res);
+            const httpErr = new Error(errMsg);
+            httpErr.httpStatus = res.status;
+            throw httpErr;
+          }
+          const data = await res.json();
+          if (!IS_STATIC) _recordLatency(pKey, performance.now() - startedAt);
+          clearErrorBanner();
+          return data;
+        } catch (err) {
+          lastErr = err;
+          const canRetry = attempt < maxRetries && _isTransientError(err, err && err.httpStatus);
+          if (!canRetry) break;
+          const isHidden = typeof document !== "undefined" && document.visibilityState === "hidden";
+          if (isHidden) {
+            setActionProgressStage(pTok, "Paused while tab is in background — will resume automatically...");
+          } else if (err && (err.httpStatus === 429 || err.httpStatus >= 500)) {
+            setActionProgressStage(pTok, "Server warming up — retrying automatically...");
+          } else if (err && (err.name === "TimeoutError" || err.name === "AbortError")) {
+            setActionProgressStage(pTok, "Checking server cache for completed result...");
+          } else {
+            setActionProgressStage(pTok, "Reconnecting & checking server cache...");
+          }
+          const backoffMs = attempt === 0 ? 1500 : 3500;
+          await _waitForVisibleAndDelay(backoffMs);
+          if (performance.now() >= deadline - 4000) break;
+          setActionProgressStage(pTok, "Retrying request (cached results return instantly)...");
+        } finally {
+          cleanup();
+        }
+      }
+      hadErr = true;
+      throw new Error(friendlyErrorMessage(lastErr), { cause: lastErr });
     } catch (err) {
       hadErr = true;
-      throw new Error(friendlyErrorMessage(err));
+      if (err && err.cause) throw err;
+      throw new Error(friendlyErrorMessage(err), { cause: err });
     } finally {
-      clearTimeout(timer);
       finishActionProgress(pTok, hadErr);
     }
+  }
+
+  async function apiGet(url, opts = {}) {
+    return _fetchJsonWithRetry("GET", url, null, opts);
   }
 
   async function apiPost(url, body, opts = {}) {
@@ -694,38 +883,7 @@
       clearErrorBanner();
       return evaluateTradeStatic(body || {}, rosData);
     }
-    const timeoutMs = opts.timeoutMs ?? Math.max(90000, _simEstMs(opts.progressKey ?? _profileKeyFromUrl(url), state.simWorlds) * 3);
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-    const pKey = opts.progressKey ?? _profileKeyFromUrl(url);
-    const pTok = startActionProgress(pKey);
-    let hadErr = false;
-    try {
-      if (IS_STATIC) {
-        const staticUrl = resolveStaticDataUrl(url);
-        if (!staticUrl) throw new Error("This action requires the live local server (`sleeper-lockin serve`).");
-        const res = await fetch(staticUrl, { signal: ctrl.signal });
-        if (!res.ok) throw new Error(await _parseFetchError(res));
-        clearErrorBanner();
-        return await res.json();
-      }
-      const authHeaders = await _getAuthHeaders();
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders },
-        body: JSON.stringify(body || {}),
-        signal: ctrl.signal,
-      });
-      if (!res.ok) throw new Error(await _parseFetchError(res));
-      clearErrorBanner();
-      return await res.json();
-    } catch (err) {
-      hadErr = true;
-      throw new Error(friendlyErrorMessage(err));
-    } finally {
-      clearTimeout(timer);
-      finishActionProgress(pTok, hadErr);
-    }
+    return _fetchJsonWithRetry("POST", url, body, opts);
   }
 
   const METHODOLOGIES = {
@@ -5947,7 +6105,7 @@
       btn.disabled = true;
       btn.innerHTML = `<span class="btn-ic">⏳</span><span class="btn-lbl">Syncing...</span>`;
       try {
-        await apiPost(`/api/refresh?${qs({ league_id: state.leagueId })}`, {}, { timeoutMs: 90000 });
+        await apiPost(`/api/refresh?${qs({ league_id: state.leagueId })}`, {}, { timeoutMs: 180000 });
         state.cache = {};
         resetSimulationState();
         await initBootstrap();

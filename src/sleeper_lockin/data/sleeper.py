@@ -372,13 +372,43 @@ class SleeperClient:
             out[pid] = games_sorted
         return out
 
+    _SLEEPER_PLAYER_FIELDS = (
+        "full_name",
+        "first_name",
+        "last_name",
+        "team",
+        "fantasy_positions",
+        "position",
+        "injury_status",
+        "status",
+        "age",
+        "birth_date",
+        "years_exp",
+        "height",
+        "weight",
+        "injury_body_part",
+        "injury_notes",
+    )
+
     def get_players_raw(self, cache_ttl_hours: float = 24.0) -> dict[str, dict[str, Any]]:
         cache_path = (self.cache_dir / "sleeper_players.json") if self.cache_dir else None
         if cache_path and cache_path.exists():
             age_hours = (time.time() - cache_path.stat().st_mtime) / 3600.0
             if age_hours < cache_ttl_hours:
                 return json.loads(cache_path.read_text(encoding="utf-8"))
-        data = self._get_json("players/nba")
+        raw = self._get_json("players/nba")
+        if isinstance(raw, dict):
+            data = {
+                str(pid): {
+                    k: v
+                    for k, v in p.items()
+                    if k in self._SLEEPER_PLAYER_FIELDS and v is not None
+                }
+                for pid, p in raw.items()
+                if isinstance(p, dict)
+            }
+        else:
+            data = {}
         if cache_path:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             cache_path.write_text(json.dumps(data), encoding="utf-8")

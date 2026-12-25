@@ -37,7 +37,10 @@ def load_combined_game_logs(cfg: SuiteConfig) -> pd.DataFrame:
     frames: list[pd.DataFrame] = []
     for p in (cfg.game_logs_25_26_path, cfg.game_logs_26_27_path):
         if p.exists():
-            df = pd.read_parquet(p)
+            try:
+                df = pd.read_parquet(p, use_threads=False)
+            except TypeError:
+                df = pd.read_parquet(p)
             df["game_date"] = pd.to_datetime(df["game_date"])
             frames.append(df)
     if not frames:

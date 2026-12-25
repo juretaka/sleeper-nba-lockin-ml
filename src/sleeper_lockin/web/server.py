@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import ctypes
+import gc
 import html
 import json
 import math
+import os
+import sys
 import threading
 import time
 from contextvars import ContextVar
@@ -14,7 +18,7 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -53,7 +57,32 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 PLOTLY_CDN_URL = "https://cdn.plot.ly/plotly-2.35.2.min.js"
 
 _CACHE_LOCK = threading.Lock()
+_CLOUD_COMPUTE_LOCK = threading.RLock()
 _CACHE_STORE: dict[tuple[Any, ...], tuple[float, Any]] = {}
+_CACHE_PREFIX_LIMITS: dict[str, int] = {
+    "model": 1,
+    "logs": 1,
+    "snapshot_bundle": 2,
+    "matchup_obj": 2,
+    "league_matchups": 2,
+    "waivers": 2,
+    "ros": 2,
+    "rankings": 2,
+    "draft_adp": 2,
+    "manager_hist_raw": 2,
+}
+_HEAVY_CACHE_PREFIXES: frozenset[str] = frozenset(
+    {
+        "matchup_obj",
+        "league_matchups",
+        "waivers",
+        "ros",
+        "rankings",
+        "manager_hist_raw",
+        "draft_adp",
+    }
+)
+_LIBC_HANDLE: Any = None
 _LOCK_STORE_GUARD = threading.Lock()
 _LOCK_STORES: dict[Path, LockStateStore] = {}
 _FS_CLIENT_LOCK = threading.Lock()
@@ -65,6 +94,25 @@ _CURRENT_AUTH_USER: ContextVar[AuthUser | None] = ContextVar("sleeper_auth_user"
 _AUTH_TOKEN_ERROR: ContextVar[bool] = ContextVar("sleeper_auth_token_error", default=False)
 _CURRENT_FB_CFG: ContextVar[FirebaseRuntimeConfig | None] = ContextVar("sleeper_fb_cfg", default=None)
 _CURRENT_FS_CLIENT: ContextVar[Any] = ContextVar("sleeper_fs_client", default=None)
+
+
+def _trim_memory() -> None:
+    """Release unreferenced Python, PyArrow, and glibc heap memory back to the OS."""
+    gc.collect()
+    pa_mod = sys.modules.get("pyarrow")
+    if pa_mod is not None:
+        try:
+            pa_mod.default_memory_pool().release_unused()
+        except Exception:
+            pass
+    if sys.platform.startswith("linux"):
+        global _LIBC_HANDLE
+        try:
+            if _LIBC_HANDLE is None:
+                _LIBC_HANDLE = ctypes.CDLL("libc.so.6")
+            _LIBC_HANDLE.malloc_trim(0)
+        except Exception:
+            pass
 
 
 def _get_firestore_client_singleton(project_id: str, database_id: str | None) -> Any:
@@ -119,6 +167,7 @@ def clear_caches() -> None:
                 _CACHE_STORE.pop(k, None)
     with _FS_WEEK_CACHE_LOCK:
         _FS_WEEK_CACHE.clear()
+    _trim_memory()
 
 
 def _invalidate_prefix(prefix: str) -> None:
@@ -129,15 +178,50 @@ def _invalidate_prefix(prefix: str) -> None:
 
 
 def _cached(key: tuple[Any, ...], ttl_sec: float, fn) -> Any:
-    """Thread-safe TTL cache helper."""
+    """Thread-safe bounded LRU+TTL cache helper with cloud compute serialization."""
+    prefix = str(key[0]) if key else ""
     now = time.monotonic()
     with _CACHE_LOCK:
         hit = _CACHE_STORE.get(key)
         if hit is not None and (now - hit[0]) < ttl_sec:
+            _CACHE_STORE.pop(key)
+            _CACHE_STORE[key] = hit
             return hit[1]
-    val = fn()
-    with _CACHE_LOCK:
-        _CACHE_STORE[key] = (time.monotonic(), val)
+
+    serialize = bool(os.getenv("K_SERVICE")) and prefix in _HEAVY_CACHE_PREFIXES
+    lock_ctx = _CLOUD_COMPUTE_LOCK if serialize else None
+    if lock_ctx is not None:
+        lock_ctx.acquire()
+    evicted = False
+    try:
+        if serialize:
+            now2 = time.monotonic()
+            with _CACHE_LOCK:
+                hit2 = _CACHE_STORE.get(key)
+                if hit2 is not None and (now2 - hit2[0]) < ttl_sec:
+                    _CACHE_STORE.pop(key)
+                    _CACHE_STORE[key] = hit2
+                    return hit2[1]
+        val = fn()
+        now_store = time.monotonic()
+        max_items = _CACHE_PREFIX_LIMITS.get(prefix, 4)
+        with _CACHE_LOCK:
+            for k_old, (ts_old, _) in list(_CACHE_STORE.items()):
+                if k_old[0] == key[0] and (now_store - ts_old) >= ttl_sec:
+                    _CACHE_STORE.pop(k_old, None)
+                    evicted = True
+            _CACHE_STORE.pop(key, None)
+            _CACHE_STORE[key] = (now_store, val)
+            same_prefix = [k_old for k_old in _CACHE_STORE if k_old[0] == key[0]]
+            while len(same_prefix) > max_items:
+                drop_k = same_prefix.pop(0)
+                _CACHE_STORE.pop(drop_k, None)
+                evicted = True
+    finally:
+        if lock_ctx is not None:
+            lock_ctx.release()
+    if evicted or prefix in _HEAVY_CACHE_PREFIXES:
+        _trim_memory()
     return val
 
 
@@ -823,6 +907,21 @@ def create_app(
         if not idx.exists():
             raise HTTPException(status_code=404, detail="Frontend assets missing.")
         return FileResponse(idx)
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon():
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+            '<circle cx="32" cy="32" r="28" fill="#f97316" stroke="#1e293b" stroke-width="4"/>'
+            '<path d="M4 32h56M32 4v56M12 12c10 10 10 30 0 40M52 12c-10 10-10 30 0 40" '
+            'fill="none" stroke="#1e293b" stroke-width="3.5"/>'
+            "</svg>"
+        )
+        return Response(
+            content=svg,
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
 
     @app.get("/api/health")
     def health():
@@ -1535,8 +1634,8 @@ def create_app(
         }
         lock_fp = json.dumps({"l": locks_by_roster, "s": slots_by_roster, "sc": scores_by_roster}, sort_keys=True)
 
-        def _compute_all():
-            return analyze_league_week(
+        def _build_payload():
+            lw = analyze_league_week(
                 snapshot=snap,
                 history_df=raw_df,
                 week_schedule_df=wk_sched,
@@ -1548,194 +1647,198 @@ def create_app(
                 seed=cfg.seed,
                 slot_sims=eff_slot_sims,
             )
+            team_res_map = lw["teams"]
+            pw_probs = lw["pairwise_win_prob"]
+            allplay_map = lw["allplay_win_pct"]
 
-        lw = _cached(("league_matchups", snap.league_id, snap.week, eff_slot_sims, lock_fp), 600.0, _compute_all)
-        team_res_map = lw["teams"]
-        pw_probs = lw["pairwise_win_prob"]
-        allplay_map = lw["allplay_win_pct"]
+            teams_payload: dict[str, dict[str, Any]] = {}
+            opp_name_by_rid: dict[int, str] = {}
+            h2h_pct_by_rid: dict[int, float | None] = {}
+            for mu in lw["matchups"]:
+                ra, rb = int(mu["team_a_id"]), int(mu["team_b_id"])
+                opp_name_by_rid[ra] = snap.teams[rb].display_name
+                opp_name_by_rid[rb] = snap.teams[ra].display_name
+                h2h_pct_by_rid[ra] = round(float(mu["win_prob_a"]) * 100.0, 1)
+                h2h_pct_by_rid[rb] = round((1.0 - float(mu["win_prob_a"])) * 100.0, 1)
 
-        teams_payload: dict[str, dict[str, Any]] = {}
-        opp_name_by_rid: dict[int, str] = {}
-        h2h_pct_by_rid: dict[int, float | None] = {}
-        for mu in lw["matchups"]:
-            ra, rb = int(mu["team_a_id"]), int(mu["team_b_id"])
-            opp_name_by_rid[ra] = snap.teams[rb].display_name
-            opp_name_by_rid[rb] = snap.teams[ra].display_name
-            h2h_pct_by_rid[ra] = round(float(mu["win_prob_a"]) * 100.0, 1)
-            h2h_pct_by_rid[rb] = round((1.0 - float(mu["win_prob_a"])) * 100.0, 1)
-
-        for rid, t in snap.teams.items():
-            res = team_res_map[rid]
-            saved_map = locks_by_roster.get(str(rid), {})
-            ordered_pids = list(
-                dict.fromkeys(
-                    list(res["starter_ids"])
-                    + [
-                        pid
-                        for pid in res["bench_ids"]
-                        if res["plans"][pid].sleeper_score > 0
-                        or bool(saved_map.get(pid) is True)
-                        or len(res["plans"][pid].remaining_games) > 0
-                    ]
+            for rid, t in snap.teams.items():
+                res = team_res_map[rid]
+                saved_map = locks_by_roster.get(str(rid), {})
+                ordered_pids = list(
+                    dict.fromkeys(
+                        list(res["starter_ids"])
+                        + [
+                            pid
+                            for pid in res["bench_ids"]
+                            if res["plans"][pid].sleeper_score > 0
+                            or bool(saved_map.get(pid) is True)
+                            or len(res["plans"][pid].remaining_games) > 0
+                        ]
+                    )
                 )
-            )
-            roster_rows: list[dict[str, Any]] = []
-            locked_cnt = 0
-            rem_games_cnt = 0
-            for pid in ordered_pids:
-                p = res["plans"][pid]
-                auto_locked = p.status in {"FINAL", "LOCKED_EARLIER"}
-                saved_locked = bool(saved_map.get(pid) is True)
-                is_locked = bool(auto_locked or saved_locked)
-                if pid in res["starter_ids"]:
-                    if is_locked:
-                        locked_cnt += 1
+                roster_rows: list[dict[str, Any]] = []
+                locked_cnt = 0
+                rem_games_cnt = 0
+                for pid in ordered_pids:
+                    p = res["plans"][pid]
+                    auto_locked = p.status in {"FINAL", "LOCKED_EARLIER"}
+                    saved_locked = bool(saved_map.get(pid) is True)
+                    is_locked = bool(auto_locked or saved_locked)
+                    if pid in res["starter_ids"]:
+                        if is_locked:
+                            locked_cnt += 1
+                        else:
+                            rem_games_cnt += len(p.remaining_games)
+
+                    if auto_locked:
+                        lock_src = "AUTO"
+                    elif saved_locked:
+                        lock_src = "SAVED"
+                    elif not p.can_lock_prior:
+                        lock_src = "NEW ADD" if (p.lock_ineligible_reason and "New Pickup" in p.lock_ineligible_reason) else "BENCH"
+                    elif p.status == "WEEK_DONE":
+                        lock_src = "DONE"
+                    elif p.status == "OUT":
+                        lock_src = "OUT"
+                    elif p.status == "PLAYED_OPEN":
+                        lock_src = "OPEN"
                     else:
-                        rem_games_cnt += len(p.remaining_games)
+                        lock_src = "UPCOMING"
 
-                if auto_locked:
-                    lock_src = "AUTO"
-                elif saved_locked:
-                    lock_src = "SAVED"
-                elif not p.can_lock_prior:
-                    lock_src = "NEW ADD" if (p.lock_ineligible_reason and "New Pickup" in p.lock_ineligible_reason) else "BENCH"
-                elif p.status == "WEEK_DONE":
-                    lock_src = "DONE"
-                elif p.status == "OUT":
-                    lock_src = "OUT"
-                elif p.status == "PLAYED_OPEN":
-                    lock_src = "OPEN"
+                    if not p.can_lock_prior and not saved_locked:
+                        cur_val = None
+                    else:
+                        has_score = (p.sleeper_score > 0) or (p.status in {"PLAYED_OPEN", "LOCKED_USER", "LOCKED_EARLIER", "WEEK_DONE", "FINAL"})
+                        cur_val = round(float(p.sleeper_score), 1) if has_score else None
+
+                    sched_meta = _player_schedule_metrics(p, is_locked)
+                    roster_rows.append(
+                        {
+                            "player_id": pid,
+                            "slot": p.slot,
+                            "lock_source": lock_src,
+                            "status": p.status,
+                            "player_name": p.player_name,
+                            "team": p.team,
+                            "injury": p.injury_status or "Healthy",
+                            "current_score": cur_val,
+                            "ev_total": round(float(p.ev_total), 1),
+                            "ev_range": sched_meta["ev_range"],
+                            "ev_cutoff": round(float(p.ev_cutoff_next), 1) if p.ev_cutoff_next is not None else None,
+                            "rem_games": len(p.remaining_games),
+                            "rem_schedule": sched_meta["rem_schedule"],
+                            "rem_schedule_tooltip": sched_meta["rem_schedule_tooltip"],
+                            "rem_games_detail": sched_meta["rem_games_detail"],
+                        }
+                    )
+
+                teams_payload[str(rid)] = {
+                    "roster_id": rid,
+                    "display_name": t.display_name,
+                    "wins": t.wins,
+                    "losses": t.losses,
+                    "record": f"{t.wins}-{t.losses}",
+                    "matchup_id": t.matchup_id,
+                    "mean": round(float(res["mean"]), 1),
+                    "sd": round(float(res["sd"]), 1),
+                    "p10": round(float(res["p10"]), 1),
+                    "p90": round(float(res["p90"]), 1),
+                    "locked_count": locked_cnt,
+                    "rem_games": rem_games_cnt,
+                    "draws_sample": _sample_draws(_canonical_eval_draws(res), max_points=600),
+                    "roster_rows": roster_rows,
+                }
+
+            def _team_summary(rid: int) -> dict[str, Any]:
+                tp = teams_payload[str(rid)]
+                return {k: v for k, v in tp.items() if k not in {"roster_rows", "draws_sample"}}
+
+            matchups_out: list[dict[str, Any]] = []
+            for mu in lw["matchups"]:
+                ra, rb = int(mu["team_a_id"]), int(mu["team_b_id"])
+                is_mine = my_team.roster_id in (ra, rb)
+                if ra == my_team.roster_id:
+                    ta, tb = ra, rb
+                    wp_a = float(mu["win_prob_a"])
+                    wp_lo = float(mu["win_prob_low_a"])
+                    wp_hi = float(mu["win_prob_high_a"])
+                    m_mean = float(mu["margin_mean"])
+                elif rb == my_team.roster_id:
+                    ta, tb = rb, ra
+                    wp_a = 1.0 - float(mu["win_prob_a"])
+                    wp_lo = 1.0 - float(mu["win_prob_high_a"])
+                    wp_hi = 1.0 - float(mu["win_prob_low_a"])
+                    m_mean = -float(mu["margin_mean"])
                 else:
-                    lock_src = "UPCOMING"
-
-                if not p.can_lock_prior and not saved_locked:
-                    cur_val = None
-                else:
-                    has_score = (p.sleeper_score > 0) or (p.status in {"PLAYED_OPEN", "LOCKED_USER", "LOCKED_EARLIER", "WEEK_DONE", "FINAL"})
-                    cur_val = round(float(p.sleeper_score), 1) if has_score else None
-
-                sched_meta = _player_schedule_metrics(p, is_locked)
-                roster_rows.append(
+                    ta, tb = ra, rb
+                    wp_a = float(mu["win_prob_a"])
+                    wp_lo = float(mu["win_prob_low_a"])
+                    wp_hi = float(mu["win_prob_high_a"])
+                    m_mean = float(mu["margin_mean"])
+                traj = compute_weekly_win_trajectory(
+                    my_res=lw["teams"][ta],
+                    opp_res=lw["teams"][tb],
+                    history_df=raw_df,
+                    week_schedule_df=wk_sched,
+                    scoring=snap.scoring_settings,
+                    team_a_name=snap.teams[ta].display_name,
+                    team_b_name=snap.teams[tb].display_name,
+                )
+                matchups_out.append(
                     {
-                        "player_id": pid,
-                        "slot": p.slot,
-                        "lock_source": lock_src,
-                        "status": p.status,
-                        "player_name": p.player_name,
-                        "team": p.team,
-                        "injury": p.injury_status or "Healthy",
-                        "current_score": cur_val,
-                        "ev_total": round(float(p.ev_total), 1),
-                        "ev_range": sched_meta["ev_range"],
-                        "ev_cutoff": round(float(p.ev_cutoff_next), 1) if p.ev_cutoff_next is not None else None,
-                        "rem_games": len(p.remaining_games),
-                        "rem_schedule": sched_meta["rem_schedule"],
-                        "rem_schedule_tooltip": sched_meta["rem_schedule_tooltip"],
-                        "rem_games_detail": sched_meta["rem_games_detail"],
+                        "matchup_id": mu["matchup_id"],
+                        "is_my_matchup": is_mine,
+                        "team_a": _team_summary(ta),
+                        "team_b": _team_summary(tb),
+                        "win_prob_a": round(wp_a, 4),
+                        "win_prob_low_a": round(wp_lo, 4),
+                        "win_prob_high_a": round(wp_hi, 4),
+                        "margin_mean": round(m_mean, 1),
+                        "margin_sd": float(mu["margin_sd"]),
+                        "win_trajectory": traj,
                     }
                 )
+            matchups_out.sort(key=lambda m: (0 if m["is_my_matchup"] else 1, m["matchup_id"]))
 
-            teams_payload[str(rid)] = {
-                "roster_id": rid,
-                "display_name": t.display_name,
-                "wins": t.wins,
-                "losses": t.losses,
-                "record": f"{t.wins}-{t.losses}",
-                "matchup_id": t.matchup_id,
-                "mean": round(float(res["mean"]), 1),
-                "sd": round(float(res["sd"]), 1),
-                "p10": round(float(res["p10"]), 1),
-                "p90": round(float(res["p90"]), 1),
-                "locked_count": locked_cnt,
-                "rem_games": rem_games_cnt,
-                "draws_sample": _sample_draws(_canonical_eval_draws(res), max_points=600),
-                "roster_rows": roster_rows,
-            }
-
-        def _team_summary(rid: int) -> dict[str, Any]:
-            tp = teams_payload[str(rid)]
-            return {k: v for k, v in tp.items() if k not in {"roster_rows", "draws_sample"}}
-
-        matchups_out: list[dict[str, Any]] = []
-        for mu in lw["matchups"]:
-            ra, rb = int(mu["team_a_id"]), int(mu["team_b_id"])
-            is_mine = my_team.roster_id in (ra, rb)
-            if ra == my_team.roster_id:
-                ta, tb = ra, rb
-                wp_a = float(mu["win_prob_a"])
-                wp_lo = float(mu["win_prob_low_a"])
-                wp_hi = float(mu["win_prob_high_a"])
-                m_mean = float(mu["margin_mean"])
-            elif rb == my_team.roster_id:
-                ta, tb = rb, ra
-                wp_a = 1.0 - float(mu["win_prob_a"])
-                wp_lo = 1.0 - float(mu["win_prob_high_a"])
-                wp_hi = 1.0 - float(mu["win_prob_low_a"])
-                m_mean = -float(mu["margin_mean"])
-            else:
-                ta, tb = ra, rb
-                wp_a = float(mu["win_prob_a"])
-                wp_lo = float(mu["win_prob_low_a"])
-                wp_hi = float(mu["win_prob_high_a"])
-                m_mean = float(mu["margin_mean"])
-            traj = compute_weekly_win_trajectory(
-                my_res=lw["teams"][ta],
-                opp_res=lw["teams"][tb],
-                history_df=raw_df,
-                week_schedule_df=wk_sched,
-                scoring=snap.scoring_settings,
-                team_a_name=snap.teams[ta].display_name,
-                team_b_name=snap.teams[tb].display_name,
-            )
-            matchups_out.append(
+            sorted_rids = sorted(teams_payload.keys(), key=lambda r: teams_payload[r]["mean"], reverse=True)
+            leaderboard_out = [
                 {
-                    "matchup_id": mu["matchup_id"],
-                    "is_my_matchup": is_mine,
-                    "team_a": _team_summary(ta),
-                    "team_b": _team_summary(tb),
-                    "win_prob_a": round(wp_a, 4),
-                    "win_prob_low_a": round(wp_lo, 4),
-                    "win_prob_high_a": round(wp_hi, 4),
-                    "margin_mean": round(m_mean, 1),
-                    "margin_sd": float(mu["margin_sd"]),
-                    "win_trajectory": traj,
+                    "rank": idx + 1,
+                    "roster_id": teams_payload[r]["roster_id"],
+                    "display_name": teams_payload[r]["display_name"],
+                    "record": teams_payload[r]["record"],
+                    "opp_name": opp_name_by_rid.get(int(r), "Bye"),
+                    "h2h_win_pct": h2h_pct_by_rid.get(int(r)),
+                    "allplay_win_pct": allplay_map.get(int(r), 50.0),
+                    "mean": teams_payload[r]["mean"],
+                    "p10": teams_payload[r]["p10"],
+                    "p90": teams_payload[r]["p90"],
+                    "sd": teams_payload[r]["sd"],
+                    "locked_count": teams_payload[r]["locked_count"],
+                    "rem_games": teams_payload[r]["rem_games"],
+                }
+                for idx, r in enumerate(sorted_rids)
+            ]
+
+            return _sanitize(
+                {
+                    "league_id": snap.league_id,
+                    "league_name": snap.league_name,
+                    "season": snap.season,
+                    "week": snap.week,
+                    "my_roster_id": my_team.roster_id,
+                    "opp_roster_id": opp_team.roster_id if opp_team else None,
+                    "matchups": matchups_out,
+                    "leaderboard": leaderboard_out,
+                    "teams": teams_payload,
+                    "pairwise_win_prob": pw_probs,
                 }
             )
-        matchups_out.sort(key=lambda m: (0 if m["is_my_matchup"] else 1, m["matchup_id"]))
 
-        sorted_rids = sorted(teams_payload.keys(), key=lambda r: teams_payload[r]["mean"], reverse=True)
-        leaderboard_out = [
-            {
-                "rank": idx + 1,
-                "roster_id": teams_payload[r]["roster_id"],
-                "display_name": teams_payload[r]["display_name"],
-                "record": teams_payload[r]["record"],
-                "opp_name": opp_name_by_rid.get(int(r), "Bye"),
-                "h2h_win_pct": h2h_pct_by_rid.get(int(r)),
-                "allplay_win_pct": allplay_map.get(int(r), 50.0),
-                "mean": teams_payload[r]["mean"],
-                "p10": teams_payload[r]["p10"],
-                "p90": teams_payload[r]["p90"],
-                "sd": teams_payload[r]["sd"],
-                "locked_count": teams_payload[r]["locked_count"],
-                "rem_games": teams_payload[r]["rem_games"],
-            }
-            for idx, r in enumerate(sorted_rids)
-        ]
-
-        return _sanitize(
-            {
-                "league_id": snap.league_id,
-                "league_name": snap.league_name,
-                "season": snap.season,
-                "week": snap.week,
-                "my_roster_id": my_team.roster_id,
-                "opp_roster_id": opp_team.roster_id if opp_team else None,
-                "matchups": matchups_out,
-                "leaderboard": leaderboard_out,
-                "teams": teams_payload,
-                "pairwise_win_prob": pw_probs,
-            }
+        return _cached(
+            ("league_matchups", snap.league_id, snap.week, my_team.roster_id, eff_slot_sims, lock_fp),
+            600.0,
+            _build_payload,
         )
 
     @app.post("/api/guide")

@@ -65,18 +65,69 @@
     }
   }
 
+  function _makeTimeoutSignal(ms) {
+    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+      return { signal: AbortSignal.timeout(ms), cleanup: () => {} };
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(Object.assign(new Error("Request timed out"), { name: "TimeoutError" })), ms);
+    return { signal: ctrl.signal, cleanup: () => clearTimeout(timer) };
+  }
+
+  async function _waitForVisibleAndDelay(delayMs) {
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+      await new Promise((resolve) => {
+        const onVis = () => {
+          if (document.visibilityState === "visible") {
+            document.removeEventListener("visibilitychange", onVis);
+            resolve();
+          }
+        };
+        document.addEventListener("visibilitychange", onVis);
+      });
+    }
+    if (delayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+
+  async function _fetchAuthConfigWithRetry() {
+    const backoffs = [1500, 3000];
+    const maxAttempts = backoffs.length + 1;
+    let lastErr = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const { signal, cleanup } = _makeTimeoutSignal(15000);
+      try {
+        const res = await fetch("/api/auth/config", { cache: "no-store", signal });
+        if (res.ok) return await res.json();
+        if (res.status === 429 || res.status >= 500) {
+          lastErr = new Error(`HTTP ${res.status}`);
+        } else {
+          return null;
+        }
+      } catch (err) {
+        const isAbort = err && (err.name === "TimeoutError" || err.name === "AbortError");
+        const isNet = err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(String(err && err.message || err));
+        if (!isAbort && !isNet) throw err;
+        lastErr = err;
+      } finally {
+        cleanup();
+      }
+      if (attempt < backoffs.length) {
+        await _waitForVisibleAndDelay(backoffs[attempt]);
+      }
+    }
+    if (lastErr) console.warn("Auth config retry exhausted:", lastErr);
+    return null;
+  }
+
   async function _doInit() {
     if (window.LOCKIN_STATIC_MODE) {
       _initialized = true;
       return false;
     }
     try {
-      const res = await fetch("/api/auth/config", { cache: "no-store" });
-      if (!res.ok) {
-        _initialized = true;
-        return false;
-      }
-      const payload = await res.json();
+      const payload = await _fetchAuthConfigWithRetry();
       if (!payload || !payload.enabled || !payload.firebaseConfig) {
         _initialized = true;
         return false;

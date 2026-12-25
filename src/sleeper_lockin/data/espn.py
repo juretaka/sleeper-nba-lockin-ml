@@ -337,12 +337,18 @@ def sync_season_game_logs(
     """Incrementally sync completed ESPN boxscores into a Parquet file (auto-upgrades old schemas)."""
     parquet_path.parent.mkdir(parents=True, exist_ok=True)
     if parquet_path.exists() and not force_refresh:
-        existing = pd.read_parquet(parquet_path)
+        try:
+            existing = pd.read_parquet(parquet_path, use_threads=False)
+        except TypeError:
+            existing = pd.read_parquet(parquet_path)
         if not REQUIRED_V6_COLS.issubset(set(existing.columns)):
             force_refresh = True
 
     if parquet_path.exists() and not force_refresh:
-        existing = pd.read_parquet(parquet_path)
+        try:
+            existing = pd.read_parquet(parquet_path, use_threads=False)
+        except TypeError:
+            existing = pd.read_parquet(parquet_path)
         existing["game_date"] = pd.to_datetime(existing["game_date"])
         existing_gids = set(existing["game_id"].astype(str))
         existing_dates = set(existing["game_date"].dt.strftime("%Y-%m-%d"))
@@ -433,7 +439,10 @@ def fetch_schedule_range(
     if cache_path and cache_path.exists():
         age_hours = (time.time() - cache_path.stat().st_mtime) / 3600.0
         if age_hours < cache_ttl_hours:
-            df_cached = pd.read_parquet(cache_path)
+            try:
+                df_cached = pd.read_parquet(cache_path, use_threads=False)
+            except TypeError:
+                df_cached = pd.read_parquet(cache_path)
             if {"vegas_total", "team_spread", "tipoff_utc"}.issubset(set(df_cached.columns)):
                 df_cached["game_date"] = pd.to_datetime(df_cached["game_date"])
                 return df_cached

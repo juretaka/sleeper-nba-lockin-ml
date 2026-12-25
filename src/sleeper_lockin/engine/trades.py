@@ -114,6 +114,7 @@ def compute_ros_valuations(
     if len(hist_prev) > 0:
         pmax = int(hist_prev["season"].max())
         prev_avg_by_key = hist_prev[hist_prev["season"] == pmax].groupby("player_key")["fpts"].mean().to_dict()
+    del hist, hist_cur, hist_prev
 
     active_fas = [
         pk
@@ -160,22 +161,23 @@ def compute_ros_valuations(
         scoring=snapshot.scoring_settings,
         player_pos_map=player_pos_map,
         player_bio_map=build_player_bio_map_from_db(snapshot.players_db),
+        durability_map=dur_map,
     )
     if len(feat) == 0:
         return pd.DataFrame()
 
     # Decay short-term injury vacuum beyond 14 days so temporary fill-ins don't keep full vacuum all season
-    feat_pred = feat.copy()
-    decay_cutoff = feat_pred["game_date"].min() + pd.Timedelta(days=14)
-    late_mask = feat_pred["game_date"] >= decay_cutoff
+    X = feat[V6_FEATURES].to_numpy(dtype=float, copy=True)
+    decay_cutoff = feat["game_date"].min() + pd.Timedelta(days=14)
+    late_mask = (feat["game_date"] >= decay_cutoff).to_numpy(dtype=bool)
     if bool(late_mask.any()):
-        keep_mult = feat_pred.loc[late_mask, "team"].map(ir_vac_keep).fillna(0.15).to_numpy(dtype=float)
+        keep_mult = feat.loc[late_mask, "team"].map(ir_vac_keep).fillna(0.15).to_numpy(dtype=float)
         for vcol in ("teammate_fpts_vacuum", "same_pos_min_vacuum", "team_min_vacuum"):
-            if vcol in feat_pred.columns:
-                feat_pred.loc[late_mask, vcol] = feat_pred.loc[late_mask, vcol].to_numpy(dtype=float) * keep_mult
+            if vcol in V6_FEATURES:
+                X[late_mask, V6_FEATURES.index(vcol)] *= keep_mult
 
-    preds = model.predict(feat_pred[V6_FEATURES].to_numpy(dtype=float))
-    feat = feat.copy()
+    preds = model.predict(X)
+    del X
     feat["pred_mu"] = preds["mu"]
     feat["pred_down_sd"] = preds["down_sd"]
     feat["pred_up_sd"] = preds["up_sd"]
@@ -200,6 +202,8 @@ def compute_ros_valuations(
     b2bs_arr = feat["is_b2b"].to_numpy(dtype=float) if "is_b2b" in feat.columns else np.zeros(len(feat), dtype=float)
     av_arr = feat["player_avail_rate"].to_numpy(dtype=float) if "player_avail_rate" in feat.columns else None
     ee_arr = feat["player_early_exit_rate"].to_numpy(dtype=float) if "player_early_exit_rate" in feat.columns else None
+    n_feat = len(pks_arr)
+    del feat, preds
 
     reg_by_pk: dict[str, dict[str, list[tuple[float, float, float, float]]]] = {}
     po_by_pk: dict[str, dict[str, list[tuple[float, float, float, float]]]] = {}
@@ -207,7 +211,7 @@ def compute_ros_valuations(
     po_start_np = np.datetime64(po_start)
     po_end_np = np.datetime64(po_end)
 
-    for i in range(len(feat)):
+    for i in range(n_feat):
         pk = str(pks_arr[i])
         gd = gdates_arr[i]
         mu_i = float(mus_arr[i])

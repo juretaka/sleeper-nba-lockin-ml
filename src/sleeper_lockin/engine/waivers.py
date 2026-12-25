@@ -66,6 +66,7 @@ def rank_waiver_targets(
     if len(hist_prev) > 0:
         pmax = int(hist_prev["season"].max())
         prev_avg_by_key = hist_prev[hist_prev["season"] == pmax].groupby("player_key")["fpts"].mean().to_dict()
+    del hist, hist_cur, hist_prev
 
     active_fa_by_key = _fa_info_map(snapshot, include_out_ir=False)
     ranked_keys = [pk for pk in active_fa_by_key if gp_by_key.get(pk, 0) >= 2]
@@ -199,6 +200,7 @@ def rank_waiver_targets(
             scoring=snapshot.scoring_settings,
             player_pos_map=player_pos_map,
             player_bio_map=bio_map,
+            durability_map=dur_map,
         )
         feat_next = build_live_player_features(
             history_df=history_df,
@@ -208,6 +210,7 @@ def rank_waiver_targets(
             scoring=snapshot.scoring_settings,
             player_pos_map=player_pos_map,
             player_bio_map=bio_map,
+            durability_map=dur_map,
         )
 
         next_ev_map: dict[str, tuple[float, int]] = {}

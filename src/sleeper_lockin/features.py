@@ -565,6 +565,46 @@ def engineer_causal_features(
     return df
 
 
+_EWM_POW_CACHE: dict[float, tuple[np.ndarray, np.ndarray]] = {}
+
+
+def _ewm_weights_and_sums(alpha: float, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """Return cached reversed decay weights [(1-a)^(n-1), ..., 1.0] and cumulative sums."""
+    cached = _EWM_POW_CACHE.get(alpha)
+    if cached is None or len(cached[0]) < n:
+        cap = max(256, n * 2)
+        q = 1.0 - float(alpha)
+        asc = q ** np.arange(cap, dtype=np.float64)
+        q_cum = np.cumsum(asc)
+        rev = asc[::-1].copy()
+        cached = (rev, q_cum)
+        _EWM_POW_CACHE[alpha] = cached
+    rev, q_cum = cached
+    return rev[len(rev) - n :], q_cum
+
+
+def _ewm_last(arr: np.ndarray, alpha: float) -> float:
+    """Exact match for pd.Series(arr).ewm(alpha=alpha, adjust=True, ignore_na=False, min_periods=1).mean().iloc[-1]."""
+    n = arr.shape[0]
+    if n == 0:
+        return float("nan")
+    if n == 1:
+        return float(arr[0])
+    w, q_cum = _ewm_weights_and_sums(alpha, n)
+    res = float(np.dot(arr, w) / q_cum[n - 1])
+    if not np.isnan(res):
+        return res
+    valid = ~np.isnan(arr)
+    if not valid.any():
+        return float("nan")
+    last_valid = int(np.flatnonzero(valid)[-1])
+    a_v = arr[: last_valid + 1]
+    v_m = valid[: last_valid + 1]
+    w_all, _ = _ewm_weights_and_sums(alpha, last_valid + 1)
+    w_v = w_all[v_m]
+    return float(np.dot(a_v[v_m], w_v) / w_v.sum())
+
+
 def build_live_player_features(
     history_df: pd.DataFrame,
     upcoming_games_df: pd.DataFrame,
@@ -573,6 +613,7 @@ def build_live_player_features(
     scoring: Mapping[str, float] | None = None,
     player_pos_map: Mapping[str, str] | None = None,
     player_bio_map: Mapping[str, Mapping[str, Any]] | None = None,
+    durability_map: Mapping[str, Mapping[str, float]] | None = None,
 ) -> pd.DataFrame:
     """Build exact V6_FEATURES for upcoming games from live boxscore history + Vegas + injuries."""
     if len(upcoming_games_df) == 0 or len(history_df) == 0:
@@ -592,9 +633,10 @@ def build_live_player_features(
         )
 
     hist_all = _ensure_schema(history_df)
-    durability_map = compute_player_durability_stats(hist_all)
+    durability_map = durability_map if durability_map is not None else compute_player_durability_stats(hist_all)
     latest_season = int(hist_all["season"].max())
     hist = hist_all[hist_all["season"] == latest_season].copy()
+    del hist_all
     hist["fpts"] = calc_fpts_vec(hist, scoring=scoring)
     hist["poss_proxy"] = hist["fga"] + 0.44 * hist["fta"] + hist["tov"]
     hist = hist.sort_values(["game_date", "game_id", "player_key"]).reset_index(drop=True)
@@ -607,48 +649,88 @@ def build_live_player_features(
     )
     team_pace_map: dict[str, float] = {}
     team_dates_hist: dict[str, list[pd.Timestamp]] = {}
-    for tm, tg in team_games.groupby("team", sort=False):
-        team_pace_map[tm] = float(tg["team_poss"].ewm(alpha=0.15, min_periods=1).mean().iloc[-1])
-        team_dates_hist[tm] = list(tg["game_date"])
+    tg_poss_col = team_games["team_poss"].to_numpy(dtype=np.float64, copy=False)
+    tg_dates_list = team_games["game_date"].tolist()
+    for tm, idx in team_games.groupby("team", sort=False).indices.items():
+        team_pace_map[tm] = _ewm_last(tg_poss_col[idx], 0.15)
+        team_dates_hist[tm] = [tg_dates_list[i] for i in idx]
+    del tg_poss_col, tg_dates_list
 
-    # Latest per-player state
+    # Latest per-player state (columnar numpy extraction avoids per-player Series/EWMA overhead)
+    n_hist = len(hist)
+    fpts_col = hist["fpts"].to_numpy(dtype=np.float64, copy=False)
+    min_raw = hist["minutes"].to_numpy(dtype=np.float64, copy=False)
+    starter_col = hist["starter"].to_numpy(dtype=np.float64, copy=False)
+    fga_raw = hist["fga"].to_numpy(dtype=np.float64, copy=False)
+    fta_raw = hist["fta"].to_numpy(dtype=np.float64, copy=False)
+    tov_raw = hist["tov"].to_numpy(dtype=np.float64, copy=False)
+    ast_raw = hist["ast"].to_numpy(dtype=np.float64, copy=False)
+    blk_raw = hist["blk"].to_numpy(dtype=np.float64, copy=False)
+    reb_raw = hist["reb"].to_numpy(dtype=np.float64, copy=False)
+    usg_col = (fga_raw + 0.44 * fta_raw + tov_raw + 0.50 * ast_raw) / np.maximum(4.0, min_raw)
+    fg3m_clean = (
+        pd.to_numeric(hist["fg3m"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64, copy=False)
+        if "fg3m" in hist.columns
+        else np.zeros(n_hist, dtype=np.float64)
+    )
+    fga_clean = (
+        pd.to_numeric(hist["fga"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64, copy=False)
+        if "fga" in hist.columns
+        else np.zeros(n_hist, dtype=np.float64)
+    )
+    stl_clean = (
+        pd.to_numeric(hist["stl"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64, copy=False)
+        if "stl" in hist.columns
+        else np.zeros(n_hist, dtype=np.float64)
+    )
+    blk_clean = (
+        pd.to_numeric(hist["blk"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64, copy=False)
+        if "blk" in hist.columns
+        else np.zeros(n_hist, dtype=np.float64)
+    )
+    min_clean = pd.to_numeric(hist["minutes"], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64, copy=False)
+    tpr_col = np.clip(fg3m_clean / np.maximum(1.0, fga_clean), 0.0, 1.0)
+    stk_col = (stl_clean + blk_clean) / np.maximum(4.0, min_clean)
+    rim_col = blk_raw + 0.20 * reb_raw
+    pos_col = hist["pos_bucket"].to_numpy()
+    gdate_list = hist["game_date"].tolist()
+
     player_state: dict[str, dict] = {}
-    for pk, grp in hist.groupby("player_key", sort=False):
-        gp = float(len(grp))
-        cum_fpts = float(grp["fpts"].sum())
-        cum_min = float(grp["minutes"].sum())
+    for pk, idx in hist.groupby("player_key", sort=False).indices.items():
+        n_p = len(idx)
+        gp = float(n_p)
+        f_s = fpts_col[idx]
+        m_s = min_raw[idx]
+        cum_fpts = float(np.nansum(f_s))
+        cum_min = float(np.nansum(m_s))
         raw_avg = cum_fpts / max(1.0, gp)
         savg = raw_avg if gp >= 3.0 else (cum_fpts + 14.0) / (gp + 1.0)
-        ew5 = float(grp["fpts"].ewm(alpha=0.35, min_periods=1).mean().iloc[-1])
-        ew10 = float(grp["fpts"].ewm(alpha=0.18, min_periods=1).mean().iloc[-1])
-        rstd = float(grp["fpts"].tail(10).std()) if len(grp) >= 2 else 6.5
+        ew5 = _ewm_last(f_s, 0.35)
+        ew10 = _ewm_last(f_s, 0.18)
+        tail10 = f_s[-10:]
+        valid10 = tail10[~np.isnan(tail10)]
+        rstd = float(np.std(valid10, ddof=1)) if len(valid10) >= 2 else 6.5
         if np.isnan(rstd):
             rstd = 6.5
 
         raw_min_avg = cum_min / max(1.0, gp)
         min_avg = raw_min_avg if gp >= 3.0 else (cum_min + 20.0) / (gp + 1.0)
-        min_ew3 = float(grp["minutes"].ewm(alpha=0.50, min_periods=1).mean().iloc[-1])
-        min_ew10 = float(grp["minutes"].ewm(alpha=0.18, min_periods=1).mean().iloc[-1])
-        starter_5g = float(grp["starter"].tail(5).mean())
+        min_ew3 = _ewm_last(m_s, 0.50)
+        min_ew10 = _ewm_last(m_s, 0.18)
+        st_tail = starter_col[idx[-5:]]
+        valid_st = st_tail[~np.isnan(st_tail)]
+        starter_5g = float(valid_st.mean()) if len(valid_st) > 0 else float("nan")
         reg_fpm = (cum_fpts + 120.0 * 0.85) / (cum_min + 120.0)
-        ewm_fpts_5 = float(grp["fpts"].ewm(alpha=0.35, min_periods=1).mean().iloc[-1])
-        ewm_min_5 = float(grp["minutes"].ewm(alpha=0.35, min_periods=1).mean().iloc[-1])
-        raw_fpm_5 = ewm_fpts_5 / max(4.0, ewm_min_5)
+        ewm_min_5 = _ewm_last(m_s, 0.35)
+        raw_fpm_5 = ew5 / max(4.0, ewm_min_5)
         w_fpm5 = min(1.0, gp / 6.0)
         fpm_ew5 = float(np.clip(w_fpm5 * raw_fpm_5 + (1.0 - w_fpm5) * reg_fpm, 0.25, 2.2))
-        usg_series = (grp["fga"] + 0.44 * grp["fta"] + grp["tov"] + 0.50 * grp["ast"]) / np.maximum(4.0, grp["minutes"])
-        usg_ew5 = float(np.clip(usg_series.ewm(alpha=0.35, min_periods=1).mean().iloc[-1], 0.15, 1.8))
-        fg3m_g = pd.to_numeric(grp["fg3m"], errors="coerce").fillna(0.0) if "fg3m" in grp.columns else pd.Series(0.0, index=grp.index)
-        fga_g = pd.to_numeric(grp["fga"], errors="coerce").fillna(0.0) if "fga" in grp.columns else pd.Series(0.0, index=grp.index)
-        stl_g = pd.to_numeric(grp["stl"], errors="coerce").fillna(0.0) if "stl" in grp.columns else pd.Series(0.0, index=grp.index)
-        blk_g = pd.to_numeric(grp["blk"], errors="coerce").fillna(0.0) if "blk" in grp.columns else pd.Series(0.0, index=grp.index)
-        min_g = pd.to_numeric(grp["minutes"], errors="coerce").fillna(0.0)
-        tpr_series = np.clip(fg3m_g / np.maximum(1.0, fga_g), 0.0, 1.0)
-        tpr_10 = float(np.clip(tpr_series.ewm(alpha=0.18, min_periods=1).mean().iloc[-1], 0.0, 0.85))
-        stk_series = (stl_g + blk_g) / np.maximum(4.0, min_g)
-        stk_10 = float(np.clip(stk_series.ewm(alpha=0.18, min_periods=1).mean().iloc[-1], 0.0, 0.35))
-        rim_sc = float((grp["blk"] + 0.20 * grp["reb"]).ewm(alpha=0.20, min_periods=1).mean().iloc[-1])
-        pos_b = str(grp["pos_bucket"].iloc[-1])
+        usg_ew5 = float(np.clip(_ewm_last(usg_col[idx], 0.35), 0.15, 1.8))
+        tpr_10 = float(np.clip(_ewm_last(tpr_col[idx], 0.18), 0.0, 0.85))
+        stk_10 = float(np.clip(_ewm_last(stk_col[idx], 0.18), 0.0, 0.35))
+        rim_sc = _ewm_last(rim_col[idx], 0.20)
+        last_idx = int(idx[-1])
+        pos_b = str(pos_col[last_idx])
 
         player_state[pk] = {
             "gp": gp,
@@ -667,8 +749,13 @@ def build_live_player_features(
             "stk_10": stk_10,
             "rim_sc": rim_sc,
             "pos_bucket": pos_b,
-            "last_date": grp["game_date"].iloc[-1],
+            "last_date": gdate_list[last_idx],
         }
+    del (
+        fpts_col, min_raw, starter_col, fga_raw, fta_raw, tov_raw, ast_raw, blk_raw, reb_raw,
+        usg_col, fg3m_clean, fga_clean, stl_clean, blk_clean, min_clean, tpr_col, stk_col,
+        rim_col, pos_col, gdate_list,
+    )
 
     # Opponent overall defense multiplier
     opp_allowed = (
@@ -677,8 +764,10 @@ def build_live_player_features(
         .sort_values(["def_team", "game_date", "game_id"])
     )
     opp_allowed_ewma: dict[str, float] = {}
-    for dt, og in opp_allowed.groupby("def_team", sort=False):
-        opp_allowed_ewma[dt] = float(og["fpts_allowed"].ewm(alpha=0.15, min_periods=1).mean().iloc[-1])
+    oa_col = opp_allowed["fpts_allowed"].to_numpy(dtype=np.float64, copy=False)
+    for dt, idx in opp_allowed.groupby("def_team", sort=False).indices.items():
+        opp_allowed_ewma[dt] = _ewm_last(oa_col[idx], 0.15)
+    del oa_col
     lg_mean = float(np.mean(list(opp_allowed_ewma.values()))) if opp_allowed_ewma else 145.0
     opp_def_map = {
         dt: float(np.clip(val / max(80.0, lg_mean), 0.85, 1.18))
@@ -693,13 +782,15 @@ def build_live_player_features(
     )
     lg_pos_means = dvp_games.groupby("pos_bucket")["dvp_fpts"].mean().to_dict()
     opp_dvp_map: dict[tuple[str, str], float] = {}
-    for (opp_tm, pb), dg in dvp_games.groupby(["opponent", "pos_bucket"], sort=False):
-        n_g = float(len(dg))
-        ew = float(dg["dvp_fpts"].ewm(alpha=0.15, min_periods=1).mean().iloc[-1])
+    dvp_col = dvp_games["dvp_fpts"].to_numpy(dtype=np.float64, copy=False)
+    for (opp_tm, pb), idx in dvp_games.groupby(["opponent", "pos_bucket"], sort=False).indices.items():
+        n_g = float(len(idx))
+        ew = _ewm_last(dvp_col[idx], 0.15)
         lg_p = max(15.0, float(lg_pos_means.get(pb, 50.0)))
         ratio = ew / lg_p
         shr = n_g / (n_g + 10.0)
         opp_dvp_map[(opp_tm, pb)] = float(np.clip(1.0 + shr * (ratio - 1.0), 0.85, 1.18))
+    del dvp_col
 
     # Teammate injury vacuum & rim protector out
     team_vac_map: dict[str, float] = {}
@@ -742,6 +833,8 @@ def build_live_player_features(
                 rim_flag = 1.0
         team_rim_out_map[tm] = rim_flag
 
+    del hist, team_games, opp_allowed, dvp_games
+
     # Combined historical + upcoming dates for rest & schedule density
     up = upcoming_games_df.copy()
     up["game_date"] = pd.to_datetime(up["game_date"])
@@ -763,7 +856,60 @@ def build_live_player_features(
     for row in up.sort_values(["game_date", "game_id"]).itertuples(index=False):
         up_by_team.setdefault(row.team, []).append(row)
 
-    out_rows: list[dict] = []
+    out_cols: dict[str, list[Any]] = {
+        "player_key": [],
+        "game_id": [],
+        "game_date": [],
+        "team": [],
+        "opponent": [],
+        "home": [],
+        "completed": [],
+        "is_nba_cup": [],
+        "season_avg_fpts": [],
+        "star_hinge_24": [],
+        "ewma_5g_fpts": [],
+        "ewma_10g_fpts": [],
+        "rolling_std_10g": [],
+        "minutes_season_avg": [],
+        "minutes_ewma_3g": [],
+        "minutes_ewma_10g": [],
+        "minutes_trend": [],
+        "starter_rate_5g": [],
+        "regressed_fpm": [],
+        "games_played_prior": [],
+        "is_home": [],
+        "team_days_rest": [],
+        "is_b2b": [],
+        "player_games_missed_prior": [],
+        "is_injury_return": [],
+        "games_last_7d": [],
+        "vegas_total": [],
+        "team_spread": [],
+        "abs_spread": [],
+        "implied_team_total": [],
+        "opp_def_mult": [],
+        "opp_def_x_base": [],
+        "opp_dvp_mult": [],
+        "team_pace_ewma": [],
+        "opp_pace_ewma": [],
+        "teammate_fpts_vacuum": [],
+        "same_pos_min_vacuum": [],
+        "team_min_vacuum": [],
+        "opp_rim_protector_out": [],
+        "fpm_ewma_5g": [],
+        "usage_rate_ewma_5g": [],
+        "player_age": [],
+        "years_exp": [],
+        "age_x_b2b": [],
+        "player_height_in": [],
+        "player_bmi": [],
+        "fpts_cv_10g": [],
+        "three_pt_rate_10g": [],
+        "stocks_pm_10g": [],
+        "player_avail_rate": [],
+        "player_early_exit_rate": [],
+        "injury_body_part": [],
+    }
     for pk, raw_team in player_team_map.items():
         tm = normalize_team(raw_team)
         if not tm or tm not in up_by_team:
@@ -835,61 +981,59 @@ def build_live_player_features(
             p_age, p_yexp, p_ht, p_bmi = _resolve_bio_values(bio, gd, latest_season, latest_season)
             fpts_cv = float(np.clip(st["rstd"] / max(5.0, ew10), 0.10, 1.50))
 
-            out_rows.append(
-                {
-                    "player_key": pk,
-                    "game_id": str(g_row.game_id),
-                    "game_date": gd,
-                    "team": tm,
-                    "opponent": opp,
-                    "home": home,
-                    "completed": bool(getattr(g_row, "completed", False)),
-                    "is_nba_cup": float(getattr(g_row, "is_nba_cup", 0.0)),
-                    "season_avg_fpts": savg,
-                    "star_hinge_24": max(0.0, savg - 24.0),
-                    "ewma_5g_fpts": st["ew5"],
-                    "ewma_10g_fpts": ew10,
-                    "rolling_std_10g": st["rstd"],
-                    "minutes_season_avg": st["min_avg"],
-                    "minutes_ewma_3g": st["min_ew3"],
-                    "minutes_ewma_10g": st["min_ew10"],
-                    "minutes_trend": st["min_ew3"] - st["min_ew10"],
-                    "starter_rate_5g": st["starter_5g"],
-                    "regressed_fpm": st["reg_fpm"],
-                    "games_played_prior": st["gp"] + idx_g,
-                    "is_home": home,
-                    "team_days_rest": tm_rest,
-                    "is_b2b": is_b2b,
-                    "player_games_missed_prior": missed_prior,
-                    "is_injury_return": inj_ret,
-                    "games_last_7d": g7d,
-                    "vegas_total": vt,
-                    "team_spread": tsp,
-                    "abs_spread": abs_sp,
-                    "implied_team_total": imp_tot,
-                    "opp_def_mult": defm,
-                    "opp_def_x_base": (defm - 1.0) * base_prior,
-                    "opp_dvp_mult": dvpm,
-                    "team_pace_ewma": tpace,
-                    "opp_pace_ewma": opace,
-                    "teammate_fpts_vacuum": vac,
-                    "same_pos_min_vacuum": sp_vac,
-                    "team_min_vacuum": tm_min_v,
-                    "opp_rim_protector_out": rim_out,
-                    "fpm_ewma_5g": st["fpm_ew5"],
-                    "usage_rate_ewma_5g": st["usg_ew5"],
-                    "player_age": p_age,
-                    "years_exp": p_yexp,
-                    "age_x_b2b": max(0.0, p_age - 25.0) * is_b2b,
-                    "player_height_in": p_ht,
-                    "player_bmi": p_bmi,
-                    "fpts_cv_10g": fpts_cv,
-                    "three_pt_rate_10g": st["tpr_10"],
-                    "stocks_pm_10g": st["stk_10"],
-                    "player_avail_rate": avail_rate,
-                    "player_early_exit_rate": ee_rate,
-                    "injury_body_part": inj_body,
-                }
-            )
+            out_cols["player_key"].append(pk)
+            out_cols["game_id"].append(str(g_row.game_id))
+            out_cols["game_date"].append(gd)
+            out_cols["team"].append(tm)
+            out_cols["opponent"].append(opp)
+            out_cols["home"].append(home)
+            out_cols["completed"].append(bool(getattr(g_row, "completed", False)))
+            out_cols["is_nba_cup"].append(float(getattr(g_row, "is_nba_cup", 0.0)))
+            out_cols["season_avg_fpts"].append(savg)
+            out_cols["star_hinge_24"].append(max(0.0, savg - 24.0))
+            out_cols["ewma_5g_fpts"].append(st["ew5"])
+            out_cols["ewma_10g_fpts"].append(ew10)
+            out_cols["rolling_std_10g"].append(st["rstd"])
+            out_cols["minutes_season_avg"].append(st["min_avg"])
+            out_cols["minutes_ewma_3g"].append(st["min_ew3"])
+            out_cols["minutes_ewma_10g"].append(st["min_ew10"])
+            out_cols["minutes_trend"].append(st["min_ew3"] - st["min_ew10"])
+            out_cols["starter_rate_5g"].append(st["starter_5g"])
+            out_cols["regressed_fpm"].append(st["reg_fpm"])
+            out_cols["games_played_prior"].append(st["gp"] + idx_g)
+            out_cols["is_home"].append(home)
+            out_cols["team_days_rest"].append(tm_rest)
+            out_cols["is_b2b"].append(is_b2b)
+            out_cols["player_games_missed_prior"].append(missed_prior)
+            out_cols["is_injury_return"].append(inj_ret)
+            out_cols["games_last_7d"].append(g7d)
+            out_cols["vegas_total"].append(vt)
+            out_cols["team_spread"].append(tsp)
+            out_cols["abs_spread"].append(abs_sp)
+            out_cols["implied_team_total"].append(imp_tot)
+            out_cols["opp_def_mult"].append(defm)
+            out_cols["opp_def_x_base"].append((defm - 1.0) * base_prior)
+            out_cols["opp_dvp_mult"].append(dvpm)
+            out_cols["team_pace_ewma"].append(tpace)
+            out_cols["opp_pace_ewma"].append(opace)
+            out_cols["teammate_fpts_vacuum"].append(vac)
+            out_cols["same_pos_min_vacuum"].append(sp_vac)
+            out_cols["team_min_vacuum"].append(tm_min_v)
+            out_cols["opp_rim_protector_out"].append(rim_out)
+            out_cols["fpm_ewma_5g"].append(st["fpm_ew5"])
+            out_cols["usage_rate_ewma_5g"].append(st["usg_ew5"])
+            out_cols["player_age"].append(p_age)
+            out_cols["years_exp"].append(p_yexp)
+            out_cols["age_x_b2b"].append(max(0.0, p_age - 25.0) * is_b2b)
+            out_cols["player_height_in"].append(p_ht)
+            out_cols["player_bmi"].append(p_bmi)
+            out_cols["fpts_cv_10g"].append(fpts_cv)
+            out_cols["three_pt_rate_10g"].append(st["tpr_10"])
+            out_cols["stocks_pm_10g"].append(st["stk_10"])
+            out_cols["player_avail_rate"].append(avail_rate)
+            out_cols["player_early_exit_rate"].append(ee_rate)
+            out_cols["injury_body_part"].append(inj_body)
 
-    return pd.DataFrame(out_rows)
+    if not out_cols["player_key"]:
+        return pd.DataFrame()
+    return pd.DataFrame(out_cols)
