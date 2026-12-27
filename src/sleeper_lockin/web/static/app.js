@@ -43,6 +43,7 @@
   const state = {
     leagueId: null,
     user: null,
+    homeUser: null,
     sleeperUsername: "",
     hasSavedPrefs: false,
     onboardingPrompted: false,
@@ -56,6 +57,8 @@
     gdSubTab: "decisions",
     gdRosterSide: "my",
     gdActivePlanIdx: 0,
+    gdPlansExpanded: false,
+    gdDismissedOppNudge: false,
     gdDecisionFilter: "open",
     gdExpandedPids: {},
     myLocks: {},
@@ -95,6 +98,9 @@
     guideScope: "action",
     waiverPos: "All",
     waiverLens: "short",
+    waiverUpgradesOnly: false,
+    tradeSubTab: "builder",
+    tradeMobileSide: "my",
     tradeLensHealthy: false,
     tradePartner: null,
     tradeGiveA: new Set(),
@@ -831,7 +837,42 @@
     return err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(raw);
   }
 
+  let _activeTabAbortCtrl = null;
+
+  function _makeTabCancelledError() {
+    const e = new Error("Tab switched");
+    e.isTabCancelled = true;
+    return e;
+  }
+
+  function _combineSignals(timeoutSignal, externalSignal) {
+    if (!externalSignal) return { signal: timeoutSignal, cleanup: () => {} };
+    if (typeof AbortSignal !== "undefined" && typeof AbortSignal.any === "function") {
+      return { signal: AbortSignal.any([timeoutSignal, externalSignal]), cleanup: () => {} };
+    }
+    const ctrl = new AbortController();
+    const onTimeout = () => ctrl.abort(timeoutSignal.reason);
+    const onExternal = () => ctrl.abort(_makeTabCancelledError());
+    if (timeoutSignal.aborted) ctrl.abort(timeoutSignal.reason);
+    else if (externalSignal.aborted) ctrl.abort(_makeTabCancelledError());
+    else {
+      timeoutSignal.addEventListener("abort", onTimeout, { once: true });
+      externalSignal.addEventListener("abort", onExternal, { once: true });
+    }
+    return {
+      signal: ctrl.signal,
+      cleanup: () => {
+        timeoutSignal.removeEventListener("abort", onTimeout);
+        externalSignal.removeEventListener("abort", onExternal);
+      },
+    };
+  }
+
   async function _fetchJsonWithRetry(method, url, body, opts = {}) {
+    const externalSignal = opts.signal || null;
+    if (externalSignal && externalSignal.aborted) {
+      throw _makeTabCancelledError();
+    }
     const pKey = opts.progressKey ?? _profileKeyFromUrl(url);
     const timeoutMs = _computeTimeoutMs(url, pKey, opts);
     const maxRetries = (opts.noRetry || IS_STATIC || !_isIdempotentEndpoint(method, url))
@@ -843,20 +884,30 @@
     const pTok = startActionProgress(pKey);
     const targetUrl = IS_STATIC ? (resolveStaticDataUrl(url) || url) : url;
     let hadErr = false;
+    let cancelled = false;
     let lastErr = null;
     try {
       if (IS_STATIC && method !== "GET" && !resolveStaticDataUrl(url)) {
         throw new Error("This action requires the live local server (`sleeper-lockin serve`).");
       }
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        if (externalSignal && externalSignal.aborted) {
+          cancelled = true;
+          throw _makeTabCancelledError();
+        }
         const remaining = deadline - performance.now();
         if (attempt > 0 && remaining < 4000) break;
         const attemptTimeoutMs = attempt === 0
           ? timeoutMs
           : Math.max(4000, Math.min(timeoutMs, Math.floor(remaining)));
-        const { signal, cleanup } = _makeTimeoutSignal(attemptTimeoutMs);
+        const { signal: timeoutSig, cleanup: cleanupTimeout } = _makeTimeoutSignal(attemptTimeoutMs);
+        const { signal, cleanup: cleanupCombo } = _combineSignals(timeoutSig, externalSignal);
         try {
           const authHeaders = IS_STATIC ? {} : await _getAuthHeaders();
+          if (externalSignal && externalSignal.aborted) {
+            cancelled = true;
+            throw _makeTabCancelledError();
+          }
           const fetchOpts = { headers: { ...authHeaders }, signal };
           if (method !== "GET") {
             fetchOpts.method = method;
@@ -875,6 +926,10 @@
           clearErrorBanner();
           return data;
         } catch (err) {
+          if ((externalSignal && externalSignal.aborted) || (err && (err.isTabCancelled || (err.cause && err.cause.isTabCancelled)))) {
+            cancelled = true;
+            throw _makeTabCancelledError();
+          }
           lastErr = err;
           const canRetry = attempt < maxRetries && _isTransientError(err, err && err.httpStatus);
           if (!canRetry) break;
@@ -890,20 +945,38 @@
           }
           const backoffMs = attempt === 0 ? 1500 : 3500;
           await _waitForVisibleAndDelay(backoffMs);
+          if (externalSignal && externalSignal.aborted) {
+            cancelled = true;
+            throw _makeTabCancelledError();
+          }
           if (performance.now() >= deadline - 4000) break;
           setActionProgressStage(pTok, "Retrying request (cached results return instantly)...");
         } finally {
-          cleanup();
+          cleanupCombo();
+          cleanupTimeout();
         }
       }
       hadErr = true;
       throw new Error(friendlyErrorMessage(lastErr), { cause: lastErr });
     } catch (err) {
+      if (cancelled || (externalSignal && externalSignal.aborted) || (err && (err.isTabCancelled || (err.cause && err.cause.isTabCancelled)))) {
+        cancelled = true;
+        throw _makeTabCancelledError();
+      }
       hadErr = true;
       if (err && err.cause) throw err;
       throw new Error(friendlyErrorMessage(err), { cause: err });
     } finally {
-      finishActionProgress(pTok, hadErr);
+      if (cancelled) {
+        if (_progressActiveId === pTok) {
+          if (_progressTimer) { clearInterval(_progressTimer); _progressTimer = null; }
+          _progressOverrideStage = null;
+          const bar = document.getElementById("global-progress-bar");
+          if (bar) bar.classList.add("hidden");
+        }
+      } else {
+        finishActionProgress(pTok, hadErr);
+      }
     }
   }
 
@@ -1172,23 +1245,37 @@
   }
 
   async function loadTab(tabId, force = false) {
+    if (_activeTabAbortCtrl) {
+      try { _activeTabAbortCtrl.abort(); } catch (_) {}
+      _activeTabAbortCtrl = null;
+    }
+    const ctrl = new AbortController();
+    _activeTabAbortCtrl = ctrl;
+    const reqOpts = { signal: ctrl.signal };
     try {
-      if (tabId === "gameday") await loadGameDay(force);
-      else if (tabId === "matchups") await loadMatchups(force);
-      else if (tabId === "guide") await loadGuide(force);
-      else if (tabId === "waivers") await loadWaivers(force);
-      else if (tabId === "trade") await loadTradeRos(force);
-      else if (tabId === "rankings") await loadRankings(force);
-      else if (tabId === "history") await loadHistory(force);
-      else if (tabId === "draft") await loadDraft(force);
-      else if (tabId === "backtest") await loadBacktest(force);
+      if (tabId === "gameday") await loadGameDay(force, reqOpts);
+      else if (tabId === "matchups") await loadMatchups(force, reqOpts);
+      else if (tabId === "guide") await loadGuide(force, reqOpts);
+      else if (tabId === "waivers") await loadWaivers(force, reqOpts);
+      else if (tabId === "trade") await loadTradeRos(force, reqOpts);
+      else if (tabId === "rankings") await loadRankings(force, reqOpts);
+      else if (tabId === "history") await loadHistory(force, reqOpts);
+      else if (tabId === "draft") await loadDraft(force, reqOpts);
+      else if (tabId === "backtest") await loadBacktest(force, reqOpts);
     } catch (err) {
+      if (ctrl.signal.aborted || (err && (err.isTabCancelled || (err.cause && err.cause.isTabCancelled)))) {
+        return;
+      }
       const el = document.getElementById(`view-${tabId}`);
       if (el) {
         el.innerHTML = `<div class="glass-card"><div class="kpi-lbl kpi-neg">Load Error</div><div class="call-why">${escapeHtml(err.message)}</div></div>`;
       }
       if (state.activeTab === tabId) {
         showToast(err.message, true);
+      }
+    } finally {
+      if (_activeTabAbortCtrl === ctrl) {
+        _activeTabAbortCtrl = null;
       }
     }
   }
@@ -2581,7 +2668,7 @@
     return `<span class="kpi-delta-pill ${cls}">${escapeHtml(label + _fmtSigned(n, decimals, suffix))}</span>`;
   }
 
-  async function loadGameDay(force = false) {
+  async function loadGameDay(force = false, opts = {}) {
     const key = _savedGameDayKey();
     if (!force && state.lockMode === "simulate" && state.simMatchupData) {
       renderGameDay(state.simMatchupData);
@@ -2619,7 +2706,7 @@
         week: state.week || null,
         user: state.user,
         slot_sims: state.simWorlds,
-      });
+      }, opts);
       if (seq !== state.gamedaySeq) return;
       state.cache[key] = data;
       renderGameDay(data);
@@ -2627,6 +2714,13 @@
       _hydrateSimHistoryForScope(data);
     } catch (err) {
       if (seq !== state.gamedaySeq) return;
+      if (err && (err.isTabCancelled || (err.cause && err.cause.isTabCancelled))) {
+        if (pill) {
+          pill.textContent = prevPillText || "WIN —";
+          pill.className = prevPillClass;
+        }
+        return;
+      }
       if (pill) {
         pill.textContent = prevPillText || "WIN —";
         pill.className = prevPillClass;
@@ -3427,7 +3521,7 @@
     const simBannerHtml = isSimActive ? _renderSimWorkbenchBanner(simDelta, data) : "";
     const simCompareHtml = _renderSimCompareTray();
 
-    // Holistic Plans: single compact scrollable chip strip + 1 active plan bar
+    // Holistic Plans: slim 1-line tactical bar by default, expandable to full chip strip
     const holisticPlans = Array.isArray(data.holistic_plans) ? data.holistic_plans : [];
     const holisticMeta = data.holistic_meta || {};
     if (state.gdActivePlanIdx >= holisticPlans.length) state.gdActivePlanIdx = 0;
@@ -3436,42 +3530,88 @@
       if (state.gdActivePlanIdx >= holisticPlans.length) state.gdActivePlanIdx = 0;
       const pl = holisticPlans[state.gdActivePlanIdx];
       const pIdx = state.gdActivePlanIdx;
+      const lockNames = (pl.locks || []).map((l) => shortPlayerSurname(l.player_name));
+      const slimSummary = lockNames.length
+        ? lockNames.slice(0, 3).join(", ") + (lockNames.length > 3 ? ` +${lockNames.length - 3}` : "")
+        : "Wait on all";
+      const dNum = pl.win_prob_delta_pct != null ? Number(pl.win_prob_delta_pct) : null;
+      const dBadge = dNum != null
+        ? `<span class="badge ${dNum >= 0 ? "badge-emerald" : "badge-amber"} mono">${dNum >= 0 ? "+" : ""}${dNum.toFixed(1)}% Win%</span>`
+        : `<span class="badge badge-slate mono">EV ${Number(pl.ev).toFixed(1)}</span>`;
+      const slimActions = pl.n_locks > 0
+        ? (isSimMode
+          ? `<button type="button" class="btn btn-xs btn-sim sim-plan-btn" data-plan-idx="${pIdx}">Sim (${pl.n_locks})</button>`
+          : `<button type="button" class="btn btn-xs gd-btn-lock apply-plan-btn" data-plan-idx="${pIdx}">Apply (${pl.n_locks})</button>
+             <button type="button" class="btn btn-xs btn-sim sim-plan-btn" data-plan-idx="${pIdx}">Sim</button>`)
+        : `<span class="badge badge-slate">Wait</span>`;
+      const toggleBtn = `<button type="button" class="btn btn-xs btn-ghost" data-toggle-plans aria-expanded="${state.gdPlansExpanded ? "true" : "false"}">${state.gdPlansExpanded ? "Hide ▲" : `Plans (${holisticPlans.length}) ▾`}</button>`;
       const lockPills = (pl.locks || []).length
         ? pl.locks.map((l) => `<span class="plan-lock-pill"><span>${escapeHtml(l.player_name)}</span><span class="slot-tag">→ ${escapeHtml(l.slot)}</span><span class="muted">(${Number(l.score).toFixed(1)})</span></span>`).join("")
         : `<span class="muted" style="font-size:12px;">No new open locks (wait on upcoming games)</span>`;
       const openTxt = (pl.open_slots || []).length ? pl.open_slots.join(", ") : "None";
-      const actionHtml = pl.n_locks > 0
-        ? (isSimMode
-          ? `<button type="button" class="btn btn-sm btn-sim sim-plan-btn" data-plan-idx="${pIdx}">Simulate Plan (${pl.n_locks})</button>`
-          : `<button type="button" class="btn btn-sm gd-btn-lock apply-plan-btn" data-plan-idx="${pIdx}">Apply Plan (${pl.n_locks})</button>
-             <button type="button" class="btn btn-sm btn-sim sim-plan-btn" data-plan-idx="${pIdx}">Simulate</button>`)
-        : `<span class="badge badge-slate">Wait on All</span>`;
       return `
         <div class="gd-plan-wrap">
-          <div class="gd-plan-strip" role="group" aria-label="Holistic locking approaches">
-            ${holisticPlans.map((cand, idx) => {
-              const wpStr = cand.win_prob != null ? `${(cand.win_prob * 100).toFixed(1)}%` : "—";
-              const dStr = cand.win_prob_delta_pct != null ? ` ${cand.win_prob_delta_pct >= 0 ? "+" : ""}${cand.win_prob_delta_pct.toFixed(1)}%` : "";
-              return `<button type="button" class="gd-plan-chip${idx === pIdx ? " active" : ""}" data-select-plan-idx="${idx}" aria-pressed="${idx === pIdx ? "true" : "false"}">${escapeHtml(cand.label)} · <span class="mono">${wpStr}${dStr}</span></button>`;
-            }).join("")}
-          </div>
-          <div class="gd-plan-active-bar">
-            <div class="gd-plan-active-main">
-              <div class="gd-plan-active-meta">
-                <span class="gd-plan-active-title">${escapeHtml(pl.label)}</span>
-                <span class="mono gd-plan-stat">EV ${Number(pl.ev).toFixed(1)}</span>
-                <span class="mono gd-plan-stat">P10–90 ${Number(pl.p10).toFixed(0)}–${Number(pl.p90).toFixed(0)}</span>
-                <span class="mono gd-plan-stat">SD ${Number(pl.sd).toFixed(1)}</span>
-                <span class="gd-plan-combos">${Number(holisticMeta.total_combos || 0)} plans checked</span>
-              </div>
-              <div class="plan-locks-list">${lockPills}</div>
-              <div class="gd-plan-open">Open slots: <span class="mono">${escapeHtml(openTxt)}</span>${pl.summary ? ` · ${escapeHtml(pl.summary)}` : ""}</div>
+          <div class="gd-plan-slim">
+            <div class="gd-plan-slim-info">
+              <span class="gd-plan-slim-title">🏆 ${escapeHtml(pl.label)}:</span>
+              <span class="gd-plan-slim-names">${escapeHtml(slimSummary)}</span>
+              ${dBadge}
             </div>
-            <div class="gd-plan-active-actions">${actionHtml}</div>
+            <div class="gd-plan-slim-actions">
+              ${slimActions}
+              ${toggleBtn}
+            </div>
+          </div>
+          <div class="gd-plan-details-panel"${state.gdPlansExpanded ? "" : " hidden"}>
+            <div class="gd-plan-strip" role="group" aria-label="Holistic locking approaches">
+              ${holisticPlans.map((cand, idx) => {
+                const wpStr = cand.win_prob != null ? `${(cand.win_prob * 100).toFixed(1)}%` : "—";
+                const dStr = cand.win_prob_delta_pct != null ? ` ${cand.win_prob_delta_pct >= 0 ? "+" : ""}${cand.win_prob_delta_pct.toFixed(1)}%` : "";
+                return `<button type="button" class="gd-plan-chip${idx === pIdx ? " active" : ""}" data-select-plan-idx="${idx}" aria-pressed="${idx === pIdx ? "true" : "false"}">${escapeHtml(cand.label)} · <span class="mono">${wpStr}${dStr}</span></button>`;
+              }).join("")}
+            </div>
+            <div class="gd-plan-active-bar">
+              <div class="gd-plan-active-main">
+                <div class="gd-plan-active-meta">
+                  <span class="gd-plan-active-title">${escapeHtml(pl.label)}</span>
+                  <span class="mono gd-plan-stat">EV ${Number(pl.ev).toFixed(1)}</span>
+                  <span class="mono gd-plan-stat">P10–90 ${Number(pl.p10).toFixed(0)}–${Number(pl.p90).toFixed(0)}</span>
+                  <span class="mono gd-plan-stat">SD ${Number(pl.sd).toFixed(1)}</span>
+                  <span class="gd-plan-combos">${Number(holisticMeta.total_combos || 0)} plans checked</span>
+                </div>
+                <div class="plan-locks-list">${lockPills}</div>
+                <div class="gd-plan-open">Open slots: <span class="mono">${escapeHtml(openTxt)}</span>${pl.summary ? ` · ${escapeHtml(pl.summary)}` : ""}</div>
+              </div>
+            </div>
           </div>
         </div>`;
     };
     const plansHtml = renderPlanWrapHtml();
+
+    // Opponent Monster Lock 1-tap nudge (when opponent has an unlocked standout game open)
+    const oppNudgeRows = !IS_STATIC && hasOpp
+      ? oppTableRows
+        .filter((r) => {
+          if (r.locked || r.auto_locked) return false;
+          if (String(r.status || "").toUpperCase() !== "PLAYED_OPEN") return false;
+          const cur = Number(r.current_score || 0);
+          const ev = Number(r.ev_total || 999);
+          return cur >= 42 || (ev > 0 && cur >= 1.35 * ev);
+        })
+        .sort((a, b) => Number(b.current_score || 0) - Number(a.current_score || 0))
+        .slice(0, 2)
+      : [];
+    const oppNudgeHtml = (!state.gdDismissedOppNudge && oppNudgeRows.length)
+      ? `<div class="gd-opp-nudge" id="gd-opp-nudge" role="status">
+          <div class="gd-opp-nudge-items">
+            <span>👀 Did <b>${escapeHtml(data.opp.display_name)}</b> lock ${oppNudgeRows.map((r) => `<b>${escapeHtml(r.player_name)}</b> (${Number(r.current_score).toFixed(1)})`).join(" or ")}?</span>
+          </div>
+          <div class="gd-opp-nudge-actions">
+            ${oppNudgeRows.map((r) => `<button type="button" class="btn btn-xs btn-ghost gd-opp-nudge-btn" data-opp-nudge-pid="${escapeHtml(r.player_id)}" data-opp-nudge-slot="${escapeHtml(r.locked_slot || r.slot || "")}">Lock ${escapeHtml(shortPlayerSurname(r.player_name))}</button>`).join("")}
+            <button type="button" class="icon-btn" id="gd-opp-nudge-dismiss" aria-label="Dismiss opponent lock suggestion" style="width:26px;height:26px;font-size:12px;">✕</button>
+          </div>
+        </div>`
+      : "";
 
     // Decision Ledger rows
     const openPlayed = (data.decisions || [])
@@ -3519,6 +3659,23 @@
               return `<button type="button" class="slot-chip slot-chip-btn${o.is_best ? " best" : ""}" data-pid="${escapeHtml(pid)}" data-slot="${escapeHtml(o.slot)}">${escapeHtml(lbl)}</button>`;
             }).join("")}
           </div>`
+        : "";
+      const rosterRow = myTableRows.find((r) => String(r.player_id) === pid);
+      const earlierGameOpts = (rosterRow && Array.isArray(rosterRow.game_options) && rosterRow.game_options.length > 1)
+        ? rosterRow.game_options
+        : [];
+      const earlierGameHtml = (!IS_STATIC && earlierGameOpts.length > 1)
+        ? `<label class="gd-drawer-game-pick">
+            <span>Earlier game locked?</span>
+            <select class="gd-drawer-game-sel" data-pid="${escapeHtml(pid)}">
+              <option value="">${escapeHtml(rosterRow.lock_game_auto_label || "Latest game")}</option>
+              ${earlierGameOpts.map((go) => {
+                const gv = String(go && typeof go === "object" ? (go.value ?? "") : go);
+                const gl = String(go && typeof go === "object" ? (go.label ?? gv) : go);
+                return `<option value="${escapeHtml(gv)}"${gv === String(rosterRow.lock_game_value || "") ? " selected" : ""}>${escapeHtml(gl)}</option>`;
+              }).join("")}
+            </select>
+          </label>`
         : "";
       const stRec = d.standalone_recommendation ? String(d.standalone_recommendation) : "";
       const stCls = stRec === "LOCK" ? "badge-emerald" : "badge-amber";
@@ -3572,6 +3729,7 @@
               <div class="gd-drawer-why">${d.why_html || ""}</div>
               ${stRec ? `<div class="call-standalone-row"><span class="muted">Standalone:</span> <span class="badge ${stCls}">${escapeHtml(stRec)}${stSlotTxt}${escapeHtml(stDeltaTxt)}</span>${d.holistic_action ? `<span class="muted"> · Reconciled with Plan #1</span>` : ""}</div>` : ""}
               ${slotStrip}
+              ${earlierGameHtml}
               <div class="call-actions">
                 ${isSimMode
                   ? `<button type="button" class="btn btn-sm btn-sim whatif-lock-btn" data-pid="${escapeHtml(pid)}" data-slot="${escapeHtml(bestSlot)}" aria-pressed="false">${isLockRec ? `Simulate Lock${bestSlot ? ` at ${escapeHtml(bestSlot)}` : ""}` : `Sim Lock Anyway${bestSlot ? ` (${escapeHtml(bestSlot)})` : ""}`}</button>`
@@ -3682,6 +3840,7 @@
             <button type="button" class="gd-inline-link" data-goto-subtab="rosters">Full Tracker →</button>
           </div>
           <div class="gd-ledger" id="gd-ledger-list">${ledgerRowsHtml}</div>
+          ${oppNudgeHtml}
         </div>
 
         <div role="tabpanel" id="gd-panel-rosters" class="gd-panel" aria-labelledby="gd-tab-rosters"${sub === "rosters" ? "" : " hidden"}>
@@ -3829,6 +3988,16 @@
     const bindPlanControls = () => {
       const slot = document.getElementById("gd-plan-slot");
       if (!slot) return;
+      const toggleBtn = slot.querySelector("[data-toggle-plans]");
+      if (toggleBtn) {
+        toggleBtn.addEventListener("click", () => {
+          state.gdPlansExpanded = !state.gdPlansExpanded;
+          slot.innerHTML = renderPlanWrapHtml();
+          bindPlanControls();
+          const newToggle = slot.querySelector("[data-toggle-plans]");
+          if (newToggle) newToggle.focus();
+        });
+      }
       slot.querySelectorAll("[data-select-plan-idx]").forEach((btn) => {
         btn.addEventListener("click", () => {
           state.gdActivePlanIdx = Number(btn.dataset.selectPlanIdx) || 0;
@@ -3885,6 +4054,15 @@
           if (focusEl) focusEl.focus();
         });
       });
+      list.querySelectorAll(".gd-drawer-game-sel").forEach((sel) => {
+        sel.addEventListener("change", () => {
+          const pid = String(sel.dataset.pid || "");
+          const rosterRow = myTableRows.find((r) => String(r.player_id) === pid);
+          if (rosterRow) {
+            handleLockSelectChange("my", state.myRosterId, rosterRow, sel.value, sel, { key: "lock_game_value" });
+          }
+        });
+      });
       list.querySelectorAll(".sim-lock-btn").forEach((btn) => {
         btn.addEventListener("click", () => {
           if (btn.classList.contains("is-staged-btn")) unstageCardLockEdit("my", btn.dataset.pid);
@@ -3896,7 +4074,15 @@
           if (state.lockMode === "simulate" && btn.classList.contains("is-staged-btn")) {
             unstageCardLockEdit("my", btn.dataset.pid);
           } else {
+            const hadExistingSimDiffs = Boolean(
+              state.lockMode === "simulate" &&
+              state.simDraft &&
+              draftHasDiffs(state.simDraft, state.simAppliedDraft || state.savedLockState)
+            );
             stageCardLockEdit("my", btn.dataset.pid, btn.dataset.slot || null, true);
+            if (!IS_STATIC && !state.simBusy && !hadExistingSimDiffs) {
+              runPendingSimulation();
+            }
           }
         });
       });
@@ -3913,6 +4099,23 @@
 
     bindPlanControls();
     bindLedgerControls();
+
+    const oppNudgeEl = document.getElementById("gd-opp-nudge");
+    if (oppNudgeEl) {
+      oppNudgeEl.querySelectorAll(".gd-opp-nudge-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          stageCardLockEdit("opp", btn.dataset.oppNudgePid, btn.dataset.oppNudgeSlot || null, state.lockMode === "simulate");
+          oppNudgeEl.remove();
+        });
+      });
+      const dismissBtn = document.getElementById("gd-opp-nudge-dismiss");
+      if (dismissBtn) {
+        dismissBtn.addEventListener("click", () => {
+          state.gdDismissedOppNudge = true;
+          oppNudgeEl.remove();
+        });
+      }
+    }
 
     // Decision filter buttons (in-place update — zero full-view rebuild)
     const filterBtns = [...view.querySelectorAll("[data-dec-filter]")];
@@ -4392,7 +4595,7 @@
         ["Slot EV", "Expected weekly slot points (with 10th–90th range)"],
         ["Win% Δ", "Matchup Win% swing from locking immediately"],
       ],
-      colorKey: "Emerald left bar = LOCK call; Amber left bar = PASS/SWAP; Blue → Emerald marks higher Cur/Pred; Emerald/Rose highlights Win% Δ; Violet = unsaved SIM; Green dropdown = pinned.",
+      colorKey: "Emerald tint = LOCK call; Amber tint = PASS/SWAP; Blue → Emerald marks higher Cur/Pred; Emerald/Rose highlights Win% Δ; Blue = unsaved SIM; Green dropdown = pinned.",
     });
 
     if (data.opp) {
@@ -4478,7 +4681,7 @@
         legend: [
           ["Lock? / Slot / Game (Opponent)", "Check when opponent locks a player, pick their slot and/or earlier game so remaining variance collapses to that exact score"],
         ],
-        colorKey: "Blue → Emerald highlights higher Opponent Cur, Next Pred & Slot EV; Violet marks unsaved SIM rows.",
+        colorKey: "Blue → Emerald highlights higher Opponent Cur, Next Pred & Slot EV; Blue marks unsaved SIM rows.",
       });
     }
 
@@ -4504,7 +4707,7 @@
   }
 
   // ------------------------------------------------------------------ TAB 1B: LEAGUE MATCHUPS & COMPARE
-  async function loadMatchups(force = false) {
+  async function loadMatchups(force = false, opts = {}) {
     const key = `matchups:${state.leagueId}:${state.week}:${state.user}`;
     if (!force && state.cache[key]) {
       renderMatchups(state.cache[key]);
@@ -4512,7 +4715,7 @@
     }
     setSkeleton("matchups");
     const q = qs({ league_id: state.leagueId, week: state.week || null, user: state.user, slot_sims: state.simWorlds });
-    const data = await apiGet(`/api/league/matchups?${q}`);
+    const data = await apiGet(`/api/league/matchups?${q}`, opts);
     state.cache[key] = data;
     renderMatchups(data);
   }
@@ -4935,7 +5138,7 @@
   }
 
   // ------------------------------------------------------------------ TAB 2: WEEKLY GUIDE & SLATE
-  async function loadGuide(force = false) {
+  async function loadGuide(force = false, opts = {}) {
     const key = `guide:${state.leagueId}:${state.week}:${state.user}`;
     if (!force && state.cache[key]) {
       renderGuide(state.cache[key]);
@@ -4947,7 +5150,7 @@
       week: state.week || null,
       user: state.user,
       slot_sims: state.simWorlds,
-    });
+    }, opts);
     state.cache[key] = data;
     renderGuide(data);
   }
@@ -5226,7 +5429,7 @@
   }
 
   // ------------------------------------------------------------------ TAB 3: WAIVERS & STREAMING
-  async function loadWaivers(force = false) {
+  async function loadWaivers(force = false, opts = {}) {
     const key = `waivers:${state.leagueId}:${state.week}:${state.user}`;
     if (!force && state.cache[key]) {
       renderWaivers(state.cache[key]);
@@ -5234,7 +5437,7 @@
     }
     setSkeleton("waivers");
     const q = qs({ league_id: state.leagueId, week: state.week || null, user: state.user, slot_sims: state.simWorlds });
-    const data = await apiGet(`/api/waivers?${q}`);
+    const data = await apiGet(`/api/waivers?${q}`, opts);
     state.cache[key] = data;
     renderWaivers(data);
   }
@@ -5259,62 +5462,80 @@
     const top3 = getTop3();
     const cardsHtml = top3.map((r, i) => {
       let badge = "";
+      let badgeCls = "badge-emerald";
       if (lens === "ros") {
         badge = `${Number(r.ros_weekly_ev || 0).toFixed(1)} ROS/wk`;
+        badgeCls = Number(r.ros_ev_gain || 0) >= 0 ? "badge-emerald" : "badge-cyan";
       } else if (lens === "blended") {
         badge = `Score ${Number(r.blended_score || 0).toFixed(1)}`;
+        badgeCls = "badge-cyan";
       } else {
+        const gNum = r.win_pct_gain_pct !== null && r.win_pct_gain_pct !== undefined
+          ? Number(r.win_pct_gain_pct)
+          : Number(r.ev_gain || 0);
         badge = r.win_pct_gain_pct !== null && r.win_pct_gain_pct !== undefined
-          ? `${r.win_pct_gain_pct >= 0 ? "+" : ""}${Number(r.win_pct_gain_pct).toFixed(2)}% Win%`
-          : `${Number(r.ev_gain || 0) >= 0 ? "+" : ""}${Number(r.ev_gain || 0).toFixed(1)} EV`;
+          ? `${gNum >= 0 ? "+" : ""}${gNum.toFixed(2)}% Win%`
+          : `${gNum >= 0 ? "+" : ""}${gNum.toFixed(1)} EV`;
+        badgeCls = gNum >= 0 ? "badge-emerald" : "badge-amber";
       }
-      const tagBadge = r.role_tag ? `<span class="badge ${r.role_tag === "Sticky Breakout" ? "badge-emerald" : (r.role_tag === "Youth Upside" || r.role_tag === "Durable Core" ? "badge-cyan" : (r.role_tag === "Fragile / Risk" ? "badge-rose" : "badge-amber"))}">${escapeHtml(r.role_tag)}</span>` : "";
-      const swapLine = lens === "ros"
-        ? `ROS Swap: <b>${escapeHtml(r.ros_replaces || r.replaces || "—")}</b>`
-        : `Replaces: <b>${escapeHtml(r.replaces || "—")}</b>`;
+      const tagBadge = r.role_tag ? `<span class="badge st-badge-xs ${r.role_tag === "Sticky Breakout" ? "badge-emerald" : (r.role_tag === "Youth Upside" || r.role_tag === "Durable Core" ? "badge-cyan" : (r.role_tag === "Fragile / Risk" ? "badge-rose" : "badge-amber"))}">${escapeHtml(r.role_tag)}</span>` : "";
+      const dropTarget = lens === "ros" ? (r.ros_replaces || r.replaces || "Weakest") : (r.replaces || "Weakest");
       const statLine = lens === "short"
-        ? `Pos: <b>${escapeHtml(r.positions)}</b> • Rem: <b>${Number(r.rem_week_ev || 0).toFixed(1)}</b> (${r.rem_games}g) • Next: <b>${Number(r.next_week_ev || 0).toFixed(1)}</b> • ROS: <b>${Number(r.ros_weekly_ev || 0).toFixed(1)}</b>`
-        : `Pos: <b>${escapeHtml(r.positions)}</b> • ROS: <b>${Number(r.ros_weekly_ev || 0).toFixed(1)}</b> • PO: <b>${Number(r.playoff_weekly_ev || 0).toFixed(1)}</b> • Hlth: <b>${r.ros_health_pct ?? "—"}%</b> • Stick: <b>${r.stickiness_pct ?? "—"}%</b> • Up: <b>${r.breakout_score ?? "—"}</b>`;
+        ? `<b>${escapeHtml(r.positions)}</b> · Rem <b>${Number(r.rem_week_ev || 0).toFixed(1)}</b> (${r.rem_games}G) · Next <b>${Number(r.next_week_ev || 0).toFixed(1)}</b> · ROS <b>${Number(r.ros_weekly_ev || 0).toFixed(1)}</b>`
+        : `<b>${escapeHtml(r.positions)}</b> · ROS <b>${Number(r.ros_weekly_ev || 0).toFixed(1)}</b> · PO <b>${Number(r.playoff_weekly_ev || 0).toFixed(1)}</b> · Hlth <b>${r.ros_health_pct ?? "—"}%</b> · Stick <b>${r.stickiness_pct ?? "—"}%</b>`;
       return `
-        <div class="call-card stream">
-          <div class="call-head">
-            <div class="call-head-player">
+        <div class="waiver-podium-card">
+          <div class="wp-head">
+            <div class="wp-player">
               ${renderPlayerAvatar(r.player_id, r.player_name, r.team, { size: 36, showTeamCorner: true })}
-              <div class="call-head-meta">
-                <div class="call-head-name"><span class="badge badge-cyan">#${i + 1}</span> <span class="call-player">${escapeHtml(r.player_name)}</span></div>
-                <div class="call-head-tags">${renderTeamLogoBadge(r.team)} ${tagBadge}</div>
+              <div class="wp-name-col">
+                <div class="wp-name">#${i + 1} ${escapeHtml(r.player_name)}</div>
+                <div class="wp-tags">${renderTeamLogoBadge(r.team, "nba-logo-xs")} ${tagBadge}</div>
               </div>
             </div>
-            <span class="badge badge-emerald">${escapeHtml(badge)}</span>
+            <span class="badge ${badgeCls} mono">${escapeHtml(badge)}</span>
           </div>
-          <div class="call-why">
-            ${statLine}<br>
-            ${swapLine}<br>
-            <span class="muted">${escapeHtml(r.role_reason || r.tags || "")}</span>
+          <div class="wp-swap-line">
+            <span class="wp-add-lbl">ADD</span> <b>${escapeHtml(shortPlayerSurname(r.player_name))}</b>
+            <span class="muted">→</span>
+            <span class="wp-drop-lbl">DROP</span> <b>${escapeHtml(dropTarget)}</b>
           </div>
+          <div class="wp-stats-line">${statLine}</div>
         </div>`;
     }).join("");
 
+    const posChips = [
+      ["All", "All"],
+      ["Guard (PG/SG)", "G"],
+      ["Forward (SF/PF)", "F"],
+      ["Center (C)", "C"],
+    ];
+
     view.innerHTML = `
-      <div class="section-header" style="flex-wrap:wrap;gap:10px;">
+      <div class="section-header" style="margin-bottom:8px;">
         <div>
-          <div class="section-title">Waiver Wire — Streaming vs ROS &amp; Breakouts</div>
-          <div class="section-sub">Compare immediate streaming Win%/EV+ against rest-of-season value, health, role stickiness &amp; IR stashes</div>
-        </div>
-        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
-          <div class="segmented" id="waiver-lens-seg">
-            ${[
-              ["short", "⚡ Short-Term"],
-              ["ros", "📈 ROS & Breakouts"],
-              ["blended", "🔀 Blended"],
-            ].map(([k, lbl]) => `<button class="seg-btn${lens === k ? " active" : ""}" data-lens="${k}">${lbl}</button>`).join("")}
-          </div>
-          <div class="segmented" id="waiver-pos-seg">
-            ${["All", "Guard (PG/SG)", "Forward (SF/PF)", "Center (C)"].map((p) => `<button class="seg-btn${state.waiverPos === p ? " active" : ""}" data-pos="${p}">${p}</button>`).join("")}
-          </div>
+          <div class="section-title">Waiver Wire &amp; Streaming</div>
+          <div class="section-sub">Bipartite slot-legal ADD → DROP impact across short-term streams and ROS upside</div>
         </div>
       </div>
-      <div class="calls-grid">${cardsHtml}</div>
+      <div class="waiver-controls-row">
+        <div class="segmented" id="waiver-lens-seg">
+          ${[
+            ["short", "⚡ Stream Now"],
+            ["ros", "📈 ROS Breakouts"],
+            ["blended", "🔀 Blended"],
+          ].map(([k, lbl]) => `<button type="button" class="seg-btn${lens === k ? " active" : ""}" data-lens="${k}">${lbl}</button>`).join("")}
+        </div>
+        <div class="waiver-filters-group">
+          <div class="segmented" id="waiver-pos-seg">
+            ${posChips.map(([val, lbl]) => `<button type="button" class="seg-btn${state.waiverPos === val ? " active" : ""}" data-pos="${val}">${lbl}</button>`).join("")}
+          </div>
+          <label class="pill-check">
+            <input type="checkbox" id="waiver-upgrades-cb"${state.waiverUpgradesOnly ? " checked" : ""} /> Upgrades Only
+          </label>
+        </div>
+      </div>
+      <div class="waiver-podium">${cardsHtml}</div>
       <div id="waivers-table"></div>
       ${renderMethodologyHtml("waivers")}
     `;
@@ -5325,6 +5546,13 @@
       if (state.waiverPos === "Guard (PG/SG)") rows = rows.filter((r) => /PG|SG|G/.test(r.positions || ""));
       else if (state.waiverPos === "Forward (SF/PF)") rows = rows.filter((r) => /SF|PF|F/.test(r.positions || ""));
       else if (state.waiverPos === "Center (C)") rows = rows.filter((r) => /C/.test(r.positions || ""));
+      if (state.waiverUpgradesOnly) {
+        if (lens === "short") {
+          rows = rows.filter((r) => Number(r.ev_gain || 0) > 0 || Number(r.win_pct_gain_pct || 0) > 0);
+        } else {
+          rows = rows.filter((r) => Number(r.ros_ev_gain || 0) > 0);
+        }
+      }
 
       let columns;
       let defaultSort;
@@ -5345,7 +5573,7 @@
           { key: "stickiness_pct", label: "Stick%", type: "pct", decimals: 0, grad: "seq", help: "Estimated probability current minutes hold if injured teammates return" },
           { key: "breakout_score", label: "Upside", type: "num", decimals: 0, grad: "seq", help: "0–100 breakout score (youth runway, minutes surge, FPM, tanking context, handcuff upside)" },
           { key: "player_age", label: "Age", type: "num", decimals: 1, help: "Exact player age" },
-          { key: "ros_replaces", label: "ROS Swap", type: "text", help: "Weakest roster slot or IR stash comparison for ROS" },
+          { key: "ros_replaces", label: "Drop", type: "text", help: "Weakest roster slot or IR stash comparison for ROS" },
           { key: "next_week_ev", label: "Next Wk", type: "num", decimals: 1, grad: "seq", help: "Projected Lock-In EV next week (0 for IR stashes)" },
           { key: "rem_week_ev", label: "Rem EV", type: "num", decimals: 1, optional: true, help: "Remaining EV this scoring week" },
           { key: "tags", label: "Context", type: "text", optional: true, help: "Injury, vacuum & Vegas context" },
@@ -5371,7 +5599,7 @@
           { key: "ros_health_pct", label: "Hlth%", type: "pct", decimals: 0, grad: "seq", help: "Player-specific v6.2 ROS health %" },
           { key: "stickiness_pct", label: "Stick%", type: "pct", decimals: 0, grad: "seq", help: "Role stickiness %" },
           { key: "breakout_score", label: "Upside", type: "num", decimals: 0, grad: "seq", help: "0–100 breakout score" },
-          { key: "replaces", label: "Replaces", type: "text", help: "Short-term replacement slot" },
+          { key: "replaces", label: "Drop", type: "text", help: "Short-term replacement slot" },
         ];
         legend = [
           ["Blended Score", "0.40 × max(Rem, Next Wk) + 0.45 × ROS/wk + 0.15 × (Upside/4) + 1.5 × max(0, EV+)"],
@@ -5389,7 +5617,7 @@
           { key: "next_week_ev", label: "Next Wk", type: "num", decimals: 1, grad: "seq", help: "Projected Lock-In EV across next week's schedule" },
           { key: "ros_weekly_ev", label: "ROS/wk", type: "num", decimals: 1, grad: "seq", help: "Rest-of-season adjusted weekly Lock-In EV" },
           { key: "win_pct_gain_pct", label: "Win% +", type: "pct", signed: true, decimals: 2, grad: "div", help: "H2H matchup Win% improvement from adding right now" },
-          { key: "replaces", label: "Replaces", type: "text", help: "Weakest legal swap candidate on your roster" },
+          { key: "replaces", label: "Drop", type: "text", help: "Weakest legal swap candidate on your roster" },
           { key: "tags", label: "Context", type: "text", help: "Schedule density, DvP & Vegas drivers" },
           { key: "playoff_weekly_ev", label: "PO/wk", type: "num", decimals: 1, optional: true, help: "Playoff Wks 22–24 weekly EV" },
           { key: "ros_health_pct", label: "Hlth%", type: "pct", decimals: 0, optional: true, help: "v6.2 ROS health %" },
@@ -5410,7 +5638,7 @@
         container: "#waivers-table",
         rows,
         defaultSort,
-        searchPlaceholder: "Filter free agent, team, profile, replaced player...",
+        searchPlaceholder: "Filter free agent, team, profile, drop...",
         columns,
         legend,
         colorKey,
@@ -5430,11 +5658,18 @@
         paintWaiverTable();
       });
     });
+    const upCb = document.getElementById("waiver-upgrades-cb");
+    if (upCb) {
+      upCb.addEventListener("change", () => {
+        state.waiverUpgradesOnly = upCb.checked;
+        paintWaiverTable();
+      });
+    }
     paintWaiverTable();
   }
 
   // ------------------------------------------------------------------ TAB 4: TRADE MACHINE & ROS
-  async function loadTradeRos(force = false) {
+  async function loadTradeRos(force = false, opts = {}) {
     const key = `ros:${state.leagueId}:${state.week}:${state.user}`;
     if (!force && state.cache[key]) {
       renderTradeRos(state.cache[key]);
@@ -5442,7 +5677,7 @@
     }
     setSkeleton("trade");
     const q = qs({ league_id: state.leagueId, week: state.week || null, user: state.user });
-    const data = await apiGet(`/api/ros?${q}`);
+    const data = await apiGet(`/api/ros?${q}`, opts);
     state.cache[key] = data;
     renderTradeRos(data);
   }
@@ -5453,60 +5688,139 @@
     if (!state.tradePartner || !teams.includes(state.tradePartner)) {
       state.tradePartner = teams[0] || "";
     }
+    const playerOwnerMap = new Map();
+    const playerNameMap = new Map();
+    Object.entries(data.team_rosters || {}).forEach(([ownerName, plist]) => {
+      (plist || []).forEach((p) => {
+        playerOwnerMap.set(String(p.player_id), ownerName);
+        playerNameMap.set(String(p.player_id), p.full_name || String(p.player_id));
+      });
+    });
 
+    const tSub = state.tradeSubTab === "board" ? "board" : "builder";
+    const mSide = state.tradeMobileSide === "partner" ? "partner" : "my";
+    const rosTotal = (data.rows || []).length;
     let _tradeEvalSeq = 0;
+    let _lastEvalRes = null;
 
     view.innerHTML = `
-      <div class="section-header">
+      <div class="section-header" style="margin-bottom:8px;">
         <div>
-          <div class="section-title">Trade Machine &amp; Rest-of-Season Valuations</div>
-          <div class="section-sub">Click players to toggle trade package • Injury-adjusted ROS vs Healthy Talent toggle</div>
+          <div class="section-title">Trade Machine &amp; ROS Board</div>
+          <div class="section-sub">Compare packages instantly or jump straight from the ROS board into a trade offer</div>
         </div>
         <div class="segmented" id="trade-lens-seg">
-          <button class="seg-btn${!state.tradeLensHealthy ? " active" : ""}" data-hlth="0">Injury-Adjusted ROS</button>
-          <button class="seg-btn${state.tradeLensHealthy ? " active" : ""}" data-hlth="1">Healthy Only (No Discount)</button>
+          <button type="button" class="seg-btn${!state.tradeLensHealthy ? " active" : ""}" data-hlth="0">Injury-Adjusted ROS</button>
+          <button type="button" class="seg-btn${state.tradeLensHealthy ? " active" : ""}" data-hlth="1">Healthy Only</button>
         </div>
       </div>
 
-      <div id="trade-quick-bar" class="trade-quick-bar">
-        <div class="trade-qb-info">
-          <span id="trade-qb-summary" class="trade-qb-summary">Select players from both rosters to compare EV impact</span>
-          <span id="trade-qb-delta" class="badge badge-slate hidden"></span>
+      <div class="gd-subdeck">
+        <div class="trade-subdeck-tabs" role="tablist" aria-label="Trade Machine views">
+          <button type="button" role="tab" id="trade-tab-builder" class="gd-subtab" data-trade-sub="builder" aria-selected="${tSub === "builder"}" tabindex="${tSub === "builder" ? "0" : "-1"}">Trade Builder</button>
+          <button type="button" role="tab" id="trade-tab-board" class="gd-subtab" data-trade-sub="board" aria-selected="${tSub === "board"}" tabindex="${tSub === "board" ? "0" : "-1"}">ROS Board <span class="gd-tab-cnt muted">${rosTotal}</span></button>
         </div>
-        <button type="button" id="trade-clear-btn" class="btn btn-sm btn-ghost" disabled>Clear Trade</button>
-      </div>
 
-      <div class="two-col">
-        <div class="roster-panel">
-          <div class="call-head">
-            <span class="call-player">${escapeHtml(state.user)} Sends</span>
-            <span class="badge badge-cyan" id="give-a-count">${state.tradeGiveA.size} selected</span>
-          </div>
-          <div class="roster-chip-list" id="roster-chips-a"></div>
-        </div>
-        <div class="roster-panel">
-          <div class="call-head">
-            <div style="display:flex;align-items:center;gap:8px;">
-              <span class="call-player">Partner:</span>
-              <select id="trade-partner-sel" class="st-preset-select">
-                ${teams.map((t) => `<option value="${escapeHtml(t)}"${t === state.tradePartner ? " selected" : ""}>${escapeHtml(t)}</option>`).join("")}
-              </select>
+        <div role="tabpanel" id="trade-panel-builder" class="subdeck-panel-pad" aria-labelledby="trade-tab-builder"${tSub === "builder" ? "" : " hidden"}>
+          <div id="trade-quick-bar" class="trade-quick-bar">
+            <div class="trade-qb-info">
+              <span id="trade-qb-summary" class="trade-qb-summary">Select players from both rosters to compare EV impact</span>
+              <span id="trade-qb-delta" class="badge badge-slate hidden"></span>
             </div>
-            <span class="badge badge-cyan" id="give-b-count">${state.tradeGiveB.size} selected</span>
+            <div class="trade-qb-actions">
+              <button type="button" id="trade-copy-btn" class="btn btn-xs btn-ghost" disabled>Copy Offer</button>
+              <button type="button" id="trade-clear-btn" class="btn btn-xs btn-ghost" disabled>Clear</button>
+            </div>
           </div>
-          <div class="roster-chip-list" id="roster-chips-b"></div>
+
+          <div id="trade-verdict-box" style="margin-bottom:10px;"></div>
+          <div id="trade-inj-box" class="glass-card hidden" style="margin-bottom:12px;"></div>
+
+          <div class="trade-side-switch" role="tablist" aria-label="Select roster side">
+            <button type="button" role="tab" class="gd-rswitch-btn" data-trade-side="my" aria-selected="${mSide === "my"}">My Roster (${state.tradeGiveA.size})</button>
+            <button type="button" role="tab" class="gd-rswitch-btn" data-trade-side="partner" aria-selected="${mSide === "partner"}">${escapeHtml(state.tradePartner || "Partner")} (${state.tradeGiveB.size})</button>
+          </div>
+
+          <div class="two-col trade-builder-cols">
+            <div class="roster-panel${mSide === "my" ? "" : " mobile-hidden"}" id="trade-panel-a">
+              <div class="call-head">
+                <span class="call-player">${escapeHtml(state.user)} Sends</span>
+                <span class="badge badge-cyan" id="give-a-count">${state.tradeGiveA.size} selected</span>
+              </div>
+              <div class="roster-chip-list" id="roster-chips-a"></div>
+            </div>
+            <div class="roster-panel${mSide === "partner" ? "" : " mobile-hidden"}" id="trade-panel-b">
+              <div class="call-head">
+                <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                  <span class="call-player">Partner:</span>
+                  <select id="trade-partner-sel" class="st-preset-select" style="max-width:170px;">
+                    ${teams.map((t) => `<option value="${escapeHtml(t)}"${t === state.tradePartner ? " selected" : ""}>${escapeHtml(t)}</option>`).join("")}
+                  </select>
+                </div>
+                <span class="badge badge-cyan" id="give-b-count">${state.tradeGiveB.size} selected</span>
+              </div>
+              <div class="roster-chip-list" id="roster-chips-b"></div>
+            </div>
+          </div>
+        </div>
+
+        <div role="tabpanel" id="trade-panel-board" class="subdeck-panel-pad" aria-labelledby="trade-tab-board"${tSub === "board" ? "" : " hidden"}>
+          <div id="ros-board-table"></div>
         </div>
       </div>
-
-      <div id="trade-inj-box" class="glass-card hidden" style="margin-bottom:14px;"></div>
-      <div id="trade-verdict-box" style="margin-bottom:16px;"></div>
-
-      <div class="section-header">
-        <div class="section-title">Rest-of-Season Player Value Board</div>
-      </div>
-      <div id="ros-board-table"></div>
       ${renderMethodologyHtml("trade")}
     `;
+
+    const subBtns = [...view.querySelectorAll("[data-trade-sub]")];
+    const activateTradeSub = (targetSub, focusTab = false) => {
+      state.tradeSubTab = targetSub;
+      subBtns.forEach((b) => {
+        const on = b.dataset.tradeSub === targetSub;
+        b.setAttribute("aria-selected", on ? "true" : "false");
+        b.tabIndex = on ? 0 : -1;
+        if (on && focusTab) b.focus();
+      });
+      const pBuild = document.getElementById("trade-panel-builder");
+      const pBoard = document.getElementById("trade-panel-board");
+      if (pBuild) pBuild.hidden = targetSub !== "builder";
+      if (pBoard) pBoard.hidden = targetSub !== "board";
+      if (targetSub === "board") {
+        window.dispatchEvent(new Event("resize"));
+      }
+    };
+    subBtns.forEach((btn, idx) => {
+      btn.addEventListener("click", () => activateTradeSub(btn.dataset.tradeSub));
+      btn.addEventListener("keydown", (e) => {
+        let next = -1;
+        if (e.key === "ArrowRight") next = (idx + 1) % subBtns.length;
+        else if (e.key === "ArrowLeft") next = (idx - 1 + subBtns.length) % subBtns.length;
+        if (next >= 0) {
+          e.preventDefault();
+          activateTradeSub(subBtns[next].dataset.tradeSub, true);
+        }
+      });
+    });
+
+    const sideBtns = [...view.querySelectorAll("[data-trade-side]")];
+    const syncSideSwitchUI = () => {
+      sideBtns.forEach((b) => {
+        const isMy = b.dataset.tradeSide === "my";
+        b.setAttribute("aria-selected", (isMy ? state.tradeMobileSide !== "partner" : state.tradeMobileSide === "partner") ? "true" : "false");
+        b.textContent = isMy
+          ? `My Roster (${state.tradeGiveA.size})`
+          : `${state.tradePartner || "Partner"} (${state.tradeGiveB.size})`;
+      });
+      const pA = document.getElementById("trade-panel-a");
+      const pB = document.getElementById("trade-panel-b");
+      if (pA) pA.classList.toggle("mobile-hidden", state.tradeMobileSide === "partner");
+      if (pB) pB.classList.toggle("mobile-hidden", state.tradeMobileSide !== "partner");
+    };
+    sideBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.tradeMobileSide = btn.dataset.tradeSide;
+        syncSideSwitchUI();
+      });
+    });
 
     function syncTradeQuickBar(evalRes = null) {
       const aN = state.tradeGiveA.size;
@@ -5514,7 +5828,9 @@
       const sumEl = document.getElementById("trade-qb-summary");
       const dEl = document.getElementById("trade-qb-delta");
       const clrBtn = document.getElementById("trade-clear-btn");
+      const copyBtn = document.getElementById("trade-copy-btn");
       if (clrBtn) clrBtn.disabled = (aN === 0 && bN === 0);
+      if (copyBtn) copyBtn.disabled = (aN === 0 && bN === 0);
       if (sumEl) {
         sumEl.textContent = (aN === 0 && bN === 0)
           ? "Select players from both rosters to compare EV impact"
@@ -5530,6 +5846,7 @@
           dEl.classList.add("hidden");
         }
       }
+      syncSideSwitchUI();
     }
 
     function renderChips() {
@@ -5537,6 +5854,7 @@
       const listB = (data.team_rosters[state.tradePartner] || []);
       const mapChips = (list, setObj, targetId) => {
         const el = document.getElementById(targetId);
+        if (!el) return;
         el.innerHTML = list.map((p) => {
           const sel = setObj.has(p.player_id);
           const inj = p.injury_status && p.injury_status !== "Healthy" ? `<span class="badge badge-rose">${escapeHtml(p.injury_status)}</span>` : "";
@@ -5554,33 +5872,37 @@
       };
       mapChips(listA, state.tradeGiveA, "roster-chips-a");
       mapChips(listB, state.tradeGiveB, "roster-chips-b");
-      document.getElementById("give-a-count").textContent = `${state.tradeGiveA.size} selected`;
-      document.getElementById("give-b-count").textContent = `${state.tradeGiveB.size} selected`;
+      const aCnt = document.getElementById("give-a-count");
+      const bCnt = document.getElementById("give-b-count");
+      if (aCnt) aCnt.textContent = `${state.tradeGiveA.size} selected`;
+      if (bCnt) bCnt.textContent = `${state.tradeGiveB.size} selected`;
       syncTradeQuickBar(null);
 
       // Check injured players in trade
       const allSel = [...listA, ...listB].filter((p) => (state.tradeGiveA.has(p.player_id) || state.tradeGiveB.has(p.player_id)) && ["Out", "IR", "OFS", "SUS", "DTD", "Doubtful", "Questionable"].includes(p.injury_status));
       const injBox = document.getElementById("trade-inj-box");
-      if (allSel.length && !state.tradeLensHealthy) {
-        injBox.classList.remove("hidden");
-        injBox.innerHTML = `<div class="kpi-lbl" style="margin-bottom:6px;">🩺 Custom ROS Return / Availability % Override</div>` + allSel.map((p) => {
-          const val = state.tradeHealthPct[p.player_id] ?? p.default_health_pct;
-          state.tradeHealthPct[p.player_id] = val;
-          return `<div class="inj-slider-row">
-            <span style="min-width:210px;font-weight:600;">${escapeHtml(p.full_name)} (${escapeHtml(p.injury_status)})</span>
-            <input type="range" min="0" max="96" step="5" value="${val}" class="inj-slider" data-pid="${escapeHtml(p.player_id)}" style="flex:1;" />
-            <span class="mono" style="min-width:44px;text-align:right;">${val}%</span>
-          </div>`;
-        }).join("");
-        injBox.querySelectorAll(".inj-slider").forEach((sl) => {
-          sl.addEventListener("input", () => {
-            state.tradeHealthPct[sl.dataset.pid] = Number(sl.value);
-            sl.nextElementSibling.textContent = `${sl.value}%`;
+      if (injBox) {
+        if (allSel.length && !state.tradeLensHealthy) {
+          injBox.classList.remove("hidden");
+          injBox.innerHTML = `<div class="kpi-lbl" style="margin-bottom:6px;">🩺 Custom ROS Return / Availability % Override</div>` + allSel.map((p) => {
+            const val = state.tradeHealthPct[p.player_id] ?? p.default_health_pct;
+            state.tradeHealthPct[p.player_id] = val;
+            return `<div class="inj-slider-row">
+              <span class="inj-slider-name">${escapeHtml(p.full_name)} (${escapeHtml(p.injury_status)})</span>
+              <input type="range" min="0" max="96" step="5" value="${val}" class="inj-slider" data-pid="${escapeHtml(p.player_id)}" style="flex:1;min-width:120px;" />
+              <span class="mono" style="min-width:40px;text-align:right;">${val}%</span>
+            </div>`;
+          }).join("");
+          injBox.querySelectorAll(".inj-slider").forEach((sl) => {
+            sl.addEventListener("input", () => {
+              state.tradeHealthPct[sl.dataset.pid] = Number(sl.value);
+              sl.nextElementSibling.textContent = `${sl.value}%`;
+            });
+            sl.addEventListener("change", () => evaluateCurrentTrade());
           });
-          sl.addEventListener("change", () => evaluateCurrentTrade());
-        });
-      } else {
-        injBox.classList.add("hidden");
+        } else {
+          injBox.classList.add("hidden");
+        }
       }
     }
 
@@ -5588,7 +5910,8 @@
       const mySeq = ++_tradeEvalSeq;
       const box = document.getElementById("trade-verdict-box");
       if (state.tradeGiveA.size === 0 && state.tradeGiveB.size === 0) {
-        box.innerHTML = "";
+        _lastEvalRes = null;
+        if (box) box.innerHTML = "";
         syncTradeQuickBar(null);
         return;
       }
@@ -5608,32 +5931,60 @@
           health_overrides: state.tradeLensHealthy ? {} : healthOverrides,
         });
         if (mySeq !== _tradeEvalSeq) return;
+        _lastEvalRes = res;
         syncTradeQuickBar(res);
         const aCls = res.a_delta_weekly_ev >= 0 ? "kpi-pos" : "kpi-neg";
         const bCls = res.b_delta_weekly_ev >= 0 ? "kpi-pos" : "kpi-neg";
-        box.innerHTML = `
-          <div class="kpi-grid" style="margin-bottom:0;">
-            <div class="kpi-card">
-              <div class="kpi-lbl">${escapeHtml(res.team_a)} Weekly EV Δ</div>
-              <div class="kpi-val ${aCls}">${res.a_delta_weekly_ev >= 0 ? "+" : ""}${res.a_delta_weekly_ev.toFixed(2)}</div>
-              <div class="kpi-sub">Playoff Wks 22–24 Δ: ${res.a_delta_playoff_ev >= 0 ? "+" : ""}${res.a_delta_playoff_ev.toFixed(2)}</div>
-            </div>
-            <div class="kpi-card">
-              <div class="kpi-lbl">${escapeHtml(res.team_b)} Weekly EV Δ</div>
-              <div class="kpi-val ${bCls}">${res.b_delta_weekly_ev >= 0 ? "+" : ""}${res.b_delta_weekly_ev.toFixed(2)}</div>
-              <div class="kpi-sub">Playoff Wks 22–24 Δ: ${res.b_delta_playoff_ev >= 0 ? "+" : ""}${res.b_delta_playoff_ev.toFixed(2)}</div>
-            </div>
-            <div class="kpi-card">
-              <div class="kpi-lbl">Waiver Replacement Baseline</div>
-              <div class="kpi-val kpi-cyan">${res.replacement_weekly_ev.toFixed(1)} / wk</div>
-              <div class="kpi-sub">Mode: ${escapeHtml(res.mode)}</div>
-            </div>
-          </div>`;
+        if (box) {
+          box.innerHTML = `
+            <div class="kpi-grid" style="margin-bottom:0;">
+              <div class="kpi-card">
+                <div class="kpi-lbl">${escapeHtml(res.team_a)} Weekly EV Δ</div>
+                <div class="kpi-val ${aCls}">${res.a_delta_weekly_ev >= 0 ? "+" : ""}${res.a_delta_weekly_ev.toFixed(2)}</div>
+                <div class="kpi-sub">Playoff Wks 22–24 Δ: ${res.a_delta_playoff_ev >= 0 ? "+" : ""}${res.a_delta_playoff_ev.toFixed(2)}</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-lbl">${escapeHtml(res.team_b)} Weekly EV Δ</div>
+                <div class="kpi-val ${bCls}">${res.b_delta_weekly_ev >= 0 ? "+" : ""}${res.b_delta_weekly_ev.toFixed(2)}</div>
+                <div class="kpi-sub">Playoff Wks 22–24 Δ: ${res.b_delta_playoff_ev >= 0 ? "+" : ""}${res.b_delta_playoff_ev.toFixed(2)}</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-lbl">Waiver Replacement Baseline</div>
+                <div class="kpi-val kpi-cyan">${res.replacement_weekly_ev.toFixed(1)} / wk</div>
+                <div class="kpi-sub">Mode: ${escapeHtml(res.mode)}</div>
+              </div>
+            </div>`;
+        }
       } catch (err) {
         if (mySeq !== _tradeEvalSeq) return;
         showErrorBanner(err.message, evaluateCurrentTrade);
         showToast(err.message, true);
       }
+    }
+
+    const tradeCopyBtn = document.getElementById("trade-copy-btn");
+    if (tradeCopyBtn) {
+      tradeCopyBtn.addEventListener("click", async () => {
+        const sendNames = [...state.tradeGiveA].map((id) => playerNameMap.get(String(id)) || id);
+        const recvNames = [...state.tradeGiveB].map((id) => playerNameMap.get(String(id)) || id);
+        const lines = [
+          `Trade Offer (${state.user} ↔ ${state.tradePartner})`,
+          `${state.user} sends: ${sendNames.length ? sendNames.join(", ") : "None"}`,
+          `${state.tradePartner} sends: ${recvNames.length ? recvNames.join(", ") : "None"}`,
+        ];
+        if (_lastEvalRes) {
+          lines.push(
+            `Weekly EV Δ: ${state.user} ${_lastEvalRes.a_delta_weekly_ev >= 0 ? "+" : ""}${_lastEvalRes.a_delta_weekly_ev.toFixed(2)} | ${state.tradePartner} ${_lastEvalRes.b_delta_weekly_ev >= 0 ? "+" : ""}${_lastEvalRes.b_delta_weekly_ev.toFixed(2)}`,
+            `Playoff Wks 22–24 Δ: ${state.user} ${_lastEvalRes.a_delta_playoff_ev >= 0 ? "+" : ""}${_lastEvalRes.a_delta_playoff_ev.toFixed(2)} | ${state.tradePartner} ${_lastEvalRes.b_delta_playoff_ev >= 0 ? "+" : ""}${_lastEvalRes.b_delta_playoff_ev.toFixed(2)}`
+          );
+        }
+        try {
+          await navigator.clipboard.writeText(lines.join("\n"));
+          showToast("Trade offer copied to clipboard.");
+        } catch (_) {
+          showToast("Could not copy to clipboard.", true);
+        }
+      });
     }
 
     const tradeClearBtn = document.getElementById("trade-clear-btn");
@@ -5642,6 +5993,7 @@
         state.tradeGiveA.clear();
         state.tradeGiveB.clear();
         _tradeEvalSeq += 1;
+        _lastEvalRes = null;
         renderChips();
         const box = document.getElementById("trade-verdict-box");
         if (box) box.innerHTML = "";
@@ -5652,15 +6004,44 @@
     function paintRosTable() {
       const rows = (data.rows || []).map((r) => ({
         ...r,
+        _owner: playerOwnerMap.get(String(r.player_id)) || "Waivers",
         po_ev_disp: state.tradeLensHealthy ? r.playoff_healthy_ev : r.playoff_weekly_ev,
       }));
       renderTable({
         container: "#ros-board-table",
         rows,
         defaultSort: { key: "weekly_lockin_ev", asc: false },
-        searchPlaceholder: "Filter player, team, injury status...",
+        searchPlaceholder: "Filter player, team, owner, injury...",
         columns: [
           { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Player full name & NBA team" },
+          { key: "_owner", label: "Owner", type: "text", help: "Current Sleeper manager or Waivers" },
+          {
+            key: "_trade_act",
+            label: "Action",
+            type: "action",
+            sortable: false,
+            actionLabel: (r) => (r._owner !== state.user && r._owner !== "Waivers" ? "Trade →" : ""),
+            actionClass: "btn-ghost",
+            onAction: (r) => {
+              const owner = r._owner;
+              if (!owner || owner === state.user || owner === "Waivers") return;
+              if (state.tradePartner !== owner) {
+                state.tradePartner = owner;
+                state.tradeGiveB.clear();
+                const sel = document.getElementById("trade-partner-sel");
+                if (sel) sel.value = owner;
+              }
+              state.tradeGiveB.add(String(r.player_id));
+              state.tradeMobileSide = "partner";
+              activateTradeSub("builder");
+              renderChips();
+              evaluateCurrentTrade();
+              const viewEl = document.getElementById("view-trade");
+              if (viewEl) viewEl.scrollIntoView({ behavior: "smooth", block: "start" });
+              showToast(`Added ${r.player_name} (${owner}) to Trade Builder.`);
+            },
+            help: "Jump straight into Trade Builder targeting this player",
+          },
           { key: "injury_status", label: "Status", type: "badge", help: "Current injury designation" },
           { key: "role_tag", label: "Profile", type: "badge", tooltipKey: "role_reason", help: "Empirical role-stickiness / breakout / durability tag. Hover or tap for drivers." },
           { key: "ros_health_pct", label: "Hlth%", type: "pct", decimals: 0, grad: "seq", help: "Expected rest-of-season availability %" },
@@ -5684,12 +6065,15 @@
       });
     }
 
-    document.getElementById("trade-partner-sel").addEventListener("change", (e) => {
-      state.tradePartner = e.target.value;
-      state.tradeGiveB.clear();
-      renderChips();
-      evaluateCurrentTrade();
-    });
+    const partnerSel = document.getElementById("trade-partner-sel");
+    if (partnerSel) {
+      partnerSel.addEventListener("change", (e) => {
+        state.tradePartner = e.target.value;
+        state.tradeGiveB.clear();
+        renderChips();
+        evaluateCurrentTrade();
+      });
+    }
     view.querySelectorAll("#trade-lens-seg .seg-btn").forEach((b) => {
       b.addEventListener("click", () => {
         state.tradeLensHealthy = b.dataset.hlth === "1";
@@ -5706,7 +6090,7 @@
   }
 
   // ------------------------------------------------------------------ TAB 5: POWER RANKINGS
-  async function loadRankings(force = false) {
+  async function loadRankings(force = false, opts = {}) {
     const key = `rankings:${state.leagueId}:${state.week}:${state.rankingsHealthy}`;
     if (!force && state.cache[key]) {
       renderRankings(state.cache[key]);
@@ -5714,7 +6098,7 @@
     }
     setSkeleton("rankings");
     const q = qs({ league_id: state.leagueId, week: state.week || null, healthy_only: state.rankingsHealthy });
-    const data = await apiGet(`/api/rankings?${q}`);
+    const data = await apiGet(`/api/rankings?${q}`, opts);
     state.cache[key] = data;
     renderRankings(data);
   }
@@ -5780,7 +6164,7 @@
   }
 
   // ------------------------------------------------------------------ TAB 6: MANAGER HISTORY
-  async function loadHistory(force = false) {
+  async function loadHistory(force = false, opts = {}) {
     const key = `history:${state.leagueId}:${state.histSeason}:${state.histPlayoffs}`;
     if (!force && state.cache[key]) {
       renderHistory(state.cache[key]);
@@ -5788,7 +6172,7 @@
     }
     setSkeleton("history");
     const q = qs({ league_id: state.leagueId, season: state.histSeason, include_playoffs: state.histPlayoffs });
-    const data = await apiGet(`/api/history?${q}`);
+    const data = await apiGet(`/api/history?${q}`, opts);
     state.cache[key] = data;
     renderHistory(data);
   }
@@ -6075,7 +6459,7 @@
   }
 
   // ------------------------------------------------------------------ TAB 7: DRAFT & ADP ANALYZER
-  async function loadDraft(force = false) {
+  async function loadDraft(force = false, opts = {}) {
     const key = `draft:${state.leagueId}`;
     if (!force && state.cache[key]) {
       renderDraft(state.cache[key]);
@@ -6083,7 +6467,7 @@
     }
     setSkeleton("draft");
     const q = qs({ league_id: state.leagueId });
-    const data = await apiGet(`/api/draft?${q}`);
+    const data = await apiGet(`/api/draft?${q}`, opts);
     state.cache[key] = data;
     renderDraft(data);
   }
@@ -6324,13 +6708,13 @@
   }
 
   // ------------------------------------------------------------------ TAB 8: MODEL LAB
-  async function loadBacktest(force = false) {
+  async function loadBacktest(force = false, opts = {}) {
     if (!force && state.cache.backtest) {
       renderBacktest(state.cache.backtest);
       return;
     }
     setSkeleton("backtest");
-    const data = await apiGet("/api/backtest");
+    const data = await apiGet("/api/backtest", opts);
     state.cache.backtest = data;
     renderBacktest(data);
   }
@@ -6583,12 +6967,12 @@
         });
       });
     }
+    let _openSettingsDialog = () => {};
     const moreSettingsBtn = document.getElementById("more-sheet-settings-btn");
     if (moreSettingsBtn) {
       moreSettingsBtn.addEventListener("click", () => {
         closeMoreSheet();
-        const sBtn = document.getElementById("settings-btn");
-        if (sBtn) sBtn.click();
+        _openSettingsDialog();
       });
     }
     const moreRefreshBtn = document.getElementById("more-sheet-refresh-btn");
@@ -6600,14 +6984,20 @@
       });
     }
 
-    document.getElementById("mobile-menu-btn").addEventListener("click", () => {
-      document.getElementById("nav-rail").classList.toggle("open");
-      document.getElementById("rail-backdrop").classList.toggle("open");
-    });
-    document.getElementById("rail-backdrop").addEventListener("click", () => {
-      document.getElementById("nav-rail").classList.remove("open");
-      document.getElementById("rail-backdrop").classList.remove("open");
-    });
+    const mobileMenuBtn = document.getElementById("mobile-menu-btn");
+    const railBackdrop = document.getElementById("rail-backdrop");
+    if (mobileMenuBtn && railBackdrop) {
+      mobileMenuBtn.addEventListener("click", () => {
+        document.getElementById("nav-rail").classList.toggle("open");
+        railBackdrop.classList.toggle("open");
+      });
+    }
+    if (railBackdrop) {
+      railBackdrop.addEventListener("click", () => {
+        document.getElementById("nav-rail").classList.remove("open");
+        railBackdrop.classList.remove("open");
+      });
+    }
 
     async function _syncUserPrefsIfSignedIn() {
       if (IS_STATIC || !window.LockInAuth || !window.LockInAuth.isSignedIn()) return false;
@@ -6752,7 +7142,8 @@
       }
     }
 
-    const settingsPop = document.getElementById("settings-popover");
+    const settingsDialog = document.getElementById("settings-dialog");
+    const settingsCloseBtn = document.getElementById("settings-close-btn");
     const settingsSleeperInput = document.getElementById("settings-sleeper-user");
     const settingsFindBtn = document.getElementById("settings-find-leagues-btn");
     const settingsLeaguesList = document.getElementById("settings-leagues-list");
@@ -6767,6 +7158,45 @@
       const lmSec = (_simEstMs("league_matchups", w) / 1000).toFixed(0);
       const sePct = (50.0 / Math.sqrt(Math.max(1, w))).toFixed(2);
       simEst.textContent = `Est. Matchup ~${muSec}s · League Matchups ~${lmSec}s · Win% sampling error ±${sePct}%`;
+    }
+    const openSettingsDialog = () => {
+      if (IS_STATIC || !settingsDialog) return;
+      if (simSel) {
+        simSel.value = String(state.simWorlds);
+        _updateSimWorldsHint(state.simWorlds);
+      }
+      if (settingsSleeperInput && state.sleeperUsername && !settingsSleeperInput.value) {
+        settingsSleeperInput.value = state.sleeperUsername;
+      }
+      if (!settingsDialog.open) {
+        if (typeof settingsDialog.showModal === "function") settingsDialog.showModal();
+        else settingsDialog.setAttribute("open", "");
+      }
+    };
+    const closeSettingsDialog = (reason = "cancel") => {
+      if (!settingsDialog || !settingsDialog.open) return;
+      if (typeof settingsDialog.close === "function") settingsDialog.close(reason);
+      else settingsDialog.removeAttribute("open");
+    };
+    _openSettingsDialog = openSettingsDialog;
+    if (settingsDialog) {
+      settingsDialog.addEventListener("close", () => {
+        settingsDialog.returnValue = "";
+      });
+      if (!("closedBy" in HTMLDialogElement.prototype)) {
+        let pressedOutside = false;
+        const outside = (e) => {
+          const r = settingsDialog.getBoundingClientRect();
+          return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+        };
+        settingsDialog.addEventListener("pointerdown", (e) => { pressedOutside = outside(e); });
+        settingsDialog.addEventListener("pointerup", (e) => {
+          if (pressedOutside && outside(e)) closeSettingsDialog("cancel");
+        });
+      }
+    }
+    if (settingsCloseBtn) {
+      settingsCloseBtn.addEventListener("click", () => closeSettingsDialog("cancel"));
     }
     if (simSel) {
       simSel.value = String(state.simWorlds);
@@ -6799,22 +7229,10 @@
         }
       });
     }
-    document.getElementById("settings-btn").addEventListener("click", (e) => {
-      e.stopPropagation();
-      if (simSel) {
-        simSel.value = String(state.simWorlds);
-        _updateSimWorldsHint(state.simWorlds);
-      }
-      if (settingsSleeperInput && state.sleeperUsername && !settingsSleeperInput.value) {
-        settingsSleeperInput.value = state.sleeperUsername;
-      }
-      settingsPop.classList.toggle("hidden");
-    });
-    document.addEventListener("click", (e) => {
-      if (!settingsPop.contains(e.target) && !(e.target && e.target.closest("#settings-btn"))) {
-        settingsPop.classList.add("hidden");
-      }
-    });
+    const settingsBtn = document.getElementById("settings-btn");
+    if (settingsBtn) {
+      settingsBtn.addEventListener("click", () => openSettingsDialog());
+    }
     document.getElementById("apply-league-btn").addEventListener("click", () => {
       const lid = document.getElementById("league-id-input").value.trim();
       if (!lid) return;
@@ -6831,11 +7249,12 @@
       state.leagueId = lid;
       if (leagueChanged) {
         state.user = _settingsPickedUser || null;
+        if (state.user) state.homeUser = state.user;
       }
       _settingsPickedUser = null;
       state.cache = {};
       resetSimulationState();
-      settingsPop.classList.add("hidden");
+      closeSettingsDialog("apply");
       const afterBoot = leagueChanged ? initBootstrap() : Promise.resolve();
       afterBoot
         .then(() => {

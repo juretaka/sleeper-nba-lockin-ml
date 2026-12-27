@@ -901,6 +901,30 @@
       return `<div class="st-player-main">${mainHtml}</div>${subParts.length ? `<div class="st-player-sub">${subParts.join("")}</div>` : ""}`;
     }
 
+    function _buildActionBtn(row, col) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const lbl = typeof col.actionLabel === "function" ? col.actionLabel(row) : (col.actionLabel || col.label || "Action");
+      const disabled = typeof col.actionDisabledFn === "function" ? Boolean(col.actionDisabledFn(row)) : Boolean(col.disabledAll);
+      if (lbl === "" || lbl == null) {
+        const blank = document.createElement("span");
+        blank.className = "muted";
+        blank.textContent = "—";
+        return blank;
+      }
+      const cls = typeof col.actionClass === "function" ? (col.actionClass(row) || "") : (col.actionClass || "btn-ghost");
+      btn.className = `btn btn-xs st-action-btn ${cls}`.trim();
+      btn.textContent = String(lbl);
+      btn.disabled = disabled;
+      if (typeof col.onAction === "function") {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          col.onAction(row, btn);
+        });
+      }
+      return btn;
+    }
+
     function _resolveViewMode() {
       if (opts.responsiveCards === false) return "table";
       if (state.viewMode === "cards" || state.viewMode === "table") return state.viewMode;
@@ -946,6 +970,7 @@
         }
         if (state.search) {
           const hay = activeCols
+            .filter((c) => c.type !== "action")
             .map((c) => `${r[c.key] ?? ""} ${c.teamKey ? (r[c.teamKey] ?? "") : ""} ${c.subBadgeKey ? (r[c.subBadgeKey] ?? "") : ""} ${c.slotTagKey ? (r[c.slotTagKey] ?? "") : ""}`)
             .join(" ")
             .toLowerCase();
@@ -1074,6 +1099,8 @@
                 val.appendChild(_buildBadge(row, col));
               } else if (col.type === "schedule") {
                 val.appendChild(_buildSchedule(row, col));
+              } else if (col.type === "action") {
+                val.appendChild(_buildActionBtn(row, col));
               } else {
                 val.textContent = formatCellValue(row[col.key], col, row);
               }
@@ -1114,7 +1141,7 @@
       activeCols.forEach((col, colIdx) => {
         const th = document.createElement("th");
         const isNum = col.type === "num" || col.type === "pct" || col.type === "bar" || col.type === "rank";
-        th.className = `st-th${isNum ? " align-right" : (col.type === "checkbox" || col.type === "badge" || col.type === "select" ? " align-center" : "")}${col.type === "checkbox" ? " check-cell" : ""}${col.type === "lock_controls" ? " lock-ctrls-cell" : ""}${col.pinned ? " st-pinned" : ""}`;
+        th.className = `st-th${isNum ? " align-right" : (col.type === "checkbox" || col.type === "badge" || col.type === "select" || col.type === "action" ? " align-center" : "")}${col.type === "checkbox" ? " check-cell" : ""}${col.type === "lock_controls" ? " lock-ctrls-cell" : ""}${col.pinned ? " st-pinned" : ""}`;
         const inner = document.createElement("span");
         inner.className = "st-th-inner";
         const lbl = document.createElement("span");
@@ -1122,7 +1149,7 @@
         lbl.textContent = col.label;
         inner.appendChild(lbl);
 
-        if (col.sortable !== false && col.type !== "checkbox" && col.type !== "lock_controls") {
+        if (col.sortable !== false && col.type !== "checkbox" && col.type !== "lock_controls" && col.type !== "action") {
           const arrow = document.createElement("span");
           arrow.className = "st-sort-arrow";
           if (state.sortKey === col.key) arrow.textContent = state.sortAsc ? "▲" : "▼";
@@ -1200,7 +1227,7 @@
             const td = document.createElement("td");
             const raw = row[col.key];
             const isNum = col.type === "num" || col.type === "pct" || col.type === "bar" || col.type === "rank";
-            td.className = `st-td${isNum ? " num" : ""}${col.type === "checkbox" || col.type === "badge" || col.type === "select" ? " center" : ""}${col.type === "checkbox" ? " check-cell" : ""}${col.type === "badge" ? " badge-cell" : ""}${col.type === "lock_controls" ? " lock-ctrls-cell" : ""}${col.type === "code" ? " code" : ""}${col.type === "player" ? " player-cell" : ""}${col.type === "schedule" ? " sched-cell" : ""}${col.pinned ? " st-pinned" : ""}`;
+            td.className = `st-td${isNum ? " num" : ""}${col.type === "checkbox" || col.type === "badge" || col.type === "select" || col.type === "action" ? " center" : ""}${col.type === "checkbox" ? " check-cell" : ""}${col.type === "badge" ? " badge-cell" : ""}${col.type === "action" ? " action-cell" : ""}${col.type === "lock_controls" ? " lock-ctrls-cell" : ""}${col.type === "code" ? " code" : ""}${col.type === "player" ? " player-cell" : ""}${col.type === "schedule" ? " sched-cell" : ""}${col.pinned ? " st-pinned" : ""}`;
 
             if (col.grad && raw !== null && raw !== undefined) {
               const css = computeGradientCss(raw, statsMap[col.key] || {}, col.grad);
@@ -1215,6 +1242,8 @@
               td.appendChild(_buildLockControls(row, col));
             } else if (col.type === "badge") {
               td.appendChild(_buildBadge(row, col));
+            } else if (col.type === "action") {
+              td.appendChild(_buildActionBtn(row, col));
             } else if (col.type === "bar") {
               const n = Number(raw);
               const stMax = col.barMax || Math.max(1, statsMap[col.key]?.max || 100);

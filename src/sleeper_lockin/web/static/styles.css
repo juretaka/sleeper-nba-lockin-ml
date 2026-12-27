@@ -4462,3 +4462,340 @@ button.gd-court-cell:focus-visible {
     height: 26px;
   }
 }
+
+/* =====================================================================
+   WAVE 1 UX: UNIFIED MOBILE CHROME, SLIM GAME-DAY, TRADE & WAIVERS (v0.10.0)
+   ===================================================================== */
+
+@media (max-width: 1024px) {
+  #mobile-menu-btn {
+    display: none !important;
+  }
+}
+
+@media (max-width: 600px) {
+  .topbar-controls {
+    display: flex !important;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+  }
+  .topbar-controls .ctrl-group {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .topbar-controls .week-ctrl {
+    flex: 1.25 1 0;
+    min-width: 0;
+  }
+  .topbar-controls #settings-btn,
+  .topbar-controls #refresh-btn {
+    display: none !important;
+  }
+  .topbar-controls .auth-controls {
+    flex: 0 0 auto;
+  }
+  .topbar-controls .auth-signin-btn,
+  .topbar-controls .auth-user-btn {
+    min-height: 36px;
+    padding: 0 9px;
+    gap: 5px;
+    font-size: 12px;
+  }
+  .topbar-controls .auth-user-name {
+    display: none;
+  }
+}
+
+/* Scout Mode Banner */
+.scout-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 14px;
+  background: rgba(56, 189, 248, 0.12);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.36);
+  color: #E0F2FE;
+  font-size: 12.5px;
+}
+.scout-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Slim 1-Line Collapsible Holistic Plan Bar */
+.gd-plan-slim {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--bg-row-alt);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+.gd-plan-slim-info {
+  display: flex;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+  flex: 1 1 180px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+.gd-plan-slim-title {
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+.gd-plan-slim-names {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.gd-plan-slim-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+.gd-plan-details-panel {
+  border-top: 1px solid var(--border);
+}
+.gd-plan-details-panel[hidden] {
+  display: none !important;
+}
+
+/* Earlier-game picker inside expanded Decision drawer */
+.gd-drawer-game-pick {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.gd-drawer-game-sel {
+  flex: 1 1 170px;
+  min-width: 0;
+  max-width: 280px;
+  min-height: 32px;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+}
+
+/* Opponent Monster Lock 1-Tap Nudge */
+.gd-opp-nudge {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  background: rgba(245, 158, 11, 0.08);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.gd-opp-nudge-items {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.gd-opp-nudge b {
+  color: var(--text-primary);
+}
+.gd-opp-nudge-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Compact Waivers Top-3 Podium & Controls */
+.waiver-controls-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+.waiver-filters-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.waiver-podium {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.waiver-podium-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+.wp-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.wp-player {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.wp-name-col {
+  min-width: 0;
+}
+.wp-name {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wp-tags {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 2px;
+  flex-wrap: wrap;
+}
+.wp-swap-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: var(--bg-row-alt);
+  border: 1px solid var(--border);
+}
+.wp-add-lbl {
+  color: var(--emerald);
+  font-weight: 700;
+}
+.wp-drop-lbl {
+  color: var(--rose);
+  font-weight: 700;
+}
+.wp-stats-line {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+.wp-stats-line b {
+  color: var(--text-secondary);
+}
+@media (max-width: 960px) {
+  .waiver-podium {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+}
+
+/* Trade Machine Sub-Tabs, Mobile Roster Switch & Responsive Sliders */
+.trade-subdeck-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-rail);
+}
+.trade-side-switch {
+  display: none;
+}
+.inj-slider-row {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+.inj-slider-name {
+  min-width: 0;
+  flex: 1 1 160px;
+  font-weight: 600;
+  font-size: 12.5px;
+}
+.trade-qb-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.st-action-btn {
+  white-space: nowrap;
+}
+.smart-table tbody td.st-td.action-cell {
+  white-space: nowrap;
+}
+@media (max-width: 768px) {
+  .trade-side-switch {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+    background: var(--bg-row-alt);
+    margin-bottom: 10px;
+  }
+  .trade-builder-cols {
+    grid-template-columns: 1fr !important;
+  }
+  .trade-builder-cols .roster-panel.mobile-hidden {
+    display: none !important;
+  }
+}
+
+/* Secondary Tab Sub-Deck Layout Helpers */
+.subdeck-panel-pad {
+  padding: 12px;
+}
+@media (max-width: 600px) {
+  .subdeck-panel-pad {
+    padding: 8px;
+  }
+  .gd-plan-slim {
+    padding: 7px 10px;
+  }
+  .gd-plan-slim-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .gd-plan-slim-actions .btn {
+    min-height: 34px;
+  }
+}
+
