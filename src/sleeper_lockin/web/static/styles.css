@@ -4096,6 +4096,13 @@ dialog::backdrop {
   }
   .toast-container {
     bottom: calc(74px + env(safe-area-inset-bottom, 0px)) !important;
+    pointer-events: none;
+  }
+  .toast-container .toast {
+    pointer-events: auto;
+  }
+  body:has(#pending-locks-bar:not(.hidden)) .toast-container {
+    bottom: calc(146px + env(safe-area-inset-bottom, 0px)) !important;
   }
 }
 
@@ -4171,5 +4178,287 @@ dialog::backdrop {
   .gd-plan-chip.active,
   .gd-mode-btn.active {
     border: 2px solid ButtonText !important;
+  }
+}
+
+/* =====================================================================
+   PLAYER HEADSHOTS, REAL NBA TEAM LOGOS & INTERACTION POLISH (v0.9.0)
+   ===================================================================== */
+
+.player-avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--team-accent, #253445);
+  color: var(--team-ink, #F4F7FA);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  vertical-align: middle;
+  overflow: visible;
+}
+.player-avatar.pa-22 { width: 22px; height: 22px; }
+.player-avatar.pa-28 { width: 28px; height: 28px; }
+.player-avatar.pa-36 { width: 36px; height: 36px; }
+
+.pa-initials {
+  font-family: var(--font-sans);
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+.pa-22 .pa-initials { font-size: 11px; }
+.pa-28 .pa-initials { font-size: 11px; }
+.pa-36 .pa-initials { font-size: 12px; }
+
+.pa-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  object-position: top center;
+  display: block;
+}
+.player-avatar.img-fallback .pa-img {
+  display: none;
+}
+.player-avatar.img-loaded {
+  background: #101923;
+  border-color: var(--team-accent, rgba(255, 255, 255, 0.22));
+}
+.player-avatar.img-loaded .pa-initials {
+  opacity: 0;
+}
+
+.pa-team-corner {
+  position: absolute;
+  right: -3px;
+  bottom: -2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: #0D141C;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  pointer-events: none;
+}
+.pa-28 .pa-team-corner {
+  width: 14px;
+  height: 14px;
+  right: -3px;
+  bottom: -2px;
+}
+.pa-team-logo {
+  width: 12px;
+  height: 12px;
+  object-fit: contain;
+  display: block;
+}
+.pa-team-txt {
+  display: none;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1;
+}
+.pa-team-corner.img-fallback {
+  width: auto;
+  min-width: 18px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: var(--team-accent, #253445);
+  color: var(--team-ink, #F4F7FA);
+  border-color: rgba(13, 20, 28, 0.85);
+}
+.pa-team-corner.img-fallback .pa-team-logo {
+  display: none;
+}
+.pa-team-corner.img-fallback .pa-team-txt {
+  display: inline;
+  font-size: 11px;
+  transform: scale(0.76);
+  transform-origin: center;
+}
+
+/* Inline NBA Team Logo Badge */
+.nba-logo-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px 2px 4px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+.nba-logo-badge.nba-logo-xs {
+  padding: 1px 5px 1px 3px;
+  gap: 3px;
+}
+.nba-logo-img {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+  display: block;
+  flex-shrink: 0;
+}
+.nba-logo-xs .nba-logo-img {
+  width: 13px;
+  height: 13px;
+}
+.nba-logo-badge.img-fallback {
+  background: var(--team-accent, #253445);
+  color: var(--team-ink, #F4F7FA);
+  border-color: transparent;
+  padding: 2px 5px;
+}
+.nba-logo-badge.img-fallback .nba-logo-img {
+  display: none;
+}
+
+/* Live Staged State on Decision Ledger */
+.gd-ledger-row.is-staged {
+  background: rgba(56, 189, 248, 0.08);
+}
+.gd-ledger-row.is-staged .gd-ledger-main {
+  background: rgba(56, 189, 248, 0.06);
+}
+.gd-ledger-cta.is-staged-btn {
+  background: #0F354B !important;
+  color: #BAE6FD !important;
+  border: 1px solid #38BDF8 !important;
+}
+.gd-ledger-cta.is-staged-btn:hover:not(:disabled) {
+  background: #174966 !important;
+}
+.call-actions .btn.is-staged-btn {
+  background: #0F354B !important;
+  color: #BAE6FD !important;
+  border: 1px solid #38BDF8 !important;
+}
+
+/* Interactive Court 3x3 Buttons + Flash Highlight */
+button.gd-court-cell {
+  border-top: none;
+  border-left: none;
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+}
+button.gd-court-cell:hover {
+  background: var(--bg-elevated);
+}
+button.gd-court-cell:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: -2px;
+  position: relative;
+  z-index: 2;
+}
+@keyframes gdCourtFlash {
+  0% { background: rgba(56, 189, 248, 0.30); }
+  100% { background: transparent; }
+}
+.gd-court-flash {
+  animation: gdCourtFlash 1.4s ease-out;
+}
+
+/* Waivers Top-3 Card Header with Avatar */
+.call-head-player {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+.call-head-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.call-head-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.call-head-tags {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+/* Trade Machine Quick Bar & Avatar Roster Chips */
+.trade-quick-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  margin-bottom: 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+}
+.trade-qb-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.trade-qb-summary {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.roster-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.roster-chip-name {
+  min-width: 0;
+}
+
+/* Mobile Topbar Cleanliness on Game-Day */
+@media (max-width: 600px) {
+  body.tab-gameday #top-win-pill {
+    display: none;
+  }
+  .week-step-btn {
+    width: 20px;
+  }
+  .topbar-controls {
+    grid-template-columns: minmax(0, 1fr) minmax(144px, 1.56fr) 36px 36px;
+  }
+  .trade-quick-bar {
+    padding: 8px 10px;
+  }
+  .gd-court-player {
+    gap: 5px;
+  }
+  .gd-court-cell .player-avatar.pa-28 {
+    width: 26px;
+    height: 26px;
   }
 }
