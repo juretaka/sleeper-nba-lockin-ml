@@ -8,19 +8,19 @@
     const ov = overrides || {};
     return {
       paper_bgcolor: "rgba(0,0,0,0)",
-      plot_bgcolor: "rgba(11, 17, 32, 0.48)",
-      font: { family: "Inter, system-ui, sans-serif", color: "#CBD5E1", size: 12 },
+      plot_bgcolor: "#101923",
+      font: { family: "'DM Sans', system-ui, sans-serif", color: "#C5D2E0", size: 12 },
       margin: { t: 48, b: 40, l: 52, r: 18, ...(ov.margin || {}) },
       ...ov,
       xaxis: {
-        gridcolor: "rgba(148, 163, 184, 0.09)",
-        zerolinecolor: "rgba(148, 163, 184, 0.16)",
+        gridcolor: "rgba(148, 163, 184, 0.12)",
+        zerolinecolor: "rgba(148, 163, 184, 0.22)",
         automargin: true,
         ...(ov.xaxis || {}),
       },
       yaxis: {
-        gridcolor: "rgba(148, 163, 184, 0.09)",
-        zerolinecolor: "rgba(148, 163, 184, 0.16)",
+        gridcolor: "rgba(148, 163, 184, 0.12)",
+        zerolinecolor: "rgba(148, 163, 184, 0.22)",
         automargin: true,
         ...(ov.yaxis || {}),
       },
@@ -82,7 +82,7 @@
       const anchor = tp < 0.2 ? "end" : (tp > 0.8 ? "start" : "middle");
       return `
         <line x1="${tx1.toFixed(1)}" y1="${ty1.toFixed(1)}" x2="${tx2.toFixed(1)}" y2="${ty2.toFixed(1)}" stroke="rgba(148,163,184,0.45)" stroke-width="1.3" />
-        <text x="${lx.toFixed(1)}" y="${(ly + 3).toFixed(1)}" text-anchor="${anchor}" fill="#7C8EA6" font-size="9.5" font-family="JetBrains Mono, monospace">${Math.round(tp * 100)}%</text>
+        <text x="${lx.toFixed(1)}" y="${(ly + 3).toFixed(1)}" text-anchor="${anchor}" fill="#8FA3B8" font-size="11" font-family="JetBrains Mono, monospace">${Math.round(tp * 100)}%</text>
       `;
     }).join("");
 
@@ -96,10 +96,10 @@
         <svg viewBox="0 0 240 128" style="width:100%;max-width:240px;overflow:visible;">
           <defs>
             <linearGradient id="${gradId}" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stop-color="#F43F5E" />
+              <stop offset="0%" stop-color="#FB7185" />
               <stop offset="46%" stop-color="#F59E0B" />
               <stop offset="68%" stop-color="#38BDF8" />
-              <stop offset="100%" stop-color="#10B981" />
+              <stop offset="100%" stop-color="#31CF8E" />
             </linearGradient>
           </defs>
           <!-- Muted full gradient track -->
@@ -119,7 +119,7 @@
               <circle cx="${cx}" cy="${cy - r + 5}" r="2.6" fill="${color}" stroke="#F8FAFC" stroke-width="1" />
             </g>
           </g>
-          <circle cx="${cx}" cy="${cy}" r="6" fill="#0F172A" stroke="#F8FAFC" stroke-width="2.2" />
+          <circle cx="${cx}" cy="${cy}" r="6" fill="#0D141C" stroke="#F8FAFC" stroke-width="2.2" />
         </svg>
         <div class="gauge-headline" style="color:${color};">${pct.toFixed(1)}%</div>
         <div class="gauge-range-pill">${rangeTxt}</div>
@@ -183,28 +183,28 @@
     for (let i = 0; i <= xTicks; i++) {
       const xv = minX + (i / xTicks) * (maxX - minX);
       const px = sx(xv);
-      gridHtml += `<line x1="${px.toFixed(1)}" y1="${mt}" x2="${px.toFixed(1)}" y2="${mt + ph}" stroke="rgba(148,163,184,0.10)" />`;
-      gridHtml += `<text x="${px.toFixed(1)}" y="${H - 14}" text-anchor="middle" fill="#94A3B8" font-size="11">${xv.toFixed(0)}</text>`;
+      gridHtml += `<line x1="${px.toFixed(1)}" y1="${mt}" x2="${px.toFixed(1)}" y2="${mt + ph}" stroke="rgba(148,163,184,0.12)" />`;
+      gridHtml += `<text x="${px.toFixed(1)}" y="${H - 14}" text-anchor="middle" fill="#8FA3B8" font-size="12">${xv.toFixed(0)}</text>`;
     }
     const myMx = sx(Number(matchup.my.mean || 0)), oppMx = sx(Number(matchup.opp.mean || 0));
     el.innerHTML = `
       <div style="width:100%;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
-          <b style="font-size:13.5px;color:#F1F5F9;">${titleText}</b>
-          <div style="display:flex;gap:14px;font-size:11.5px;color:#CBD5E1;">
-            <span><span style="color:#38BDF8;">●</span> ${matchup.my.display_name} (${Number(matchup.my.mean).toFixed(1)} · P10–90 ${Number(matchup.my.p10).toFixed(0)}–${Number(matchup.my.p90).toFixed(0)})</span>
-            <span><span style="color:#F97316;">●</span> ${matchup.opp.display_name} (${Number(matchup.opp.mean).toFixed(1)} · P10–90 ${Number(matchup.opp.p10).toFixed(0)}–${Number(matchup.opp.p90).toFixed(0)})</span>
+          <b style="font-size:13.5px;color:#F4F7FA;">${titleText}</b>
+          <div style="display:flex;gap:14px;font-size:12px;color:#C5D2E0;">
+            <span><span style="color:#31CF8E;">●</span> ${matchup.my.display_name} (${Number(matchup.my.mean).toFixed(1)} · P10–90 ${Number(matchup.my.p10).toFixed(0)}–${Number(matchup.my.p90).toFixed(0)})</span>
+            <span><span style="color:#FB7185;">●</span> ${matchup.opp.display_name} (${Number(matchup.opp.mean).toFixed(1)} · P10–90 ${Number(matchup.opp.p10).toFixed(0)}–${Number(matchup.opp.p90).toFixed(0)})</span>
           </div>
         </div>
-        <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:rgba(11,17,32,0.48);border-radius:8px;">
+        <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:#101923;border-radius:6px;">
           ${gridHtml}
-          <polygon points="${pOpp.area}" fill="rgba(249,115,22,0.16)" />
-          <polyline points="${pOpp.pts}" fill="none" stroke="#F97316" stroke-width="2.4" />
-          <polygon points="${pMy.area}" fill="rgba(56,189,248,0.22)" />
-          <polyline points="${pMy.pts}" fill="none" stroke="#38BDF8" stroke-width="2.6" />
-          <line x1="${myMx.toFixed(1)}" y1="${mt}" x2="${myMx.toFixed(1)}" y2="${mt + ph}" stroke="#38BDF8" stroke-width="1.6" stroke-dasharray="5,4" />
-          <line x1="${oppMx.toFixed(1)}" y1="${mt}" x2="${oppMx.toFixed(1)}" y2="${mt + ph}" stroke="#F97316" stroke-width="1.6" stroke-dasharray="5,4" />
-          <text x="${W / 2}" y="${H - 2}" text-anchor="middle" fill="#94A3B8" font-size="11">Final Weekly FPTS</text>
+          <polygon points="${pOpp.area}" fill="rgba(251,113,133,0.16)" />
+          <polyline points="${pOpp.pts}" fill="none" stroke="#FB7185" stroke-width="2.4" />
+          <polygon points="${pMy.area}" fill="rgba(49,207,142,0.20)" />
+          <polyline points="${pMy.pts}" fill="none" stroke="#31CF8E" stroke-width="2.6" />
+          <line x1="${myMx.toFixed(1)}" y1="${mt}" x2="${myMx.toFixed(1)}" y2="${mt + ph}" stroke="#31CF8E" stroke-width="1.6" stroke-dasharray="5,4" />
+          <line x1="${oppMx.toFixed(1)}" y1="${mt}" x2="${oppMx.toFixed(1)}" y2="${mt + ph}" stroke="#FB7185" stroke-width="1.6" stroke-dasharray="5,4" />
+          <text x="${W / 2}" y="${H - 2}" text-anchor="middle" fill="#8FA3B8" font-size="12">Final Weekly FPTS</text>
         </svg>
       </div>`;
   }
@@ -276,7 +276,7 @@
         height: compact ? 420 : 390,
         margin: compact ? { t: 40, b: 116, l: 42, r: 10 } : { t: 48, b: 96, l: 54, r: 18 },
         legend: compact
-          ? { orientation: "h", y: -0.28, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.5 } }
+          ? { orientation: "h", y: -0.28, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
           : { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11.5 } },
         shapes,
       });
@@ -292,7 +292,7 @@
     const wpTxt = matchup.win_prob != null ? ` · ${(matchup.win_prob * 100).toFixed(1)}% Win Odds` : "";
     const mTxt = matchup.margin_mean != null ? ` (${matchup.margin_mean >= 0 ? "+" : ""}${Number(matchup.margin_mean).toFixed(1)} Margin)` : "";
     const titleText = compact
-      ? `Score Distributions${wpTxt}${mTxt}`
+      ? `Score Distributions${wpTxt}`
       : `Simulated Score Distributions (40k Trials)${wpTxt}${mTxt}`;
     if (!global.Plotly) {
       _renderDistSvg(el, matchup, cMy, cOpp, minX, maxX, titleText);
@@ -331,14 +331,21 @@
       },
     ];
     const layout = makeLayout({
-      title: { text: titleText, font: { size: compact ? 12.5 : 14, color: "#F1F5F9" }, x: 0.02 },
-      xaxis: { type: "linear", title: "Final Weekly FPTS" },
+      title: {
+        text: titleText,
+        font: { size: compact ? 12 : 14, color: "#F4F7FA" },
+        x: 0.02,
+        y: 0.96,
+        yref: "container",
+        yanchor: "top",
+      },
+      xaxis: { type: "linear", title: { text: "Final Weekly FPTS", standoff: 10 } },
       yaxis: { type: "linear", title: compact ? "Density (%)" : "Probability Density (%)" },
-      height: compact ? 350 : 310,
-      margin: compact ? { t: 40, b: 96, l: 42, r: 10 } : { t: 58, b: 42, l: 54, r: 18 },
+      height: compact ? 345 : 335,
+      margin: compact ? { t: 42, b: 102, l: 40, r: 10 } : { t: 48, b: 84, l: 56, r: 18 },
       legend: compact
-        ? { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.5 } }
-        : { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
+        ? { orientation: "h", y: -0.30, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
+        : { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11.5 } },
       shapes: [
         { type: "line", x0: matchup.my.mean, x1: matchup.my.mean, y0: 0, y1: 1, yref: "paper", line: { color: "#38BDF8", width: 1.8, dash: "dash" } },
         { type: "line", x0: matchup.opp.mean, x1: matchup.opp.mean, y0: 0, y1: 1, yref: "paper", line: { color: "#F97316", width: 1.8, dash: "dash" } },
@@ -363,7 +370,7 @@
       height: compact ? 315 : 275,
       margin: compact ? { t: 40, b: 88, l: 16, r: 10 } : { t: 52, b: 36, l: 16, r: 16 },
       legend: compact
-        ? { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.5 } }
+        ? { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
         : { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
     }), PLOTLY_CFG);
   }
@@ -374,18 +381,18 @@
     const teams = rows.map((r) => r.team);
     const traces = [
       { x: teams, y: rows.map((r) => Number(r.playoff_pct) || 0), name: "Playoff %", type: "bar", marker: { color: "#38BDF8" } },
-      { x: teams, y: rows.map((r) => Number(r.bye_pct) || 0), name: "Top-2 Bye %", type: "bar", marker: { color: "#A78BFA" } },
-      { x: teams, y: rows.map((r) => Number(r.champ_pct) || 0), name: "Championship %", type: "bar", marker: { color: "#10B981" } },
+      { x: teams, y: rows.map((r) => Number(r.bye_pct) || 0), name: "Top-2 Bye %", type: "bar", marker: { color: "#60A5FA" } },
+      { x: teams, y: rows.map((r) => Number(r.champ_pct) || 0), name: "Championship %", type: "bar", marker: { color: "#31CF8E" } },
     ];
     global.Plotly.newPlot(elId, traces, makeLayout({
       barmode: "group",
-      title: { text: compact ? "Playoff, Bye & Champ Odds" : "Playoff, First-Round Bye & Championship Probabilities", font: { size: compact ? 12.5 : 14, color: "#F1F5F9" }, x: 0.02 },
+      title: { text: compact ? "Playoff, Bye & Champ Odds" : "Playoff, First-Round Bye & Championship Probabilities", font: { size: compact ? 12.5 : 14, color: "#F4F7FA" }, x: 0.02 },
       xaxis: { type: "category", automargin: true },
       yaxis: { type: "linear", title: "Probability %", range: [0, 105] },
       height: compact ? 370 : 330,
       margin: compact ? { t: 40, b: 108, l: 42, r: 10 } : { t: 56, b: 56, l: 54, r: 18 },
       legend: compact
-        ? { orientation: "h", y: -0.28, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.5 } }
+        ? { orientation: "h", y: -0.28, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
         : { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
     }), PLOTLY_CFG);
   }
@@ -407,7 +414,7 @@
           y: sel.map((r) => Number(r.roster_oracle_max_pts ?? r.oracle_max_pts)),
           name: compact ? "Full-Roster Max" : "Full-Roster Legal Max (Incl. Bench)",
           mode: "lines+markers",
-          line: { color: "#A78BFA", width: 2.2, dash: "dot" },
+          line: { color: "#60A5FA", width: 2.2, dash: "dot" },
         });
       }
       traces.push(
@@ -422,7 +429,7 @@
         height: compact ? 400 : 360,
         margin: compact ? { t: 40, b: 108, l: 42, r: 10 } : { t: 58, b: 44, l: 56, r: 18 },
         legend: compact
-          ? { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.5 } }
+          ? { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
           : { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
       }), PLOTLY_CFG);
       return;
@@ -464,7 +471,7 @@
       height: compact ? 430 : 390,
       margin: compact ? { t: 40, b: 108, l: 42, r: 10 } : { t: 62, b: 64, l: 56, r: 18 },
       legend: compact
-        ? { orientation: "h", y: -0.22, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.5 } }
+        ? { orientation: "h", y: -0.22, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
         : { orientation: "h", y: -0.18, x: 0.5, xanchor: "center" },
     }), PLOTLY_CFG);
   }
@@ -576,7 +583,7 @@
       "Elite Steal": "#10B981",
       "Solid Hit": "#38BDF8",
       "Fair / Hold": "#94A3B8",
-      "Injured Talent": "#A78BFA",
+      "Injured Talent": "#60A5FA",
       "Talent Miss": "#F43F5E",
       "Early Bust / IR": "#FB7185",
     };
@@ -649,7 +656,7 @@
       height: compact ? 430 : 390,
       margin: compact ? { t: 40, b: 98, l: 44, r: 10 } : { t: 48, b: 56, l: 58, r: 18 },
       legend: compact
-        ? { orientation: "h", y: -0.24, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.5 } }
+        ? { orientation: "h", y: -0.24, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
         : { orientation: "h", y: 1.03, yanchor: "bottom", x: 0.78, xanchor: "right" },
     }), PLOTLY_CFG);
   }
@@ -723,8 +730,8 @@
     if (!global.Plotly || !Array.isArray(teamsList) || teamsList.length === 0) return;
     const compact = isCompactPlot(elId);
     const palette = [
-      "#38BDF8", "#F97316", "#10B981", "#A78BFA", "#F43F5E",
-      "#FBBF24", "#2DD4BF", "#FB7185", "#60A5FA", "#34D399",
+      "#38BDF8", "#F97316", "#31CF8E", "#60A5FA", "#FB7185",
+      "#FBBF24", "#2DD4BF", "#E879F9", "#34D399", "#F59E0B",
     ];
     const allPts = teamsList.flatMap((t) => t.draws_sample || []).map(Number).filter(Number.isFinite);
     const minX = allPts.length ? Math.min(...allPts) - 10 : 120;
@@ -770,7 +777,7 @@
       height: compact ? 375 : 320,
       margin: compact ? { t: 40, b: 108, l: 42, r: 10 } : { t: 60, b: 42, l: 54, r: 18 },
       legend: compact
-        ? { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.5 } }
+        ? { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
         : { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
     }), PLOTLY_CFG);
   }
@@ -808,36 +815,37 @@
       const sd = Number(p.remaining_sd || 0);
       const yTop = sySd(sd);
       const bh = Math.max(0, mt + ph - yTop);
-      return `<rect x="${(sx(i) - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" fill="rgba(168,85,247,0.22)" stroke="rgba(168,85,247,0.55)" rx="2" />`;
+      return `<rect x="${(sx(i) - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" fill="rgba(148,163,184,0.22)" stroke="rgba(148,163,184,0.45)" rx="2" />`;
     }).join("");
 
     const nowIdx = pts.findIndex((p) => p.phase === "now");
     const nowLine = nowIdx >= 0
-      ? `<line x1="${sx(nowIdx).toFixed(1)}" y1="${mt}" x2="${sx(nowIdx).toFixed(1)}" y2="${mt + ph}" stroke="rgba(248,250,252,0.4)" stroke-width="1.5" stroke-dasharray="5,4" />`
+      ? `<line x1="${sx(nowIdx).toFixed(1)}" y1="${mt}" x2="${sx(nowIdx).toFixed(1)}" y2="${mt + ph}" stroke="rgba(244,247,250,0.4)" stroke-width="1.5" stroke-dasharray="5,4" />`
       : "";
 
     const dots = pts.map((p, i) => {
       const cx = sx(i), cy = sy(Number(p.win_prob) * 100);
       let col = "#38BDF8", r = 4.5;
       if (p.phase === "now") { col = "#F8FAFC"; r = 5.5; }
-      else if (p.highlight && p.highlight.is_past) { col = p.highlight.win_pct_delta >= 0 ? "#10B981" : "#F43F5E"; r = 6; }
+      else if (p.highlight && p.highlight.is_past) { col = p.highlight.win_pct_delta >= 0 ? "#31CF8E" : "#FB7185"; r = 6; }
       else if (p.highlight && i === topFutIdx) { col = "#F59E0B"; r = 6; }
       let ann = "";
       if (p.highlight && (p.phase !== "future" || i === topFutIdx)) {
         const h = p.highlight;
+        const sNm = shortPlayerSurname(h.player_name);
         const txt = h.is_past
-          ? `${h.player_name.split(" ").slice(-1)[0]} ${h.actual} (${h.win_pct_delta >= 0 ? "+" : ""}${h.win_pct_delta.toFixed(1)}%)`
-          : `Peak: ${h.player_name.split(" ").slice(-1)[0]} (±${h.win_pct_swing.toFixed(1)}%)`;
+          ? `${sNm} ${h.actual} (${h.win_pct_delta >= 0 ? "+" : ""}${h.win_pct_delta.toFixed(1)}%)`
+          : `Peak: ${sNm} (±${h.win_pct_swing.toFixed(1)}%)`;
         const ty = cy > mt + ph * 0.6 ? cy - 14 : cy + 18;
-        ann = `<text x="${cx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="middle" fill="#F1F5F9" font-size="10.5" font-weight="600">${txt}</text>`;
+        ann = `<text x="${cx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="middle" fill="#F4F7FA" font-size="11" font-weight="600">${txt}</text>`;
       }
-      return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r}" fill="${col}" stroke="#0F172A" stroke-width="1.5"><title>${p.label}: ${(Number(p.win_prob) * 100).toFixed(1)}% Win% | ±${Number(p.remaining_sd || 0).toFixed(1)} SD</title></circle>${ann}`;
+      return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${r}" fill="${col}" stroke="#0D141C" stroke-width="1.5"><title>${p.label}: ${(Number(p.win_prob) * 100).toFixed(1)}% Win% | ±${Number(p.remaining_sd || 0).toFixed(1)} SD</title></circle>${ann}`;
     }).join("");
 
-    const xLbls = pts.map((p, i) => `<text x="${sx(i).toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="#94A3B8" font-size="10.5">${p.label}</text>`).join("");
+    const xLbls = pts.map((p, i) => `<text x="${sx(i).toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="#94A3B8" font-size="11">${p.label}</text>`).join("");
     const yLbls = [0, 25, 50, 75, 100].map((v) => {
       const yy = sy(v);
-      return `<line x1="${ml}" y1="${yy.toFixed(1)}" x2="${W - mr}" y2="${yy.toFixed(1)}" stroke="rgba(148,163,184,${v === 50 ? 0.32 : 0.09})" ${v === 50 ? 'stroke-dasharray="4,4"' : ""} /><text x="${ml - 8}" y="${(yy + 3).toFixed(1)}" text-anchor="end" fill="#94A3B8" font-size="10">${v}%</text>`;
+      return `<line x1="${ml}" y1="${yy.toFixed(1)}" x2="${W - mr}" y2="${yy.toFixed(1)}" stroke="rgba(148,163,184,${v === 50 ? 0.32 : 0.09})" ${v === 50 ? 'stroke-dasharray="4,4"' : ""} /><text x="${ml - 8}" y="${(yy + 3).toFixed(1)}" text-anchor="end" fill="#94A3B8" font-size="11">${v}%</text>`;
     }).join("");
 
     el.innerHTML = `
@@ -847,10 +855,10 @@
           <div style="display:flex;gap:12px;font-size:11px;color:#CBD5E1;">
             <span><span style="color:#38BDF8;">●</span> Win%</span>
             <span><span style="color:rgba(56,189,248,0.6);">■</span> P10–90 / P25–75</span>
-            <span><span style="color:#C084FC;">■</span> Remaining ±SD</span>
+            <span><span style="color:#94A3B8;">■</span> Remaining ±SD</span>
           </div>
         </div>
-        <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:rgba(11,17,32,0.48);border-radius:8px;">
+        <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:rgba(13,20,28,0.68);border-radius:8px;">
           ${yLbls}
           <polygon points="${p10Poly}" fill="rgba(56,189,248,0.09)" />
           <polygon points="${p25Poly}" fill="rgba(56,189,248,0.22)" />
@@ -861,6 +869,17 @@
           ${xLbls}
         </svg>
       </div>`;
+  }
+
+  function shortPlayerSurname(name) {
+    const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return "";
+    if (parts.length === 1) return parts[0];
+    const last = parts[parts.length - 1];
+    if (/^(jr\.?|sr\.?|ii|iii|iv|v)$/i.test(last) && parts.length >= 2) {
+      return `${parts[parts.length - 2]} ${last}`;
+    }
+    return last;
   }
 
   function plotWinTrajectory(elId, traj) {
@@ -929,7 +948,7 @@
       {
         x, y: remSd, type: "bar", yaxis: "y2",
         name: compact ? "Rem ±SD" : "Remaining Variability (±SD pts)",
-        marker: { color: "rgba(168, 85, 247, 0.24)", line: { color: "rgba(168, 85, 247, 0.55)", width: 1 } },
+        marker: { color: "rgba(148, 163, 184, 0.22)", line: { color: "rgba(148, 163, 184, 0.45)", width: 1 } },
         hovertemplate: "%{x}<br>Remaining SD: ±%{y:.1f} pts<extra></extra>",
       },
       {
@@ -940,11 +959,11 @@
           size: pts.map((p) => (p.highlight ? 11 : (p.phase === "now" ? 10 : 7))),
           color: pts.map((p) => {
             if (p.phase === "now") return "#F8FAFC";
-            if (p.highlight && p.highlight.is_past) return p.highlight.win_pct_delta >= 0 ? "#10B981" : "#F43F5E";
+            if (p.highlight && p.highlight.is_past) return p.highlight.win_pct_delta >= 0 ? "#31CF8E" : "#FB7185";
             if (p.highlight) return "#F59E0B";
             return "#38BDF8";
           }),
-          line: { color: "#0F172A", width: 1.5 },
+          line: { color: "#0D141C", width: 1.5 },
         },
         text: hoverText,
         hoverinfo: "text",
@@ -966,16 +985,16 @@
         {
           x, y: projA, yaxis: "y3", type: "scatter", mode: "lines+markers",
           name: `${traj.team_a} Proj`,
-          line: { color: "#10B981", width: 2.5 },
-          marker: { size: 6, color: "#10B981", line: { color: "#0F172A", width: 1 } },
+          line: { color: "#31CF8E", width: 2.5 },
+          marker: { size: 6, color: "#31CF8E", line: { color: "#0D141C", width: 1 } },
           text: hoverProjA,
           hoverinfo: "text",
         },
         {
           x, y: projB, yaxis: "y3", type: "scatter", mode: "lines+markers",
           name: `${traj.team_b} Proj`,
-          line: { color: "#F43F5E", width: 2.2, dash: "dot" },
-          marker: { size: 5.5, color: "#F43F5E", line: { color: "#0F172A", width: 1 } },
+          line: { color: "#FB7185", width: 2.2, dash: "dot" },
+          marker: { size: 5.5, color: "#FB7185", line: { color: "#0D141C", width: 1 } },
           text: hoverProjB,
           hoverinfo: "text",
         }
@@ -983,25 +1002,52 @@
     }
 
     const annotations = [];
-    // Find the single highest-swing future day so we don't crowd every future day with overlapping labels
+    // Find the single highest-swing future day and single biggest past shift
     let topFutIdx = -1;
     let topFutSwing = 0;
+    let topPastIdx = -1;
+    let topPastAbs = 0;
     pts.forEach((p, idx) => {
       if (p.phase === "future" && p.highlight && p.highlight.win_pct_swing > topFutSwing) {
         topFutSwing = p.highlight.win_pct_swing;
         topFutIdx = idx;
       }
+      if (p.phase === "past" && p.highlight && Math.abs(p.highlight.win_pct_delta || 0) > topPastAbs) {
+        topPastAbs = Math.abs(p.highlight.win_pct_delta || 0);
+        topPastIdx = idx;
+      }
     });
     pts.forEach((p, idx) => {
       if (!p.highlight) return;
-      if (p.phase === "future" && idx !== topFutIdx) return;
+      if (compact) {
+        if (idx !== topPastIdx && idx !== topFutIdx) return;
+      } else if (p.phase === "future" && idx !== topFutIdx) {
+        return;
+      }
       const h = p.highlight;
-      const lastNm = h.player_name.split(" ").slice(-1)[0];
+      const lastNm = shortPlayerSurname(h.player_name);
       const lbl = h.is_past
-        ? `${lastNm} ${h.actual} (${h.win_pct_delta >= 0 ? "+" : ""}${h.win_pct_delta.toFixed(1)}%)`
+        ? (compact
+          ? `${lastNm} ${h.win_pct_delta >= 0 ? "+" : ""}${h.win_pct_delta.toFixed(1)}%`
+          : `${lastNm} ${h.actual} (${h.win_pct_delta >= 0 ? "+" : ""}${h.win_pct_delta.toFixed(1)}%)`)
         : (compact
-          ? `Peak: ${lastNm} (±${h.win_pct_swing.toFixed(1)}%)`
+          ? `Peak: ${lastNm} ±${h.win_pct_swing.toFixed(1)}%`
           : `Peak Swing: ${lastNm} (±${h.win_pct_swing.toFixed(1)}%)`);
+      const bothHigh = compact && topPastIdx >= 0 && topFutIdx >= 0 && wp[topPastIdx] > 62 && wp[topFutIdx] > 62;
+      const bothLow = compact && topPastIdx >= 0 && topFutIdx >= 0 && wp[topPastIdx] < 38 && wp[topFutIdx] < 38;
+      let axVal = 0;
+      let ayVal = wp[idx] > 65 ? 30 : -32;
+      if (compact) {
+        if (bothHigh) {
+          ayVal = idx === topPastIdx ? 26 : 60;
+          axVal = idx === topPastIdx ? -12 : 12;
+        } else if (bothLow) {
+          ayVal = idx === topPastIdx ? -24 : -58;
+          axVal = idx === topPastIdx ? -12 : 12;
+        } else {
+          ayVal = wp[idx] > 62 ? 32 : (wp[idx] < 38 ? -28 : (idx === topPastIdx ? -28 : 32));
+        }
+      }
       annotations.push({
         x: p.label,
         y: wp[idx],
@@ -1010,12 +1056,12 @@
         showarrow: true,
         arrowhead: 2,
         arrowsize: 0.8,
-        arrowcolor: h.is_past ? (h.win_pct_delta >= 0 ? "#10B981" : "#F43F5E") : "#F59E0B",
-        ax: 0,
-        ay: wp[idx] > 65 ? 30 : -32,
-        font: { size: compact ? 9.5 : 10, color: "#F1F5F9" },
-        bgcolor: "rgba(15, 23, 42, 0.88)",
-        bordercolor: "rgba(148, 163, 184, 0.3)",
+        arrowcolor: h.is_past ? (h.win_pct_delta >= 0 ? "#31CF8E" : "#FB7185") : "#F59E0B",
+        ax: axVal,
+        ay: ayVal,
+        font: { size: 11, color: "#F4F7FA" },
+        bgcolor: "rgba(13, 20, 28, 0.90)",
+        bordercolor: "rgba(148, 163, 184, 0.35)",
         borderwidth: 1,
         borderpad: 3,
       });
@@ -1032,25 +1078,28 @@
       shapes.push({
         type: "line", xref: "x", x0: pts[nowIdx].label, x1: pts[nowIdx].label,
         yref: "paper", y0: 0, y1: 1,
-        line: { color: "rgba(248, 250, 252, 0.35)", width: 1.5, dash: "dash" },
+        line: { color: "rgba(244, 247, 250, 0.38)", width: 1.5, dash: "dash" },
       });
     }
 
     const layoutCfg = {
       title: {
         text: compact
-          ? `${traj.team_a} vs ${traj.team_b} · Win% Trajectory`
+          ? `${traj.team_a} vs ${traj.team_b} · Win%`
           : (hasProj
             ? `${traj.team_a} vs ${traj.team_b} — Weekly Win% & Projected Score Trajectory`
             : `${traj.team_a} vs ${traj.team_b} — Weekly Win% Trajectory & Variability Decay`),
-        font: { size: compact ? 12.5 : 14, color: "#F1F5F9" },
+        font: { size: compact ? 12 : 14, color: "#F4F7FA" },
         x: 0.02,
+        y: 0.97,
+        yref: "container",
+        yanchor: "top",
       },
-      xaxis: { type: "category", title: "", anchor: hasProj ? "y3" : "y" },
+      xaxis: { type: "category", title: "", anchor: hasProj ? "y3" : "y", tickangle: compact ? -35 : 0 },
       yaxis: {
         type: "linear",
         title: compact ? "Win%" : "Win Probability (%)",
-        range: [0, 102],
+        range: [0, 104],
         ...(hasProj ? { domain: [0.40, 1.0] } : {}),
       },
       yaxis2: {
@@ -1060,15 +1109,15 @@
         rangemode: "tozero",
         showgrid: false,
         automargin: true,
-        font: { color: "#C084FC" },
+        font: { color: "#94A3B8" },
       },
       shapes,
       annotations,
-      height: compact ? (hasProj ? 530 : 410) : (hasProj ? 470 : 350),
-      margin: compact ? { t: 40, b: 122, l: 42, r: 44 } : { t: 74, b: 42, l: 56, r: 58 },
+      height: compact ? (hasProj ? 560 : 440) : (hasProj ? 520 : 410),
+      margin: compact ? { t: 62, b: 148, l: 42, r: 42 } : { t: 54, b: 102, l: 58, r: 60 },
       legend: compact
-        ? { orientation: "h", y: -0.22, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.2 } }
-        : { orientation: "h", y: 1.02, yanchor: "bottom", x: 1, xanchor: "right" },
+        ? { orientation: "h", y: -0.34, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
+        : { orientation: "h", y: -0.17, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11.5 } },
     };
     if (hasProj) {
       layoutCfg.yaxis3 = {

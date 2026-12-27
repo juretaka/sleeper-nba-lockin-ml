@@ -2,14 +2,14 @@
 (function () {
   "use strict";
 
-  const { render: renderTable, escapeHtml, badgeClassFor } = window.SmartTables;
+  const { render: renderTable, escapeHtml, badgeClassFor, renderNbaBadge } = window.SmartTables;
   const Charts = window.ProCharts;
   const IS_STATIC = Boolean(window.LOCKIN_STATIC_MODE);
   const DEFAULT_ACTIONS_URL = "https://github.com/juretaka/sleeper-nba-lockin-ml/actions/workflows/daily_update.yml";
   const STATIC_LOCK_TIP = "Static GitHub Pages snapshot — run locally (sleeper-lockin serve) to save locks & re-simulate";
   const LOCK_INTERACTIVE_SELECTOR = ".sim-lock-btn, .whatif-lock-btn, .slot-chip-btn, .apply-plan-btn, .sim-plan-btn, .st-checkbox, .st-cell-select, .lock-clear-btn, .lock-mode-btn, .lock-save-btn, .lock-discard-btn, .lock-sim-run-btn, #sim-commit-btn, #sim-discard-btn, .sim-revert-chip-btn";
 
-  const SIM_COMPARE_COLORS = ["#38BDF8", "#A78BFA", "#10B981", "#F59E0B", "#EC4899", "#2DD4BF", "#F472B6", "#60A5FA"];
+  const SIM_COMPARE_COLORS = ["#38BDF8", "#60A5FA", "#31CF8E", "#F59E0B", "#FB7185", "#2DD4BF", "#F97316", "#93C5FD"];
   const ALLOWED_SIM_WORLDS = [600, 1500, 3000, 5000, 10000];
   function _readSavedSimWorlds() {
     try {
@@ -35,6 +35,11 @@
     bootstrap: null,
     simWorlds: initialSimWorlds,
     activeTab: "gameday",
+    gdSubTab: "decisions",
+    gdRosterSide: "my",
+    gdActivePlanIdx: 0,
+    gdDecisionFilter: "open",
+    gdExpandedPids: {},
     myLocks: {},
     oppLocks: {},
     lockMode: "save",
@@ -350,6 +355,9 @@
 
   let _progressSeq = 0;
   let _progressActiveId = 0;
+  let _progressTabId = null;
+  let _progressProfileKey = null;
+  const GLOBAL_PROGRESS_PROFILES = new Set(["lock", "lock_save", "simulate", "refresh"]);
   let _progressTimer = null;
   let _progressHideTimer = null;
   let _progressOverrideStage = null;
@@ -436,7 +444,7 @@
     return "";
   }
 
-  function startActionProgress(profileKey) {
+  function startActionProgress(profileKey, tabId = state.activeTab) {
     const prof = ACTION_PROFILES[profileKey];
     if (!prof) return 0;
     const bar = document.getElementById("global-progress-bar");
@@ -453,6 +461,8 @@
 
     const token = ++_progressSeq;
     _progressActiveId = token;
+    _progressTabId = tabId || null;
+    _progressProfileKey = profileKey;
     _progressOverrideStage = null;
     bar.dataset.profileKey = profileKey;
     const startMs = performance.now();
@@ -467,11 +477,16 @@
         ]
       : (prof.stages || ["Working..."]);
 
-    bar.classList.remove("hidden");
+    const isGlobal = GLOBAL_PROGRESS_PROFILES.has(profileKey);
+    const shouldShow = isGlobal || !_progressTabId || state.activeTab === _progressTabId;
+    bar.classList.toggle("hidden", !shouldShow);
     if (titleEl) titleEl.textContent = prof.title;
 
     const tick = () => {
       if (_progressActiveId !== token) return;
+      const visibleNow = isGlobal || !_progressTabId || state.activeTab === _progressTabId;
+      bar.classList.toggle("hidden", !visibleNow);
+      if (!visibleNow) return;
       const elapsed = performance.now() - startMs;
       // Smooth asymptotic progress toward 94% so it never stalls at 99% prematurely
       const pct = Math.min(94, Math.max(6, Math.round(95 * (1 - Math.exp(-elapsed / (estMs * 0.48))))));
@@ -1095,24 +1110,45 @@
     applyBootstrapUI(boot);
   }
 
+  const SECONDARY_TABS = new Set(["guide", "rankings", "history", "draft", "backtest"]);
+
   function switchTab(tabId) {
     state.activeTab = tabId;
     document.querySelectorAll(".nav-item").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.tab === tabId);
-    });
-    document.querySelectorAll(".mobile-tab-pill").forEach((btn) => {
       const isAct = btn.dataset.tab === tabId;
       btn.classList.toggle("active", isAct);
-      if (isAct && typeof btn.scrollIntoView === "function") {
-        btn.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
-      }
+      if (isAct) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    });
+    document.querySelectorAll(".mobile-bottom-item[data-tab]").forEach((btn) => {
+      const isAct = btn.dataset.tab === tabId;
+      btn.classList.toggle("active", isAct);
+      if (isAct) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    });
+    const moreBtn = document.getElementById("mobile-more-btn");
+    if (moreBtn) {
+      moreBtn.classList.toggle("has-active-sub", SECONDARY_TABS.has(tabId));
+      if (SECONDARY_TABS.has(tabId)) moreBtn.setAttribute("aria-current", "page");
+      else moreBtn.removeAttribute("aria-current");
+    }
+    document.querySelectorAll(".more-sheet-tab[data-tab]").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.tab === tabId);
     });
     document.querySelectorAll(".tab-view").forEach((v) => {
       v.classList.toggle("active", v.id === `view-${tabId}`);
     });
     // Close mobile rail if open
-    document.getElementById("nav-rail").classList.remove("open");
-    document.getElementById("rail-backdrop").classList.remove("open");
+    const rail = document.getElementById("nav-rail");
+    const backdrop = document.getElementById("rail-backdrop");
+    if (rail) rail.classList.remove("open");
+    if (backdrop) backdrop.classList.remove("open");
+    const pBar = document.getElementById("global-progress-bar");
+    if (pBar && _progressActiveId && _progressTimer) {
+      const isGlobal = GLOBAL_PROGRESS_PROFILES.has(_progressProfileKey);
+      const visibleNow = isGlobal || !_progressTabId || tabId === _progressTabId;
+      pBar.classList.toggle("hidden", !visibleNow);
+    }
     loadTab(tabId);
   }
 
@@ -1132,7 +1168,9 @@
       if (el) {
         el.innerHTML = `<div class="glass-card"><div class="kpi-lbl kpi-neg">Load Error</div><div class="call-why">${escapeHtml(err.message)}</div></div>`;
       }
-      showToast(err.message, true);
+      if (state.activeTab === tabId) {
+        showToast(err.message, true);
+      }
     }
   }
 
@@ -1626,10 +1664,30 @@
     return out;
   }
 
+  function _renderGameDayCharts(data) {
+    if (!data || !data.opp) return;
+    const distEl = document.getElementById("gd-dist-chart");
+    const trajEl = document.getElementById("gd-traj-chart");
+    if (!distEl) return;
+    Charts.plotMatchupDist("gd-dist-chart", data, buildOverlayScenariosList(data));
+    if (data.win_trajectory && trajEl) {
+      Charts.plotWinTrajectory("gd-traj-chart", data.win_trajectory);
+      renderTrajectoryBreakdown("gd-traj-breakdown", data.win_trajectory);
+    }
+    if (window.Plotly && window.Plotly.Plots && typeof window.Plotly.Plots.resize === "function") {
+      requestAnimationFrame(() => {
+        if (distEl && distEl.offsetWidth > 0) window.Plotly.Plots.resize(distEl);
+        if (trajEl && trajEl.offsetWidth > 0) window.Plotly.Plots.resize(trajEl);
+      });
+    }
+  }
+
   function refreshDistChartOverlay() {
     const activeData = state.lastRenderedGameDayData || state.cache[_savedGameDayKey()];
     if (!activeData || !activeData.opp) return;
-    Charts.plotMatchupDist("gd-dist-chart", activeData, buildOverlayScenariosList(activeData));
+    if (state.gdSubTab === "charts") {
+      Charts.plotMatchupDist("gd-dist-chart", activeData, buildOverlayScenariosList(activeData));
+    }
     const overlayBtn = document.getElementById("sim-cmp-overlay-all-btn");
     if (overlayBtn) {
       const cnt = Object.values(state.simOverlayIds).filter(Boolean).length;
@@ -1651,7 +1709,12 @@
     document.querySelectorAll(".sim-cmp-overlay-cb").forEach((cb) => {
       cb.checked = Boolean(state.simOverlayIds[cb.dataset.simId]);
     });
-    refreshDistChartOverlay();
+    if (!anyChecked && state.gdSubTab !== "charts") {
+      const chartsBtn = document.querySelector('#view-gameday [data-gd-subtab="charts"]');
+      if (chartsBtn) chartsBtn.click();
+    } else {
+      refreshDistChartOverlay();
+    }
     if (!anyChecked) {
       const chart = document.getElementById("gd-dist-chart");
       if (chart) chart.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1725,7 +1788,7 @@
               <span class="sim-cmp-dot" style="background:${r.color};"></span>
               <span class="sim-cmp-name">${escapeHtml(r.name)}</span>
               ${!r.isBaseline ? `<button type="button" class="sim-cmp-rename-btn" data-sim-id="${escapeHtml(r.id)}" title="Rename scenario">✎</button>` : ""}
-              ${r.isViewing ? `<span class="badge badge-violet">Viewing</span>` : ""}
+              ${r.isViewing ? `<span class="badge badge-sim">Viewing</span>` : ""}
               ${r.isBaseline ? `<span class="badge badge-cyan">Saved</span>` : ""}
             </div>
           </td>
@@ -1768,7 +1831,7 @@
         ? `<span class="sim-cmp-detail-lbl">Saved Baseline:</span> ${Object.values(state.savedLockState.myLocks || {}).filter(Boolean).length} your locks · ${Object.values(state.savedLockState.oppLocks || {}).filter(Boolean).length} opp locks · Win% Range: <b>${wpRange}</b>${r.marginSd != null ? ` · Margin SD ±${Number(r.marginSd).toFixed(1)}` : ""}`
         : `
           <div class="sim-cmp-detail-grid">
-            <div><span class="sim-cmp-detail-lbl">My Changes:</span> ${myCh.length ? myCh.map((c) => `<span class="badge badge-violet">${escapeHtml(fmtCh(c))}</span>`).join(" ") : "<span class='muted'>None</span>"}</div>
+            <div><span class="sim-cmp-detail-lbl">My Changes:</span> ${myCh.length ? myCh.map((c) => `<span class="badge badge-sim">${escapeHtml(fmtCh(c))}</span>`).join(" ") : "<span class='muted'>None</span>"}</div>
             <div><span class="sim-cmp-detail-lbl">Opp Changes:</span> ${oppCh.length ? oppCh.map((c) => `<span class="badge badge-amber">${escapeHtml(fmtCh(c))}</span>`).join(" ") : "<span class='muted'>None</span>"}</div>
             <div><span class="sim-cmp-detail-lbl">Win% Range:</span> <b>${wpRange}</b>${r.marginSd != null ? ` · Margin SD ±${Number(r.marginSd).toFixed(1)}` : ""}</div>
           </div>`;
@@ -1781,7 +1844,7 @@
         <div class="sim-compare-head">
           <div class="sim-compare-head-left">
             <span class="sim-compare-title">📊 Compare Simulations</span>
-            <span class="badge badge-violet">${state.simHistory.length} saved</span>
+            <span class="badge badge-sim">${state.simHistory.length} saved</span>
             ${isAuthed ? `<span class="badge sim-cmp-saved-badge" title="Saved privately to your Google account">☁️ Synced</span>` : ""}
             <span class="muted" style="font-size:11.5px;">Click View to switch • Check loaded rows to overlay curves below</span>
           </div>
@@ -2400,7 +2463,7 @@
     state.simBusy = true;
 
     const view = document.getElementById("view-gameday");
-    const hasExisting = Boolean(view && view.querySelector(".hero-grid"));
+    const hasExisting = Boolean(view && (view.querySelector(".gd-scoreboard-band") || view.querySelector(".hero-grid")));
     const pill = document.getElementById("top-win-pill");
     const prevPillText = pill ? pill.textContent : "";
     const prevPillClass = pill ? pill.className : "win-pill hidden";
@@ -3107,7 +3170,7 @@
       <div class="sim-workbench-banner" role="status" aria-live="polite">
         <div class="sim-wb-head">
           <div class="sim-wb-title-row">
-            <span class="badge badge-violet">🧪 SIMULATED — NOT SAVED</span>
+            <span class="badge badge-sim">🧪 SIMULATED — NOT SAVED</span>
             <span class="sim-wb-title">What-If Impact (${nChanges} staged change${nChanges === 1 ? "" : "s"})</span>
             <span class="sim-wb-sub">Nothing has been written to disk</span>
           </div>
@@ -3165,273 +3228,494 @@
     updateTopbarFromMatchup(data);
     const view = document.getElementById("view-gameday");
     const margin = data.margin_mean;
-    const mCls = margin !== null && margin >= 0 ? "kpi-pos" : "kpi-neg";
 
     const mySavedCount = Object.values(state.myLocks).filter(Boolean).length;
     const oppSavedCount = Object.values(state.oppLocks).filter(Boolean).length;
     const simChangesCount = isSimActive ? Number(simDelta.n_changes || 0) : 0;
     const oppSimCount = isSimActive ? Number(simDelta.n_opp_changes || 0) : 0;
 
-    const lockModeBarHtml = `
-      <div class="lock-mode-bar${isSimMode ? " is-sim-mode" : ""}">
-        <div class="lock-mode-left">
-          <div class="segmented" role="group" aria-label="Lock interaction mode">
-            <button type="button" class="seg-btn lock-mode-btn${!isSimMode ? " active" : ""}" data-mode="save" aria-pressed="${!isSimMode ? "true" : "false"}">💾 Save Locks</button>
-            <button type="button" class="seg-btn lock-mode-btn${isSimMode ? " sim-active" : ""}" data-mode="simulate" aria-pressed="${isSimMode ? "true" : "false"}">🧪 Simulate (What-If)</button>
+    // Scoreboard Band metrics
+    const hasOpp = Boolean(data.opp);
+    const winPctVal = (hasOpp && data.win_prob != null) ? Math.max(0, Math.min(100, Number(data.win_prob) * 100)) : null;
+    const winPctTxt = winPctVal != null ? `${winPctVal.toFixed(1)}%` : "BYE";
+    const loPct = data.win_prob_low != null ? Math.round(Number(data.win_prob_low) * 100) : null;
+    const hiPct = data.win_prob_high != null ? Math.round(Number(data.win_prob_high) * 100) : null;
+    const rangeTxt = (loPct != null && hiPct != null) ? `Range ${loPct}–${hiPct}%` : "";
+    const sdTxt = data.margin_sd != null ? `SD ±${Number(data.margin_sd).toFixed(1)}` : "";
+    const marginTxt = margin !== null ? `${margin >= 0 ? "+" : ""}${margin.toFixed(1)}` : "";
+
+    const myEvDeltaHtml = isSimActive ? _deltaPillHtml(simDelta.my_ev_delta, 1) : "";
+    const oppEvDeltaHtml = (isSimActive && hasOpp) ? _deltaPillHtml(simDelta.opp_ev_delta, 1, "", { invert: true }) : "";
+    const simBandDeltaTxt = (isSimActive && simDelta.win_prob_before != null && simDelta.win_prob_after != null)
+      ? `Base ${(simDelta.win_prob_before * 100).toFixed(1)}% → ${(simDelta.win_prob_after * 100).toFixed(1)}% (${_fmtSigned(simDelta.win_prob_delta_pct, 1, "%")})`
+      : "";
+
+    const scoreboardBandHtml = `
+      <section class="gd-scoreboard-band${isSimMode ? " is-sim" : ""}" aria-label="Matchup scoreboard">
+        <div class="gd-sb-top">
+          <div class="gd-sb-mode-wrap">
+            <div class="gd-mode-toggle" role="group" aria-label="Lock interaction mode">
+              <button type="button" class="gd-mode-btn lock-mode-btn${!isSimMode ? " active" : ""}" data-mode="save" aria-pressed="${!isSimMode ? "true" : "false"}">Live</button>
+              <button type="button" class="gd-mode-btn lock-mode-btn${isSimMode ? " active" : ""}" data-mode="simulate" aria-pressed="${isSimMode ? "true" : "false"}">What-If</button>
+            </div>
+            <span class="gd-sb-state-lbl">${isSimMode ? "Sandbox · No Save" : `Wk ${data.week} · ${mySavedCount} you · ${oppSavedCount} opp`}</span>
           </div>
-          <span class="lock-mode-hint">${isSimMode
-            ? "Sandbox active — stage what-if edits in the tables or cards below, then click Run Simulation to preview Win% / EV / SD without saving."
-            : "Live save mode — stage lock toggles, slots, games, or plans, then click Save & Recalculate. Nothing runs or freezes until you click it."}</span>
+          <div class="gd-sb-actions">
+            ${isSimActive ? `<span class="gd-sb-pill">${simChangesCount} unsaved sim</span>` : ""}
+            ${(!isSimMode && mySavedCount) ? `<button type="button" class="gd-sb-clear-btn lock-clear-btn" id="clear-my-locks-btn">Clear (${mySavedCount})</button>` : ""}
+          </div>
         </div>
-        <div class="lock-mode-right">
-          <span class="badge badge-cyan">💾 Saved Wk ${data.week}: ${mySavedCount} yours · ${oppSavedCount} opp</span>
-          ${isSimActive ? `<span class="badge badge-violet">🧪 ${simChangesCount} unsaved sim</span>` : ""}
-          ${(!isSimMode && mySavedCount) ? `<button type="button" class="btn btn-sm lock-clear-btn" id="clear-my-locks-btn">Clear My Locks (${mySavedCount})</button>` : ""}
+        <div class="gd-sb-scores">
+          <div class="gd-sb-team">
+            <div class="gd-sb-team-name">${escapeHtml(data.my.display_name)}</div>
+            <div class="gd-sb-team-pts">${data.my.mean.toFixed(1)}${myEvDeltaHtml}</div>
+            <div class="gd-sb-team-sub">P10–90 ${data.my.p10.toFixed(0)}–${data.my.p90.toFixed(0)}</div>
+          </div>
+          <div class="gd-sb-center">
+            <div class="gd-sb-win-val">${winPctTxt}</div>
+            <div class="gd-sb-win-sub">${isSimMode ? `WHAT-IF · ${marginTxt || "UNSAVED"}` : (hasOpp ? `WIN · ${marginTxt}` : "BYE WEEK")}</div>
+            ${(rangeTxt || sdTxt) && hasOpp ? `<div class="gd-sb-range">${[rangeTxt, sdTxt].filter(Boolean).join(" · ")}</div>` : ""}
+            ${simBandDeltaTxt ? `<div class="gd-sb-sim-delta">${escapeHtml(simBandDeltaTxt)}</div>` : ""}
+          </div>
+          <div class="gd-sb-team right">
+            <div class="gd-sb-team-name">${hasOpp ? escapeHtml(data.opp.display_name) : "Bye Week"}</div>
+            <div class="gd-sb-team-pts">${hasOpp ? `${data.opp.mean.toFixed(1)}${oppEvDeltaHtml}` : "—"}</div>
+            <div class="gd-sb-team-sub">${hasOpp ? `P10–90 ${data.opp.p10.toFixed(0)}–${data.opp.p90.toFixed(0)}` : "No opponent"}</div>
+          </div>
         </div>
-      </div>`;
+        ${winPctVal != null ? `
+          <div class="gd-sb-bar" role="img" aria-label="Win probability ${winPctVal.toFixed(1)} percent">
+            <div class="gd-sb-bar-fill" style="width:${winPctVal.toFixed(1)}%"></div>
+            <span class="gd-sb-bar-mid" aria-hidden="true"></span>
+          </div>` : ""}
+      </section>`;
 
     const simBannerHtml = isSimActive ? _renderSimWorkbenchBanner(simDelta, data) : "";
     const simCompareHtml = _renderSimCompareTray();
 
+    // Holistic Plans: single compact scrollable chip strip + 1 active plan bar
     const holisticPlans = Array.isArray(data.holistic_plans) ? data.holistic_plans : [];
     const holisticMeta = data.holistic_meta || {};
-    const plansHtml = holisticPlans.length
-      ? `
-      <div class="section-header">
-        <div>
-          <div class="section-title">Holistic Locking Approaches (Collision-Free Plans)</div>
-          <div class="section-sub">${Number(holisticMeta.total_combos || 0)} feasible joint slot plans evaluated • resolves multi-player C/PF/F/G overlaps against opponent odds</div>
-        </div>
-      </div>
-      <div class="plans-grid">
-        ${holisticPlans.map((pl, idx) => {
-          const wpTxt = pl.win_prob != null ? `${(pl.win_prob * 100).toFixed(1)}%` : "—";
-          const wpDelta = pl.win_prob_delta_pct != null ? `${pl.win_prob_delta_pct >= 0 ? "+" : ""}${pl.win_prob_delta_pct.toFixed(1)}%` : "";
-          const wpCls = pl.win_prob_delta_pct > 0 ? "kpi-pos" : (pl.win_prob_delta_pct < 0 ? "kpi-neg" : "");
-          const badgeCls = pl.tone === "lock" ? "badge-emerald" : (pl.tone === "pass" ? "badge-amber" : (pl.tone === "neutral" ? "badge-slate" : "badge-cyan"));
+    if (state.gdActivePlanIdx >= holisticPlans.length) state.gdActivePlanIdx = 0;
+    const activePlan = holisticPlans[state.gdActivePlanIdx] || null;
+    const plansHtml = holisticPlans.length && activePlan
+      ? (() => {
+          const pl = activePlan;
+          const pIdx = state.gdActivePlanIdx;
           const lockPills = (pl.locks || []).length
             ? pl.locks.map((l) => `<span class="plan-lock-pill"><span>${escapeHtml(l.player_name)}</span><span class="slot-tag">→ ${escapeHtml(l.slot)}</span><span class="muted">(${Number(l.score).toFixed(1)})</span></span>`).join("")
-            : `<span class="muted" style="font-size:11.5px;">No new open locks (wait on all upcoming games)</span>`;
+            : `<span class="muted" style="font-size:12px;">No new open locks (wait on upcoming games)</span>`;
           const openTxt = (pl.open_slots || []).length ? pl.open_slots.join(", ") : "None";
           const actionHtml = pl.n_locks > 0
             ? (isSimMode
-              ? `<button type="button" class="btn btn-sm btn-sim sim-plan-btn" data-plan-idx="${idx}">🧪 Simulate Plan (Lock ${pl.n_locks})</button>`
-              : `<div class="plan-foot-btns">
-                  <button type="button" class="btn btn-sm ${pl.is_recommended ? "btn-primary " : ""}apply-plan-btn" data-plan-idx="${idx}">💾 Apply Plan (Lock ${pl.n_locks})</button>
-                  <button type="button" class="btn btn-sm btn-sim sim-plan-btn" data-plan-idx="${idx}">🧪 Simulate</button>
-                </div>`)
-            : `<span class="badge badge-slate">Baseline (Wait on All)</span>`;
+              ? `<button type="button" class="btn btn-sm btn-sim sim-plan-btn" data-plan-idx="${pIdx}">Simulate Plan (${pl.n_locks})</button>`
+              : `<button type="button" class="btn btn-sm gd-btn-lock apply-plan-btn" data-plan-idx="${pIdx}">Apply Plan (${pl.n_locks})</button>
+                 <button type="button" class="btn btn-sm btn-sim sim-plan-btn" data-plan-idx="${pIdx}">Simulate</button>`)
+            : `<span class="badge badge-slate">Wait on All</span>`;
           return `
-            <div class="plan-card ${escapeHtml(pl.tone || "cyan")}">
-              <div class="plan-head">
-                <div class="plan-title">${escapeHtml(pl.label)}</div>
-                <span class="badge ${badgeCls}">${pl.n_locks > 0 ? `Lock ${pl.n_locks}` : "Pass All"}</span>
+            <div class="gd-plan-wrap">
+              <div class="gd-plan-strip" role="group" aria-label="Holistic locking approaches">
+                ${holisticPlans.map((cand, idx) => {
+                  const wpStr = cand.win_prob != null ? `${(cand.win_prob * 100).toFixed(1)}%` : "—";
+                  const dStr = cand.win_prob_delta_pct != null ? ` ${cand.win_prob_delta_pct >= 0 ? "+" : ""}${cand.win_prob_delta_pct.toFixed(1)}%` : "";
+                  return `<button type="button" class="gd-plan-chip${idx === pIdx ? " active" : ""}" data-select-plan-idx="${idx}" aria-pressed="${idx === pIdx ? "true" : "false"}">${escapeHtml(cand.label)} · <span class="mono">${wpStr}${dStr}</span></button>`;
+                }).join("")}
               </div>
-              <div class="plan-metrics">
-                <div class="plan-m">
-                  <span class="plan-m-lbl">Win%</span>
-                  <span class="plan-m-val ${wpCls}">${wpTxt}${wpDelta ? ` <small>(${wpDelta})</small>` : ""}</span>
+              <div class="gd-plan-active-bar">
+                <div class="gd-plan-active-main">
+                  <div class="gd-plan-active-meta">
+                    <span class="gd-plan-active-title">${escapeHtml(pl.label)}</span>
+                    <span class="mono gd-plan-stat">EV ${Number(pl.ev).toFixed(1)}</span>
+                    <span class="mono gd-plan-stat">P10–90 ${Number(pl.p10).toFixed(0)}–${Number(pl.p90).toFixed(0)}</span>
+                    <span class="mono gd-plan-stat">SD ${Number(pl.sd).toFixed(1)}</span>
+                    <span class="gd-plan-combos">${Number(holisticMeta.total_combos || 0)} plans checked</span>
+                  </div>
+                  <div class="plan-locks-list">${lockPills}</div>
+                  <div class="gd-plan-open">Open slots: <span class="mono">${escapeHtml(openTxt)}</span>${pl.summary ? ` · ${escapeHtml(pl.summary)}` : ""}</div>
                 </div>
-                <div class="plan-m">
-                  <span class="plan-m-lbl">Proj EV</span>
-                  <span class="plan-m-val">${Number(pl.ev).toFixed(1)}</span>
-                </div>
-                <div class="plan-m">
-                  <span class="plan-m-lbl">P10–P90</span>
-                  <span class="plan-m-val">${Number(pl.p10).toFixed(0)}–${Number(pl.p90).toFixed(0)}</span>
-                </div>
-                <div class="plan-m">
-                  <span class="plan-m-lbl">SD</span>
-                  <span class="plan-m-val">${Number(pl.sd).toFixed(1)}</span>
-                </div>
+                <div class="gd-plan-active-actions">${actionHtml}</div>
               </div>
-              <div class="plan-locks-list">${lockPills}</div>
-              <div class="plan-open-slots"><b>Open Slots Remaining:</b> <span class="mono">${escapeHtml(openTxt)}</span></div>
-              <div class="plan-summary">${escapeHtml(pl.summary || "")}</div>
-              <div class="plan-foot">${actionHtml}</div>
             </div>`;
-        }).join("")}
-      </div>`
+        })()
       : "";
 
+    // Decision Ledger rows
     const openPlayed = (data.decisions || [])
       .filter((d) => d.status === "PLAYED_OPEN")
-      .sort((a, b) => (a.recommendation === "PASS" ? 0 : 1) - (b.recommendation === "PASS" ? 0 : 1) || Math.abs(a.win_prob_delta || 0) - Math.abs(b.win_prob_delta || 0));
+      .sort((a, b) => (a.recommendation === "LOCK" ? 0 : 1) - (b.recommendation === "LOCK" ? 0 : 1) || Math.abs(b.win_prob_delta || 0) - Math.abs(a.win_prob_delta || 0));
+    const lockNowCount = openPlayed.filter((d) => d.recommendation === "LOCK").length;
+    const passCount = openPlayed.filter((d) => d.recommendation !== "LOCK").length;
+    const lockedRosterRows = myTableRows.filter((r) => Boolean(r.locked));
 
-    const cardsHtml = openPlayed.length
-      ? openPlayed.slice(0, 6).map((d) => {
-          const pillCls = d.tone === "lock" ? "badge-emerald" : "badge-amber";
-          const slotOpts = Array.isArray(d.slot_options) ? d.slot_options : [];
-          const slotStrip = slotOpts.length
-            ? `<div class="slot-compare-strip">
-                ${slotOpts.map((o) => {
-                  if (!o.available) {
-                    return `<span class="slot-chip unavail" title="${escapeHtml(o.reason || "Occupied")}">${escapeHtml(o.slot)}</span>`;
-                  }
-                  const winTxt = o.flex_win_prob != null ? ` · ${(o.flex_win_prob * 100).toFixed(1)}%` : "";
-                  const lbl = o.is_best
-                    ? `★ ${o.slot} · Flex ${o.flex_ev.toFixed(1)}${winTxt}`
-                    : `${o.slot} · ${o.flex_ev_vs_best >= 0 ? "+" : ""}${o.flex_ev_vs_best.toFixed(1)} EV`;
-                  const tip = `${isSimMode ? "[Simulate Only] " : ""}Posture: ${d.slot_posture_label || "Balanced EV"} | Static EV ${o.static_ev.toFixed(1)}, Flex EV ${o.flex_ev.toFixed(1)}, P10 ${o.flex_p10.toFixed(1)}, P90 ${o.flex_p90.toFixed(1)}${o.bench_rescue_pct > 0 ? ` | Bench rescue ${o.bench_rescue_pct.toFixed(0)}%` : ""}`;
-                  return `<button type="button" class="slot-chip slot-chip-btn${o.is_best ? " best" : ""}" data-pid="${escapeHtml(d.player_id)}" data-slot="${escapeHtml(o.slot)}" title="${escapeHtml(tip)}">${escapeHtml(lbl)}</button>`;
-                }).join("")}
-              </div>`
-            : "";
-          const bestSlot = d.best_lock_slot || "";
-          const btnText = bestSlot
-            ? `💾 Lock at ${bestSlot} in Sleeper`
-            : "💾 Mark Locked in Sleeper";
-          const simBtnText = bestSlot
-            ? `🧪 Simulate Lock at ${bestSlot}`
-            : "🧪 Simulate Lock";
-          const actionsHtml = isSimMode
-            ? `<button type="button" class="btn btn-sm btn-sim whatif-lock-btn" data-pid="${escapeHtml(d.player_id)}" data-slot="${escapeHtml(bestSlot)}">${escapeHtml(simBtnText)}</button>`
-            : `<button type="button" class="btn btn-sm sim-lock-btn" data-pid="${escapeHtml(d.player_id)}" data-slot="${escapeHtml(bestSlot)}">${escapeHtml(btnText)}</button>
-               <button type="button" class="btn btn-sm btn-sim whatif-lock-btn" data-pid="${escapeHtml(d.player_id)}" data-slot="${escapeHtml(bestSlot)}">🧪 Simulate</button>`;
-          const planPrefix = d.holistic_action ? "Plan #1 · " : "";
-          const stRec = d.standalone_recommendation ? String(d.standalone_recommendation) : "";
-          const stCls = stRec === "LOCK" ? "badge-emerald" : "badge-amber";
-          const stSlotTxt = d.standalone_best_slot ? ` → ${escapeHtml(d.standalone_best_slot)}` : "";
-          const stDeltaTxt = d.standalone_win_prob_delta_pct != null
-            ? ` (${d.standalone_win_prob_delta_pct >= 0 ? "+" : ""}${Number(d.standalone_win_prob_delta_pct).toFixed(1)}% Win%)`
-            : "";
-          const differsNote = (d.holistic_action && (stRec !== d.recommendation || (d.standalone_best_slot && d.holistic_slot && d.standalone_best_slot !== d.holistic_slot)))
-            ? `<span class="muted"> · Plan #1 adjusts for team-wide slots</span>`
-            : "";
-          const standaloneHtml = stRec
-            ? `<div class="call-standalone-row">
-                <span class="muted">Standalone (on its own):</span>
-                <span class="badge ${stCls}">${escapeHtml(stRec)}${stSlotTxt}${escapeHtml(stDeltaTxt)}</span>${differsNote}
-              </div>`
-            : "";
-          return `
-            <div class="call-card ${d.tone}">
-              <div class="call-head">
-                <div>
-                  <span class="badge badge-slate">[${escapeHtml(d.slot)}]</span>
-                  <span class="call-player"> ${escapeHtml(d.player_name)}</span>
-                  <span class="team-tag">${escapeHtml(d.team)}</span>
-                </div>
-                <span class="badge ${pillCls}" title="${d.holistic_action ? "Default call from Recommended Holistic Plan #1" : "Matchup Win% Lock/Pass Call"}">${planPrefix}${escapeHtml(d.pill)}</span>
+    const shortPlayerSurname = (name) => {
+      const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
+      if (!parts.length) return "";
+      if (parts.length === 1) return parts[0];
+      const last = parts[parts.length - 1];
+      if (/^(jr\.?|sr\.?|ii|iii|iv|v)$/i.test(last) && parts.length >= 2) {
+        return `${parts[parts.length - 2]} ${last}`;
+      }
+      return last;
+    };
+
+    const filterKey = state.gdDecisionFilter || "open";
+    const renderDecisionRow = (d) => {
+      const pid = String(d.player_id);
+      const isLockRec = d.recommendation === "LOCK";
+      const isExp = Boolean(state.gdExpandedPids[pid]);
+      const curVal = d.current_score != null ? Number(d.current_score) : null;
+      const cutVal = d.win_opt_cutoff != null ? Number(d.win_opt_cutoff) : (d.ev_cutoff != null ? Number(d.ev_cutoff) : null);
+      const barPct = (curVal != null && cutVal != null && cutVal > 0)
+        ? Math.max(8, Math.min(100, Math.round((curVal / cutVal) * 76)))
+        : 0;
+      const aboveCut = (curVal != null && cutVal != null) ? curVal >= cutVal : isLockRec;
+      const wpDeltaNum = d.win_prob_delta_pct != null ? Number(d.win_prob_delta_pct)
+        : (d.win_prob_delta != null ? Number(d.win_prob_delta) * 100 : null);
+      const wpDeltaStr = wpDeltaNum != null ? `${wpDeltaNum >= 0 ? "+" : ""}${wpDeltaNum.toFixed(1)}%` : "";
+      const bestSlot = d.best_lock_slot || "";
+      const remG = d.rem_games != null ? `${d.rem_games}G` : "";
+      const teamBadge = renderNbaBadge(d.team);
+      const isHolisticOverride = isLockRec && (
+        (wpDeltaNum != null && wpDeltaNum < 0) ||
+        (d.standalone_recommendation && d.standalone_recommendation !== "LOCK")
+      );
+      const planOverrideTag = isHolisticOverride
+        ? `<span class="gd-plan-override-tag" title="Included in Holistic Plan #1 for joint slot and Win% optimization">Plan #1</span>`
+        : "";
+      const slotOpts = Array.isArray(d.slot_options) ? d.slot_options : [];
+      const slotStrip = slotOpts.length
+        ? `<div class="slot-compare-strip">
+            ${slotOpts.map((o) => {
+              if (!o.available) return `<span class="slot-chip unavail" title="${escapeHtml(o.reason || "Occupied")}">${escapeHtml(o.slot)}</span>`;
+              const winTxt = o.flex_win_prob != null ? ` · ${(o.flex_win_prob * 100).toFixed(1)}%` : "";
+              const lbl = o.is_best ? `★ ${o.slot} · ${o.flex_ev.toFixed(1)}${winTxt}` : `${o.slot} · ${o.flex_ev_vs_best >= 0 ? "+" : ""}${o.flex_ev_vs_best.toFixed(1)}`;
+              return `<button type="button" class="slot-chip slot-chip-btn${o.is_best ? " best" : ""}" data-pid="${escapeHtml(pid)}" data-slot="${escapeHtml(o.slot)}">${escapeHtml(lbl)}</button>`;
+            }).join("")}
+          </div>`
+        : "";
+      const stRec = d.standalone_recommendation ? String(d.standalone_recommendation) : "";
+      const stCls = stRec === "LOCK" ? "badge-emerald" : "badge-amber";
+      const stSlotTxt = d.standalone_best_slot ? ` → ${escapeHtml(d.standalone_best_slot)}` : "";
+      const stDeltaTxt = d.standalone_win_prob_delta_pct != null
+        ? ` (${d.standalone_win_prob_delta_pct >= 0 ? "+" : ""}${Number(d.standalone_win_prob_delta_pct).toFixed(1)}%)`
+        : "";
+      const ctaBtn = isSimMode
+        ? `<button type="button" class="gd-ledger-cta ${isLockRec ? "gd-btn-lock" : "gd-btn-pass"} whatif-lock-btn" data-pid="${escapeHtml(pid)}" data-slot="${escapeHtml(bestSlot)}">${isLockRec ? `Sim ${bestSlot || "Lock"}` : "Sim Lock"}</button>`
+        : `<button type="button" class="gd-ledger-cta ${isLockRec ? "gd-btn-lock" : "gd-btn-pass"} sim-lock-btn" data-pid="${escapeHtml(pid)}" data-slot="${escapeHtml(bestSlot)}"${isHolisticOverride ? ' title="Holistic Plan #1 recommends locking for joint Win%"' : ""}>${isLockRec ? `LOCK${bestSlot ? ` ${bestSlot}` : ""}` : "Pass"}</button>`;
+
+      return `
+        <div class="gd-ledger-row${isExp ? " is-expanded" : ""}" data-ledger-pid="${escapeHtml(pid)}">
+          <div class="gd-ledger-main">
+            ${teamBadge}
+            <button type="button" class="gd-ledger-id" data-expand-pid="${escapeHtml(pid)}" aria-expanded="${isExp ? "true" : "false"}">
+              <div class="gd-ledger-name">${escapeHtml(d.player_name)}</div>
+              <div class="gd-ledger-meta">
+                <span>${escapeHtml(bestSlot || d.slot || "")}</span>
+                ${remG ? `<span>· ${escapeHtml(remG)} left</span>` : ""}
+                ${wpDeltaStr ? `<span class="mono gd-ledger-wp ${wpDeltaNum >= 0 ? "pos" : "neg"}">${escapeHtml(wpDeltaStr)} Win%</span>` : ""}
+                ${planOverrideTag}
+                <span class="gd-ledger-chev" aria-hidden="true">${isExp ? "▲" : "▾"}</span>
               </div>
-              <div class="call-why">${d.why_html}</div>
-              ${standaloneHtml}
+            </button>
+            <div class="gd-ledger-score">
+              <div class="gd-ledger-pts mono">${curVal != null ? curVal.toFixed(1) : "—"}</div>
+              <div class="gd-cut-bar"><span class="gd-cut-fill ${aboveCut ? "pos" : "neg"}" style="width:${barPct}%"></span></div>
+              <div class="gd-ledger-cut mono">${cutVal != null ? `cut ${cutVal.toFixed(1)}` : "no cut"}</div>
+            </div>
+            <div class="gd-ledger-act">${ctaBtn}</div>
+          </div>
+          ${isExp ? `
+            <div class="gd-ledger-drawer">
+              <div class="gd-drawer-stats mono">
+                ${cutVal != null ? `<span>Win% Cut <b>${cutVal.toFixed(1)}</b></span>` : ""}
+                ${d.ev_cutoff != null ? `<span>EV Cut <b>${Number(d.ev_cutoff).toFixed(1)}</b></span>` : ""}
+                ${d.ev_total != null ? `<span>Slot EV <b>${Number(d.ev_total).toFixed(1)}</b></span>` : ""}
+                ${d.next_pred != null ? `<span>Next <b>${Number(d.next_pred).toFixed(1)}</b></span>` : ""}
+              </div>
+              <div class="gd-drawer-why">${d.why_html || ""}</div>
+              ${stRec ? `<div class="call-standalone-row"><span class="muted">Standalone:</span> <span class="badge ${stCls}">${escapeHtml(stRec)}${stSlotTxt}${escapeHtml(stDeltaTxt)}</span>${d.holistic_action ? `<span class="muted"> · Reconciled with Plan #1</span>` : ""}</div>` : ""}
               ${slotStrip}
-              <div class="call-actions">${actionsHtml}</div>
-            </div>`;
-        }).join("")
-      : `<div class="glass-card muted">No open post-game Lock/Pass decisions right now — upcoming schedule &amp; saved locks are shown below.</div>`;
+              <div class="call-actions">
+                ${isSimMode
+                  ? `<button type="button" class="btn btn-sm btn-sim whatif-lock-btn" data-pid="${escapeHtml(pid)}" data-slot="${escapeHtml(bestSlot)}">Simulate Lock${bestSlot ? ` at ${escapeHtml(bestSlot)}` : ""}</button>`
+                  : `<button type="button" class="btn btn-sm gd-btn-lock sim-lock-btn" data-pid="${escapeHtml(pid)}" data-slot="${escapeHtml(bestSlot)}">Lock${bestSlot ? ` at ${escapeHtml(bestSlot)}` : ""} in Sleeper</button>
+                     <button type="button" class="btn btn-sm btn-sim whatif-lock-btn" data-pid="${escapeHtml(pid)}" data-slot="${escapeHtml(bestSlot)}">Simulate</button>`}
+              </div>
+            </div>` : ""}
+        </div>`;
+    };
 
-    const myEvDeltaHtml = isSimActive ? _deltaPillHtml(simDelta.my_ev_delta, 1) : "";
-    const mySdDeltaSub = isSimActive && simDelta.my_sd_delta != null
-      ? ` · SD ${_fmtSigned(simDelta.my_sd_delta, 1)}`
-      : "";
-    const oppEvDeltaHtml = (isSimActive && data.opp) ? _deltaPillHtml(simDelta.opp_ev_delta, 1, "", { invert: true }) : "";
-    const oppSdDeltaSub = (isSimActive && data.opp && simDelta.opp_sd_delta != null)
-      ? ` · SD ${_fmtSigned(simDelta.opp_sd_delta, 1)}`
-      : "";
-    const marginDeltaHtml = (isSimActive && margin !== null) ? _deltaPillHtml(simDelta.margin_delta, 1) : "";
+    const renderLockedSummaryRow = (r) => `
+      <div class="gd-ledger-row">
+        <div class="gd-ledger-main">
+          ${renderNbaBadge(r.team)}
+          <div class="gd-ledger-id">
+            <div class="gd-ledger-name">${escapeHtml(r.player_name)}</div>
+            <div class="gd-ledger-meta">
+              <span>${escapeHtml(r.slot || "")}</span>
+              ${r.locked_game_label ? `<span>· ${escapeHtml(r.locked_game_label)}</span>` : ""}
+              <span class="badge ${badgeClassFor(r.lock_source)}">${escapeHtml(r.lock_source || "LOCKED")}</span>
+            </div>
+          </div>
+          <div class="gd-ledger-score">
+            <div class="gd-ledger-pts mono">${r.current_score != null ? Number(r.current_score).toFixed(1) : (r.ev_total != null ? Number(r.ev_total).toFixed(1) : "—")}</div>
+            <div class="gd-ledger-cut mono">locked</div>
+          </div>
+          <div class="gd-ledger-act">
+            <button type="button" class="gd-ledger-cta gd-btn-locked" data-goto-subtab="rosters">Edit</button>
+          </div>
+        </div>
+      </div>`;
+
+    let ledgerRowsHtml = "";
+    if (filterKey === "locked") {
+      ledgerRowsHtml = lockedRosterRows.length
+        ? lockedRosterRows.map(renderLockedSummaryRow).join("")
+        : `<div class="gd-empty-note">No locked players yet this week.</div>`;
+    } else if (filterKey === "all") {
+      const combined = openPlayed.map(renderDecisionRow).join("") + lockedRosterRows.map(renderLockedSummaryRow).join("");
+      ledgerRowsHtml = combined || `<div class="gd-empty-note">No open calls or locked players yet this week.</div>`;
+    } else {
+      const subset = filterKey === "lock"
+        ? openPlayed.filter((d) => d.recommendation === "LOCK")
+        : (filterKey === "pass" ? openPlayed.filter((d) => d.recommendation !== "LOCK") : openPlayed);
+      ledgerRowsHtml = subset.length
+        ? subset.map(renderDecisionRow).join("")
+        : `<div class="gd-empty-note">${openPlayed.length ? "No open calls match this filter." : "No open post-game Lock/Pass decisions right now — upcoming games and saved locks live in Rosters."}</div>`;
+    }
+
+    // 3×3 Court Grid from data.lineup
+    const courtRows = (data.lineup || []).slice(0, 9);
+    const courtGridHtml = courtRows.length
+      ? `<div class="gd-court-grid">
+          ${courtRows.map((p) => {
+            const stUpper = String(p.status || "").toUpperCase();
+            const isLck = stUpper.includes("LOCK");
+            const isOut = stUpper === "OUT";
+            const stCls = isLck ? "locked" : (isOut ? "out" : (stUpper === "PLAYED_OPEN" ? "open" : "upcoming"));
+            const pts = p.sleeper_score != null ? Number(p.sleeper_score).toFixed(1) : (p.ev_total != null ? Number(p.ev_total).toFixed(1) : "—");
+            return `
+              <div class="gd-court-cell ${stCls}">
+                <div class="gd-court-top">
+                  <span class="gd-court-slot mono">${escapeHtml(p.slot || "UTIL")}</span>
+                  <span class="gd-court-state">${escapeHtml(isLck ? "LOCKED" : (isOut ? "OUT" : (stUpper === "PLAYED_OPEN" ? "OPEN" : `${p.rem_games ?? 0}G`)))}</span>
+                </div>
+                <div class="gd-court-player">
+                  ${renderNbaBadge(p.team, "nba-badge-sm")}
+                  <span class="gd-court-name">${escapeHtml(shortPlayerSurname(p.player_name))}</span>
+                </div>
+                <div class="gd-court-pts mono">${pts} <span class="muted">EV ${p.ev_total != null ? Number(p.ev_total).toFixed(0) : "—"}</span></div>
+              </div>`;
+          }).join("")}
+        </div>`
+      : `<div class="gd-empty-note">Lineup data unavailable.</div>`;
+
+    const sub = ["decisions", "rosters", "charts", "court"].includes(state.gdSubTab) ? state.gdSubTab : "decisions";
+    const rSide = (hasOpp && state.gdRosterSide === "opp") ? "opp" : "my";
 
     view.innerHTML = `
-      ${lockModeBarHtml}
+      ${scoreboardBandHtml}
       ${simBannerHtml}
       ${simCompareHtml}
-      <div class="hero-grid">
-        <div class="glass-card gauge-card" id="gd-gauge"></div>
-        <div class="kpi-card">
-          <div class="kpi-lbl">${escapeHtml(data.my.display_name)} Projected${isSimActive ? " (Sim)" : ""}</div>
-          <div class="kpi-val kpi-cyan">${data.my.mean.toFixed(1)}${myEvDeltaHtml}</div>
-          <div class="kpi-sub">10th–90th: ${data.my.p10.toFixed(0)} – ${data.my.p90.toFixed(0)} (SD ${data.my.sd.toFixed(1)}${escapeHtml(mySdDeltaSub)})</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-lbl">${data.opp ? `${escapeHtml(data.opp.display_name)} Projected${isSimActive ? " (Sim)" : ""}` : "Opponent"}</div>
-          <div class="kpi-val">${data.opp ? data.opp.mean.toFixed(1) : "—"}${oppEvDeltaHtml}</div>
-          <div class="kpi-sub">${data.opp ? `10th–90th: ${data.opp.p10.toFixed(0)} – ${data.opp.p90.toFixed(0)} (SD ${data.opp.sd.toFixed(1)}${escapeHtml(oppSdDeltaSub)})` : "Bye week"}</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-lbl">Expected Margin${isSimActive ? " (Sim)" : ""}</div>
-          <div class="kpi-val ${mCls}">${margin !== null ? `${margin >= 0 ? "+" : ""}${margin.toFixed(1)}` : "—"}${marginDeltaHtml}</div>
-          <div class="kpi-sub">Across 40,000 correlated game simulations</div>
-        </div>
-      </div>
 
-      ${plansHtml}
-
-      <div class="section-header">
-        <div>
-          <div class="section-title">Your Top Lock-In Calls Right Now</div>
-          <div class="section-sub">Reconciled with #1 Holistic Plan (collision-free slots) • ${isSimMode ? "Click any slot chip or Simulate button to test without saving" : "Sleeper doesn't expose active-week lock flags, so saved locks persist across sessions"}</div>
+      <div class="gd-subdeck">
+        <div class="gd-subtabs" role="tablist" aria-label="Game-Day sections">
+          <button type="button" role="tab" id="gd-tab-decisions" class="gd-subtab" data-gd-subtab="decisions" aria-selected="${sub === "decisions"}" tabindex="${sub === "decisions" ? "0" : "-1"}">Decisions${lockNowCount ? ` <span class="gd-tab-cnt">${lockNowCount}</span>` : ""}</button>
+          <button type="button" role="tab" id="gd-tab-rosters" class="gd-subtab" data-gd-subtab="rosters" aria-selected="${sub === "rosters"}" tabindex="${sub === "rosters" ? "0" : "-1"}">Rosters <span class="gd-tab-cnt muted">${mySavedCount}/9</span></button>
+          <button type="button" role="tab" id="gd-tab-charts" class="gd-subtab" data-gd-subtab="charts" aria-selected="${sub === "charts"}" tabindex="${sub === "charts" ? "0" : "-1"}">Charts</button>
+          <button type="button" role="tab" id="gd-tab-court" class="gd-subtab" data-gd-subtab="court" aria-selected="${sub === "court"}" tabindex="${sub === "court" ? "0" : "-1"}">Court</button>
         </div>
-      </div>
-      <div class="calls-grid">${cardsHtml}</div>
 
-      <div class="section-header">
-        <div>
-          <div class="section-title">Your Roster Lock-In Tracker &amp; Decision Matrix</div>
-          <div class="section-sub">${isSimMode ? "SIMULATE MODE: Stage edits, then click Run Simulation to preview without saving to disk" : "Stage \"Lock?\", \"Lock Slot\", or \"Lock Game\", then click Save & Recalculate — bench & new waiver adds cannot lock prior games"}</div>
-        </div>
-        <div class="lock-save-actions">
-          <button class="btn btn-sm lock-discard-btn hidden" id="discard-locks-btn-my" type="button">Discard</button>
-          <button class="btn btn-sm lock-save-btn" id="save-locks-btn-my" type="button" disabled>${isSimMode ? "🧪 Run Simulation" : "💾 Save &amp; Recalculate"}</button>
-        </div>
-      </div>
-      <div id="gd-matrix-table"></div>
-
-      ${data.opp ? `
-        <div class="section-header" style="margin-top:18px;">
-          <div>
-            <div class="section-title">Opponent Lock-In Tracker (${escapeHtml(data.opp.display_name)})</div>
-            <div class="section-sub">${isSimMode ? "SIMULATE MODE: Stage opponent locks, then click Run Simulation to preview impact without saving" : "Stage opponent locks, slots, or earlier games, then click Save & Recalculate to update Win Odds"}</div>
+        <div role="tabpanel" id="gd-panel-decisions" class="gd-panel" aria-labelledby="gd-tab-decisions"${sub === "decisions" ? "" : " hidden"}>
+          ${plansHtml}
+          <div class="gd-ledger-toolbar">
+            <div class="gd-filter-row" role="group" aria-label="Filter decisions">
+              ${[
+                ["open", `Open (${openPlayed.length})`],
+                ["lock", `Lock (${lockNowCount})`],
+                ["pass", `Pass (${passCount})`],
+                ["locked", `Locked (${lockedRosterRows.length})`],
+                ["all", `All (${openPlayed.length + lockedRosterRows.length})`],
+              ].map(([k, lbl]) => `<button type="button" class="gd-filter-btn${filterKey === k ? " active" : ""}" data-dec-filter="${k}" aria-pressed="${filterKey === k}">${lbl}</button>`).join("")}
+            </div>
+            <button type="button" class="gd-inline-link" data-goto-subtab="rosters">Full Tracker →</button>
           </div>
-          <div class="lock-save-actions">
-            <button class="btn btn-sm lock-discard-btn hidden" id="discard-locks-btn-opp" type="button">Discard</button>
-            <button class="btn btn-sm lock-save-btn" id="save-locks-btn-opp" type="button" disabled>${isSimMode ? "🧪 Run Simulation" : "💾 Save &amp; Recalculate"}</button>
-            ${isSimMode
-              ? (oppSimCount > 0 ? `<button type="button" class="btn btn-sm btn-ghost lock-clear-btn" id="reset-opp-sim-btn">Reset Opp Sim (${oppSimCount})</button>` : "")
-              : (oppSavedCount ? `<button type="button" class="btn btn-sm lock-clear-btn" id="clear-opp-locks-btn">Clear Opp Locks (${oppSavedCount})</button>` : "")}
-          </div>
+          <div class="gd-ledger">${ledgerRowsHtml}</div>
         </div>
-        <div id="gd-opp-table"></div>
-        <div class="chart-card"><div id="gd-dist-chart" class="chart-box"></div></div>
-        <div class="chart-card" style="margin-top:14px;">
-          <div id="gd-traj-chart" class="chart-box"></div>
-          <div id="gd-traj-breakdown"></div>
-        </div>
-      ` : ""}
 
-      <details class="pro-details">
-        <summary>📋 Full Optimal 9-Man Lineup &amp; Bench Breakdown (${data.lineup.length} Players)</summary>
-        <div class="pro-details-body" id="gd-lineup-table"></div>
-      </details>
+        <div role="tabpanel" id="gd-panel-rosters" class="gd-panel" aria-labelledby="gd-tab-rosters"${sub === "rosters" ? "" : " hidden"}>
+          ${hasOpp ? `
+            <div class="gd-roster-switch" role="tablist" aria-label="Choose roster">
+              <button type="button" role="tab" class="gd-rswitch-btn" data-roster-side="my" aria-selected="${rSide === "my"}">My Team (${mySavedCount}/9)</button>
+              <button type="button" role="tab" class="gd-rswitch-btn" data-roster-side="opp" aria-selected="${rSide === "opp"}">Opp · ${escapeHtml(data.opp.display_name)} (${oppSavedCount}/9)</button>
+            </div>` : ""}
+          <div id="gd-roster-pane-my"${rSide === "my" ? "" : " hidden"}>
+            <div class="gd-panel-head">
+              <div>
+                <div class="section-title">Your Roster Lock-In Tracker</div>
+                <div class="section-sub">${isSimMode ? "Stage What-If edits, then click Run Simulation" : "Stage locks, slots, or earlier games, then click Save & Recalculate"}</div>
+              </div>
+              <div class="lock-save-actions">
+                <button class="btn btn-sm lock-discard-btn hidden" id="discard-locks-btn-my" type="button">Discard</button>
+                <button class="btn btn-sm lock-save-btn" id="save-locks-btn-my" type="button" disabled>${isSimMode ? "Run Simulation" : "Save & Recalc"}</button>
+              </div>
+            </div>
+            <div id="gd-matrix-table"></div>
+          </div>
+          ${hasOpp ? `
+            <div id="gd-roster-pane-opp"${rSide === "opp" ? "" : " hidden"}>
+              <div class="gd-panel-head">
+                <div>
+                  <div class="section-title">Opponent Tracker (${escapeHtml(data.opp.display_name)})</div>
+                  <div class="section-sub">${isSimMode ? "Stage opponent locks to preview Win% impact" : "Track opponent locks & slots to sharpen Win Odds"}</div>
+                </div>
+                <div class="lock-save-actions">
+                  <button class="btn btn-sm lock-discard-btn hidden" id="discard-locks-btn-opp" type="button">Discard</button>
+                  <button class="btn btn-sm lock-save-btn" id="save-locks-btn-opp" type="button" disabled>${isSimMode ? "Run Simulation" : "Save & Recalc"}</button>
+                  ${isSimMode
+                    ? (oppSimCount > 0 ? `<button type="button" class="btn btn-sm btn-ghost lock-clear-btn" id="reset-opp-sim-btn">Reset Opp (${oppSimCount})</button>` : "")
+                    : (oppSavedCount ? `<button type="button" class="btn btn-sm lock-clear-btn" id="clear-opp-locks-btn">Clear Opp (${oppSavedCount})</button>` : "")}
+                </div>
+              </div>
+              <div id="gd-opp-table"></div>
+            </div>` : ""}
+        </div>
+
+        <div role="tabpanel" id="gd-panel-charts" class="gd-panel" aria-labelledby="gd-tab-charts"${sub === "charts" ? "" : " hidden"}>
+          <div class="gd-charts-top">
+            <div class="glass-card gauge-card" id="gd-gauge"></div>
+            ${hasOpp ? `<div class="chart-card"><div id="gd-dist-chart" class="chart-box"></div></div>` : `<div class="glass-card muted">Bye week — no opponent distribution chart.</div>`}
+          </div>
+          ${hasOpp ? `
+            <div class="chart-card" style="margin-top:12px;">
+              <div id="gd-traj-chart" class="chart-box"></div>
+              <div id="gd-traj-breakdown"></div>
+            </div>` : ""}
+        </div>
+
+        <div role="tabpanel" id="gd-panel-court" class="gd-panel" aria-labelledby="gd-tab-court"${sub === "court" ? "" : " hidden"}>
+          <div class="gd-panel-head">
+            <div>
+              <div class="section-title">Optimal 9-Slot Lineup &amp; Bench</div>
+              <div class="section-sub">Hungarian-verified positional legality (PG, SG, G, SF, PF, F, C, UTIL ×2)</div>
+            </div>
+          </div>
+          ${courtGridHtml}
+          <div id="gd-lineup-table" style="margin-top:12px;"></div>
+        </div>
+      </div>
+
       ${renderMethodologyHtml("gameday")}
 
       <div id="pending-locks-bar" class="pending-locks-bar hidden${isSimMode ? " is-sim" : ""}" role="status" aria-live="polite">
         <span id="pending-locks-msg" class="pending-locks-msg">0 unsaved lock changes</span>
         <button id="pending-discard-btn" class="btn btn-sm lock-discard-btn" type="button">Discard</button>
-        <button id="pending-save-btn" class="btn btn-sm ${isSimMode ? "btn-sim" : "btn-primary"} lock-save-btn" type="button">${isSimMode ? "🧪 Run Simulation" : "💾 Save &amp; Recalculate"}</button>
+        <button id="pending-save-btn" class="btn btn-sm ${isSimMode ? "btn-sim" : "gd-btn-lock"} lock-save-btn" type="button">${isSimMode ? "Run Simulation" : "Save & Recalc"}</button>
       </div>
     `;
 
+    // Always render SVG Win Gauge cleanly
     const gaugeTitle = isSimActive ? "Simulated Win Odds (Not Saved)" : "Matchup Win Odds & Uncertainty";
     Charts.renderWinGauge("#gd-gauge", data.win_prob, data.win_prob_low, data.win_prob_high, data.margin_sd, gaugeTitle);
     if (isSimActive && simDelta.win_prob_before != null && simDelta.win_prob_after != null) {
       const gaugeEl = document.getElementById("gd-gauge");
       if (gaugeEl) {
-        const sub = document.createElement("div");
-        sub.className = "gauge-sd-sub";
-        sub.style.color = "#DDD6FE";
-        sub.style.marginTop = "4px";
-        sub.textContent = `Base: ${(simDelta.win_prob_before * 100).toFixed(1)}% → ${(simDelta.win_prob_after * 100).toFixed(1)}% (${_fmtSigned(simDelta.win_prob_delta_pct, 1, "%")})`;
-        gaugeEl.appendChild(sub);
+        const subEl = document.createElement("div");
+        subEl.className = "gauge-sd-sub";
+        subEl.style.color = "#BAE6FD";
+        subEl.style.marginTop = "4px";
+        subEl.textContent = simBandDeltaTxt;
+        gaugeEl.appendChild(subEl);
       }
     }
-    if (data.opp) {
-      Charts.plotMatchupDist("gd-dist-chart", data, buildOverlayScenariosList(data));
-      if (data.win_trajectory) {
-        Charts.plotWinTrajectory("gd-traj-chart", data.win_trajectory);
-        renderTrajectoryBreakdown("gd-traj-breakdown", data.win_trajectory);
-      }
+    if (sub === "charts" && hasOpp) {
+      _renderGameDayCharts(data);
     }
+
+    // Sub-tab switching + keyboard navigation (ArrowLeft / ArrowRight / Home / End)
+    const subBtns = [...view.querySelectorAll("[data-gd-subtab]")];
+    const activateGdSubTab = (targetSub, focusTab = false) => {
+      state.gdSubTab = targetSub;
+      subBtns.forEach((b) => {
+        const on = b.dataset.gdSubtab === targetSub;
+        b.setAttribute("aria-selected", on ? "true" : "false");
+        b.tabIndex = on ? 0 : -1;
+        if (on && focusTab) b.focus();
+      });
+      ["decisions", "rosters", "charts", "court"].forEach((k) => {
+        const panel = document.getElementById(`gd-panel-${k}`);
+        if (panel) panel.hidden = (k !== targetSub);
+      });
+      if (targetSub === "charts" && hasOpp) {
+        _renderGameDayCharts(data);
+      }
+      if (targetSub === "rosters") {
+        window.dispatchEvent(new Event("resize"));
+      }
+    };
+    subBtns.forEach((btn, idx) => {
+      btn.addEventListener("click", () => activateGdSubTab(btn.dataset.gdSubtab));
+      btn.addEventListener("keydown", (e) => {
+        let next = -1;
+        if (e.key === "ArrowRight") next = (idx + 1) % subBtns.length;
+        else if (e.key === "ArrowLeft") next = (idx - 1 + subBtns.length) % subBtns.length;
+        else if (e.key === "Home") next = 0;
+        else if (e.key === "End") next = subBtns.length - 1;
+        if (next >= 0) {
+          e.preventDefault();
+          activateGdSubTab(subBtns[next].dataset.gdSubtab, true);
+        }
+      });
+    });
+    view.querySelectorAll("[data-goto-subtab]").forEach((btn) => {
+      btn.addEventListener("click", () => activateGdSubTab(btn.dataset.gotoSubtab));
+    });
+
+    // Roster My/Opp switcher
+    const rSwitchBtns = [...view.querySelectorAll("[data-roster-side]")];
+    rSwitchBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.gdRosterSide = btn.dataset.rosterSide;
+        rSwitchBtns.forEach((b) => b.setAttribute("aria-selected", b.dataset.rosterSide === state.gdRosterSide ? "true" : "false"));
+        const myP = document.getElementById("gd-roster-pane-my");
+        const oppP = document.getElementById("gd-roster-pane-opp");
+        if (myP) myP.hidden = state.gdRosterSide !== "my";
+        if (oppP) oppP.hidden = state.gdRosterSide !== "opp";
+        window.dispatchEvent(new Event("resize"));
+      });
+    });
+
+    // Plan chip selector
+    view.querySelectorAll("[data-select-plan-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.gdActivePlanIdx = Number(btn.dataset.selectPlanIdx) || 0;
+        const openStates = [...view.querySelectorAll("details")].map((d) => d.open);
+        renderGameDay(data);
+        _restoreDetailsState(view, openStates);
+      });
+    });
+
+    // Decision filter buttons
+    view.querySelectorAll("[data-dec-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.gdDecisionFilter = btn.dataset.decFilter;
+        const openStates = [...view.querySelectorAll("details")].map((d) => d.open);
+        renderGameDay(data);
+        _restoreDetailsState(view, openStates);
+      });
+    });
+
+    // Expandable decision ledger drawers
+    view.querySelectorAll("[data-expand-pid]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pid = btn.dataset.expandPid;
+        if (state.gdExpandedPids[pid]) delete state.gdExpandedPids[pid];
+        else state.gdExpandedPids[pid] = true;
+        const openStates = [...view.querySelectorAll("details")].map((d) => d.open);
+        renderGameDay(data);
+        _restoreDetailsState(view, openStates);
+      });
+    });
 
     view.querySelectorAll(".lock-mode-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -3461,13 +3745,9 @@
     });
 
     const simCommitBtn = document.getElementById("sim-commit-btn");
-    if (simCommitBtn) {
-      simCommitBtn.addEventListener("click", () => commitSimulatedLocks());
-    }
+    if (simCommitBtn) simCommitBtn.addEventListener("click", () => commitSimulatedLocks());
     const simDiscardBtn = document.getElementById("sim-discard-btn");
-    if (simDiscardBtn) {
-      simDiscardBtn.addEventListener("click", () => discardSimulation(true));
-    }
+    if (simDiscardBtn) simDiscardBtn.addEventListener("click", () => discardSimulation(true));
     const simCmpToggleBtn = document.getElementById("sim-cmp-toggle-btn");
     if (simCmpToggleBtn) {
       simCmpToggleBtn.addEventListener("click", () => {
@@ -3478,9 +3758,7 @@
       });
     }
     const simCmpOverlayAllBtn = document.getElementById("sim-cmp-overlay-all-btn");
-    if (simCmpOverlayAllBtn) {
-      simCmpOverlayAllBtn.addEventListener("click", () => toggleAllChartOverlays());
-    }
+    if (simCmpOverlayAllBtn) simCmpOverlayAllBtn.addEventListener("click", () => toggleAllChartOverlays());
     const simCmpClearBtn = document.getElementById("sim-cmp-clear-btn");
     if (simCmpClearBtn) {
       simCmpClearBtn.addEventListener("click", () => {
@@ -3524,82 +3802,49 @@
         }
       });
     });
-    view.querySelectorAll(".sim-cmp-view-btn").forEach((btn) => {
-      btn.addEventListener("click", () => viewSimHistoryEntry(btn.dataset.simId));
-    });
-    view.querySelectorAll(".sim-cmp-tweak-btn").forEach((btn) => {
-      btn.addEventListener("click", () => tweakSimHistoryEntry(btn.dataset.simId));
-    });
-    view.querySelectorAll(".sim-cmp-save-btn").forEach((btn) => {
-      btn.addEventListener("click", () => commitSimHistoryEntry(btn.dataset.simId));
-    });
-    view.querySelectorAll(".sim-cmp-rename-btn").forEach((btn) => {
-      btn.addEventListener("click", () => renameSimHistoryEntry(btn.dataset.simId));
-    });
-    view.querySelectorAll(".sim-cmp-del-btn").forEach((btn) => {
-      btn.addEventListener("click", () => deleteSimHistoryEntry(btn.dataset.simId));
-    });
+    view.querySelectorAll(".sim-cmp-view-btn").forEach((btn) => btn.addEventListener("click", () => viewSimHistoryEntry(btn.dataset.simId)));
+    view.querySelectorAll(".sim-cmp-tweak-btn").forEach((btn) => btn.addEventListener("click", () => tweakSimHistoryEntry(btn.dataset.simId)));
+    view.querySelectorAll(".sim-cmp-save-btn").forEach((btn) => btn.addEventListener("click", () => commitSimHistoryEntry(btn.dataset.simId)));
+    view.querySelectorAll(".sim-cmp-rename-btn").forEach((btn) => btn.addEventListener("click", () => renameSimHistoryEntry(btn.dataset.simId)));
+    view.querySelectorAll(".sim-cmp-del-btn").forEach((btn) => btn.addEventListener("click", () => deleteSimHistoryEntry(btn.dataset.simId)));
     view.querySelectorAll(".sim-revert-chip-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        revertSingleSimChange(btn.dataset.side || "my", btn.dataset.pid);
-      });
+      btn.addEventListener("click", () => revertSingleSimChange(btn.dataset.side || "my", btn.dataset.pid));
     });
 
     view.querySelectorAll(".sim-lock-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        stageCardLockEdit("my", btn.dataset.pid, btn.dataset.slot || null, false);
-      });
+      btn.addEventListener("click", () => stageCardLockEdit("my", btn.dataset.pid, btn.dataset.slot || null, false));
     });
     view.querySelectorAll(".whatif-lock-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        stageCardLockEdit("my", btn.dataset.pid, btn.dataset.slot || null, true);
-      });
+      btn.addEventListener("click", () => stageCardLockEdit("my", btn.dataset.pid, btn.dataset.slot || null, true));
     });
     view.querySelectorAll(".slot-chip-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        stageCardLockEdit("my", btn.dataset.pid, btn.dataset.slot || null, state.lockMode === "simulate");
-      });
+      btn.addEventListener("click", () => stageCardLockEdit("my", btn.dataset.pid, btn.dataset.slot || null, state.lockMode === "simulate"));
     });
     view.querySelectorAll(".apply-plan-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const pl = holisticPlans[Number(btn.dataset.planIdx)];
-        if (pl && Array.isArray(pl.locks)) {
-          stagePlanLocks(pl.locks, pl.label, false);
-        }
+        if (pl && Array.isArray(pl.locks)) stagePlanLocks(pl.locks, pl.label, false);
       });
     });
     view.querySelectorAll(".sim-plan-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const pl = holisticPlans[Number(btn.dataset.planIdx)];
-        if (pl && Array.isArray(pl.locks)) {
-          stagePlanLocks(pl.locks, pl.label, true);
-        }
+        if (pl && Array.isArray(pl.locks)) stagePlanLocks(pl.locks, pl.label, true);
       });
     });
     view.querySelectorAll(".lock-save-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        if (state.lockMode === "simulate") {
-          runPendingSimulation();
-        } else {
-          savePendingLocksAndRecalc();
-        }
+        if (state.lockMode === "simulate") runPendingSimulation();
+        else savePendingLocksAndRecalc();
       });
     });
-    view.querySelectorAll(".lock-discard-btn").forEach((btn) => {
-      btn.addEventListener("click", () => discardPendingEdits());
-    });
+    view.querySelectorAll(".lock-discard-btn").forEach((btn) => btn.addEventListener("click", () => discardPendingEdits()));
     const clearMyBtn = document.getElementById("clear-my-locks-btn");
-    if (clearMyBtn) {
-      clearMyBtn.addEventListener("click", () => clearSavedLocks(state.myRosterId, data.my.display_name));
-    }
+    if (clearMyBtn) clearMyBtn.addEventListener("click", () => clearSavedLocks(state.myRosterId, data.my.display_name));
     const clearOppBtn = document.getElementById("clear-opp-locks-btn");
-    if (clearOppBtn) {
-      clearOppBtn.addEventListener("click", () => clearSavedLocks(state.oppRosterId, data.opp.display_name));
-    }
+    if (clearOppBtn) clearOppBtn.addEventListener("click", () => clearSavedLocks(state.oppRosterId, data.opp.display_name));
     const resetOppSimBtn = document.getElementById("reset-opp-sim-btn");
-    if (resetOppSimBtn) {
-      resetOppSimBtn.addEventListener("click", () => resetOppSimulation());
-    }
+    if (resetOppSimBtn) resetOppSimBtn.addEventListener("click", () => resetOppSimulation());
     if (IS_STATIC) {
       view.querySelectorAll(".sim-lock-btn, .whatif-lock-btn, .slot-chip-btn, .apply-plan-btn, .sim-plan-btn, .lock-clear-btn, .lock-mode-btn, .lock-save-btn, .lock-discard-btn, #sim-commit-btn, #sim-discard-btn, .sim-revert-chip-btn").forEach((el) => {
         el.disabled = true;
@@ -5991,9 +6236,65 @@
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
 
-    document.querySelectorAll(".mobile-tab-pill").forEach((btn) => {
+    document.querySelectorAll(".mobile-bottom-item[data-tab]").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
+
+    const moreSheet = document.getElementById("mobile-more-sheet");
+    const moreBtn = document.getElementById("mobile-more-btn");
+    const moreCloseBtn = document.getElementById("more-sheet-close-btn");
+    const openMoreSheet = () => {
+      if (!moreSheet || moreSheet.open) return;
+      if (typeof moreSheet.showModal === "function") moreSheet.showModal();
+      else moreSheet.setAttribute("open", "");
+      if (moreBtn) moreBtn.setAttribute("aria-expanded", "true");
+    };
+    const closeMoreSheet = () => {
+      if (!moreSheet) return;
+      if (moreSheet.open) {
+        if (typeof moreSheet.close === "function") moreSheet.close();
+        else moreSheet.removeAttribute("open");
+      }
+      if (moreBtn) moreBtn.setAttribute("aria-expanded", "false");
+    };
+    if (moreBtn) moreBtn.addEventListener("click", openMoreSheet);
+    if (moreCloseBtn) moreCloseBtn.addEventListener("click", closeMoreSheet);
+    if (moreSheet) {
+      let _moreDownOnBackdrop = false;
+      moreSheet.addEventListener("pointerdown", (e) => {
+        _moreDownOnBackdrop = (e.target === moreSheet);
+      });
+      moreSheet.addEventListener("pointerup", (e) => {
+        if (_moreDownOnBackdrop && e.target === moreSheet) closeMoreSheet();
+        _moreDownOnBackdrop = false;
+      });
+      moreSheet.addEventListener("close", () => {
+        moreSheet.returnValue = "";
+        if (moreBtn) moreBtn.setAttribute("aria-expanded", "false");
+      });
+      moreSheet.querySelectorAll(".more-sheet-tab[data-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          closeMoreSheet();
+          switchTab(btn.dataset.tab);
+        });
+      });
+    }
+    const moreSettingsBtn = document.getElementById("more-sheet-settings-btn");
+    if (moreSettingsBtn) {
+      moreSettingsBtn.addEventListener("click", () => {
+        closeMoreSheet();
+        const sBtn = document.getElementById("settings-btn");
+        if (sBtn) sBtn.click();
+      });
+    }
+    const moreRefreshBtn = document.getElementById("more-sheet-refresh-btn");
+    if (moreRefreshBtn) {
+      moreRefreshBtn.addEventListener("click", () => {
+        closeMoreSheet();
+        const rBtn = document.getElementById("refresh-btn");
+        if (rBtn) rBtn.click();
+      });
+    }
 
     document.getElementById("mobile-menu-btn").addEventListener("click", () => {
       document.getElementById("nav-rail").classList.toggle("open");

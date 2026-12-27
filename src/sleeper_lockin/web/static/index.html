@@ -6,8 +6,8 @@
   <title>Sleeper NBA Lock-In Pro Suite</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=0.7.17" />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=0.8.3" />
   <script src="/static/plotly.min.js" defer></script>
 </head>
 <body>
@@ -25,7 +25,7 @@
       </div>
 
       <nav class="nav-list" id="nav-list">
-        <button class="nav-item active" data-tab="gameday">
+        <button class="nav-item active" data-tab="gameday" aria-current="page">
           <span class="nav-ic">🎯</span>
           <span class="nav-lbl">Game-Day Center</span>
         </button>
@@ -145,18 +145,6 @@
         </div>
       </header>
 
-      <nav id="mobile-tab-strip" class="mobile-tab-strip" aria-label="Quick Tab Navigation">
-        <button type="button" class="mobile-tab-pill active" data-tab="gameday">🎯 Game-Day</button>
-        <button type="button" class="mobile-tab-pill" data-tab="matchups">⚔️ Matchups</button>
-        <button type="button" class="mobile-tab-pill" data-tab="guide">📖 Guide</button>
-        <button type="button" class="mobile-tab-pill" data-tab="waivers">🌊 Waivers</button>
-        <button type="button" class="mobile-tab-pill" data-tab="trade">🔁 Trade</button>
-        <button type="button" class="mobile-tab-pill" data-tab="rankings">🏆 Rankings</button>
-        <button type="button" class="mobile-tab-pill" data-tab="history">📈 History</button>
-        <button type="button" class="mobile-tab-pill" data-tab="draft">📋 Draft</button>
-        <button type="button" class="mobile-tab-pill" data-tab="backtest">🧪 Model Lab</button>
-      </nav>
-
       <div id="static-mode-banner" class="static-banner hidden" role="status" aria-live="polite"></div>
 
       <div id="global-progress-bar" class="action-progress hidden" role="status" aria-live="polite">
@@ -194,8 +182,68 @@
         <div id="view-draft" class="tab-view"></div>
         <div id="view-backtest" class="tab-view"></div>
       </main>
+
+      <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="Primary mobile navigation">
+        <button type="button" class="mobile-bottom-item active" data-tab="gameday" aria-current="page">
+          <span class="mbn-ic" aria-hidden="true">🎯</span>
+          <span class="mbn-lbl">Game-Day</span>
+        </button>
+        <button type="button" class="mobile-bottom-item" data-tab="matchups">
+          <span class="mbn-ic" aria-hidden="true">⚔️</span>
+          <span class="mbn-lbl">Matchups</span>
+        </button>
+        <button type="button" class="mobile-bottom-item" data-tab="waivers">
+          <span class="mbn-ic" aria-hidden="true">🌊</span>
+          <span class="mbn-lbl">Waivers</span>
+        </button>
+        <button type="button" class="mobile-bottom-item" data-tab="trade">
+          <span class="mbn-ic" aria-hidden="true">🔁</span>
+          <span class="mbn-lbl">Trade</span>
+        </button>
+        <button type="button" id="mobile-more-btn" class="mobile-bottom-item" aria-haspopup="dialog" aria-expanded="false">
+          <span class="mbn-ic" aria-hidden="true">⋯</span>
+          <span class="mbn-lbl">More</span>
+        </button>
+      </nav>
     </div>
   </div>
+
+  <!-- Mobile Secondary Tools Bottom Sheet -->
+  <dialog id="mobile-more-sheet" class="more-sheet-dialog" closedby="any" aria-labelledby="more-sheet-title">
+    <div class="more-sheet-head">
+      <div>
+        <h2 id="more-sheet-title" class="more-sheet-title">More Tools &amp; League</h2>
+        <p class="more-sheet-sub">Full suite views and quick controls</p>
+      </div>
+      <button type="button" id="more-sheet-close-btn" class="icon-btn" aria-label="Close menu">✕</button>
+    </div>
+    <div class="more-sheet-grid">
+      <button type="button" class="more-sheet-tab" data-tab="guide">
+        <span class="mst-ic" aria-hidden="true">📖</span>
+        <span>Weekly Guide &amp; Slate</span>
+      </button>
+      <button type="button" class="more-sheet-tab" data-tab="rankings">
+        <span class="mst-ic" aria-hidden="true">🏆</span>
+        <span>Power Rankings</span>
+      </button>
+      <button type="button" class="more-sheet-tab" data-tab="history">
+        <span class="mst-ic" aria-hidden="true">📈</span>
+        <span>Manager History</span>
+      </button>
+      <button type="button" class="more-sheet-tab" data-tab="draft">
+        <span class="mst-ic" aria-hidden="true">📋</span>
+        <span>Draft &amp; ADP</span>
+      </button>
+      <button type="button" class="more-sheet-tab" data-tab="backtest">
+        <span class="mst-ic" aria-hidden="true">🧪</span>
+        <span>Model Lab (v6.2)</span>
+      </button>
+    </div>
+    <div class="more-sheet-actions">
+      <button type="button" id="more-sheet-settings-btn" class="btn btn-ghost btn-sm">⚙️ Settings / Switch League</button>
+      <button type="button" id="more-sheet-refresh-btn" class="btn btn-primary btn-sm">🔄 Refresh Data</button>
+    </div>
+  </dialog>
 
   <!-- First-Sign-In / League Switcher Modal -->
   <dialog id="onboarding-dialog" class="onboarding-dialog" closedby="any" aria-labelledby="onboarding-title">
@@ -231,9 +279,9 @@
   <div id="floating-tooltip" class="floating-tooltip" role="tooltip" aria-hidden="true"></div>
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="/static/tables.js?v=0.7.17" defer></script>
-  <script src="/static/charts.js?v=0.7.17" defer></script>
-  <script src="/static/auth.js?v=0.7.17" defer></script>
-  <script src="/static/app.js?v=0.7.17" defer></script>
+  <script src="/static/tables.js?v=0.8.2" defer></script>
+  <script src="/static/charts.js?v=0.8.3" defer></script>
+  <script src="/static/auth.js?v=0.8.2" defer></script>
+  <script src="/static/app.js?v=0.8.2" defer></script>
 </body>
 </html>

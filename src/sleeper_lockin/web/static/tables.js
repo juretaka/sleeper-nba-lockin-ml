@@ -89,10 +89,66 @@
     return String(val);
   }
 
+  const NBA_TEAM_COLORS = {
+    ATL: ["#C8102E", "#FFFFFF"],
+    BOS: ["#007A33", "#FFFFFF"],
+    BKN: ["#111827", "#FFFFFF"],
+    BRK: ["#111827", "#FFFFFF"],
+    CHA: ["#00788C", "#FFFFFF"],
+    CHO: ["#00788C", "#FFFFFF"],
+    CHI: ["#CE1141", "#FFFFFF"],
+    CLE: ["#860038", "#FFFFFF"],
+    DAL: ["#00538C", "#FFFFFF"],
+    DEN: ["#FEC524", "#0E2240"],
+    DET: ["#C8102E", "#FFFFFF"],
+    GS:  ["#1D428A", "#FFFFFF"],
+    GSW: ["#1D428A", "#FFFFFF"],
+    HOU: ["#CE1141", "#FFFFFF"],
+    IND: ["#FDBB30", "#002D62"],
+    LAC: ["#C8102E", "#FFFFFF"],
+    LAL: ["#FDB927", "#111827"],
+    MEM: ["#5D76A9", "#FFFFFF"],
+    MIA: ["#98002E", "#FFFFFF"],
+    MIL: ["#00471B", "#FFFFFF"],
+    MIN: ["#0C2340", "#FFFFFF"],
+    NO:  ["#0C2340", "#FFFFFF"],
+    NOP: ["#0C2340", "#FFFFFF"],
+    NY:  ["#006BB6", "#FFFFFF"],
+    NYK: ["#006BB6", "#FFFFFF"],
+    OKC: ["#007AC1", "#FFFFFF"],
+    ORL: ["#0077C0", "#FFFFFF"],
+    PHI: ["#006BB6", "#FFFFFF"],
+    PHO: ["#C2410C", "#FFFFFF"],
+    PHX: ["#C2410C", "#FFFFFF"],
+    POR: ["#C81E2B", "#FFFFFF"],
+    SA:  ["#1F2937", "#FFFFFF"],
+    SAS: ["#1F2937", "#FFFFFF"],
+    SAC: ["#5A2D81", "#FFFFFF"],
+    TOR: ["#CE1141", "#FFFFFF"],
+    UTA: ["#002B5C", "#FFFFFF"],
+    UTAH:["#002B5C", "#FFFFFF"],
+    WAS: ["#002B5C", "#FFFFFF"],
+    WSH: ["#002B5C", "#FFFFFF"],
+  };
+
+  function getNbaTeamStyle(team) {
+    const code = String(team || "").trim().toUpperCase();
+    const pair = NBA_TEAM_COLORS[code];
+    if (pair) return { code: code === "UTAH" ? "UTA" : code, bg: pair[0], fg: pair[1] };
+    return { code: code.slice(0, 3) || "NBA", bg: "#253445", fg: "#F4F7FA" };
+  }
+
+  function renderNbaBadge(team, extraClass = "") {
+    if (!team) return "";
+    const st = getNbaTeamStyle(team);
+    const cls = extraClass ? `nba-badge ${extraClass}` : "nba-badge";
+    return `<span class="${cls}" style="background:${st.bg};color:${st.fg}">${escapeHtml(st.code)}</span>`;
+  }
+
   function badgeClassFor(raw) {
     const t = String(raw || "").trim().toUpperCase();
     if (!t || t === "—" || t === "-") return "badge-slate";
-    if (t === "SIM" || t === "SIM UNLOCK" || t.startsWith("SIM ")) return "badge-violet";
+    if (t === "SIM" || t === "SIM UNLOCK" || t.startsWith("SIM ")) return "badge-sim";
     if (
       t.includes("LOCK") && !t.includes("PASS") ||
       t === "SAVED" ||
@@ -130,10 +186,10 @@
       const maxAbs = stats.maxAbs || 0;
       if (maxAbs <= 1e-9 || Math.abs(n) <= 1e-9) return "";
       const t = Math.min(1, Math.abs(n) / maxAbs);
-      const alpha = 0.08 + 0.28 * Math.pow(t, 0.85);
+      const alpha = 0.10 + 0.28 * Math.pow(t, 0.85);
       return n > 0
-        ? `background: rgba(16, 185, 129, ${alpha.toFixed(3)}); color: #ECFDF5;`
-        : `background: rgba(244, 63, 94, ${alpha.toFixed(3)}); color: #FFF1F2;`;
+        ? `background: rgba(49, 207, 142, ${alpha.toFixed(3)}); color: #F4FBF8;`
+        : `background: rgba(251, 113, 133, ${alpha.toFixed(3)}); color: #FFF1F2;`;
     }
     if (mode === "seq" || mode === "rev") {
       const span = (stats.max - stats.min);
@@ -144,25 +200,25 @@
       if (t < 0.08) return "";
       if (t < 0.5) {
         const u = t / 0.5;
-        const alpha = 0.06 + 0.14 * u;
-        return `background: rgba(56, 189, 248, ${alpha.toFixed(3)}); color: #F1F5F9;`;
+        const alpha = 0.08 + 0.14 * u;
+        return `background: rgba(56, 189, 248, ${alpha.toFixed(3)}); color: #F4F7FA;`;
       }
       const u = (t - 0.5) / 0.5;
-      const alpha = 0.20 + 0.16 * u;
-      const r = Math.round(56 * (1 - u) + 16 * u);
-      const g = Math.round(189 * (1 - u) + 185 * u);
-      const b = Math.round(248 * (1 - u) + 129 * u);
+      const alpha = 0.20 + 0.18 * u;
+      const r = Math.round(56 * (1 - u) + 49 * u);
+      const g = Math.round(189 * (1 - u) + 207 * u);
+      const b = Math.round(248 * (1 - u) + 142 * u);
       return `background: rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)}); color: #F8FAFC;`;
     }
     return "";
   }
 
   function computeSmartWidths(cols, rows, availPx) {
-    const headerFont = "700 11px Inter, sans-serif";
-    const numFont = "500 12.2px 'JetBrains Mono', monospace";
-    const subFont = "500 10.5px 'JetBrains Mono', monospace";
-    const textFont = "500 12.5px Inter, sans-serif";
-    const badgeFont = "700 11px Inter, sans-serif";
+    const headerFont = "700 12px 'DM Sans', system-ui, sans-serif";
+    const numFont = "500 12.5px 'JetBrains Mono', monospace";
+    const subFont = "500 11.5px 'JetBrains Mono', monospace";
+    const textFont = "500 13px 'DM Sans', system-ui, sans-serif";
+    const badgeFont = "700 11.5px 'DM Sans', system-ui, sans-serif";
     const sampleRows = rows.slice(0, 45);
 
     const specs = cols.map((col) => {
@@ -754,7 +810,8 @@
       const showInj = injRaw && injRaw.toLowerCase() !== "healthy";
       const injCls = /out|ir|sus/i.test(injRaw) ? "inj-pill out" : "inj-pill";
       const injHtml = showInj ? `<span class="${injCls}">${escapeHtml(injRaw)}</span>` : "";
-      const mainHtml = `${escapeHtml(nameTxt)}${teamTxt ? `<span class="team-tag">${escapeHtml(teamTxt)}</span>` : ""}${injHtml}`;
+      const teamBadgeHtml = teamTxt ? renderNbaBadge(teamTxt) : "";
+      const mainHtml = `${teamBadgeHtml}<span class="st-player-name">${escapeHtml(nameTxt)}</span>${injHtml}`;
       if (!includeSub || (!col.slotTagKey && !col.subBadgeKey)) {
         return mainHtml;
       }
@@ -1152,5 +1209,7 @@
     render: renderSmartTable,
     escapeHtml,
     badgeClassFor,
+    renderNbaBadge,
+    getNbaTeamStyle,
   };
 })(window);
