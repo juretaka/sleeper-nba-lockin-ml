@@ -544,8 +544,13 @@
       : opts.container;
     if (!container) return null;
 
+    const rawRows = Array.isArray(opts.rows) ? opts.rows : [];
+    const defaultPageSize = opts.pageSize !== undefined
+      ? Math.max(0, Number(opts.pageSize) || 0)
+      : (rawRows.length > 30 ? 25 : 0);
+
     const state = {
-      rows: Array.isArray(opts.rows) ? opts.rows : [],
+      rows: rawRows,
       allCols: opts.columns || [],
       showAllCols: Boolean(opts.initialShowAll),
       search: "",
@@ -556,6 +561,7 @@
       quickFilterId: (Array.isArray(opts.quickFilters) && opts.quickFilters[0]) ? opts.quickFilters[0].id : null,
       manualWidths: {},
       viewMode: opts.defaultViewMode || "auto",
+      visibleCount: defaultPageSize > 0 ? defaultPageSize : Infinity,
     };
 
     if (opts.presets && opts.presets[state.presetIdx]) {
@@ -583,6 +589,7 @@
       searchInput.placeholder = opts.searchPlaceholder || "Filter player, team, context...";
       searchInput.addEventListener("input", () => {
         state.search = searchInput.value.trim().toLowerCase();
+        state.visibleCount = defaultPageSize > 0 ? defaultPageSize : Infinity;
         drawTable();
       });
       tbLeft.appendChild(searchInput);
@@ -604,6 +611,7 @@
         });
         sel.addEventListener("change", () => {
           state.filters[f.key] = sel.value;
+          state.visibleCount = defaultPageSize > 0 ? defaultPageSize : Infinity;
           drawTable();
         });
         tbLeft.appendChild(sel);
@@ -625,6 +633,7 @@
         if (p) {
           state.sortKey = p.key;
           state.sortAsc = p.asc;
+          state.visibleCount = defaultPageSize > 0 ? defaultPageSize : Infinity;
           drawTable();
         }
       });
@@ -844,6 +853,8 @@
       sp.textContent = txt;
       if (tipTxt) {
         bindTooltip(sp, tipTxt);
+      } else if (txt.length > 10) {
+        sp.title = txt;
       }
       return sp;
     }
@@ -948,10 +959,46 @@
         btn.innerHTML = `<span>${escapeHtml(qf.label)}</span><span class="st-qf-cnt">${cnt}</span>`;
         btn.addEventListener("click", () => {
           state.quickFilterId = qf.id;
+          state.visibleCount = defaultPageSize > 0 ? defaultPageSize : Infinity;
           drawTable();
         });
         quickFilterBar.appendChild(btn);
       });
+    }
+
+    function _buildPagerBar(shownCount, totalCount) {
+      const rem = totalCount - shownCount;
+      if (rem <= 0) return null;
+      const bar = document.createElement("div");
+      bar.className = "st-pager-bar";
+      const info = document.createElement("span");
+      info.className = "st-pager-info muted";
+      info.textContent = `Showing ${shownCount} of ${totalCount}`;
+      bar.appendChild(info);
+
+      const nextStep = Math.min(defaultPageSize > 0 ? defaultPageSize : 25, rem);
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "btn btn-xs btn-ghost st-pager-more";
+      moreBtn.textContent = `Show ${nextStep} More`;
+      moreBtn.addEventListener("click", () => {
+        state.visibleCount = shownCount + nextStep;
+        drawTable();
+      });
+      bar.appendChild(moreBtn);
+
+      if (rem > nextStep) {
+        const allBtn = document.createElement("button");
+        allBtn.type = "button";
+        allBtn.className = "btn btn-xs btn-ghost st-pager-all";
+        allBtn.textContent = `Show All (${totalCount})`;
+        allBtn.addEventListener("click", () => {
+          state.visibleCount = Infinity;
+          drawTable();
+        });
+        bar.appendChild(allBtn);
+      }
+      return bar;
     }
 
     function drawTable() {
@@ -985,9 +1032,15 @@
         filtered = [...filtered].sort((ra, rb) => compareVals(ra[state.sortKey], rb[state.sortKey], state.sortAsc, sCol));
       }
 
-      rowCountSpan.textContent = `${filtered.length}/${state.rows.length} rows`;
+      const visibleRows = (defaultPageSize > 0 && filtered.length > state.visibleCount)
+        ? filtered.slice(0, state.visibleCount)
+        : filtered;
 
-      // Column statistics for gradients / bars
+      rowCountSpan.textContent = (defaultPageSize > 0 && filtered.length > visibleRows.length)
+        ? `Showing ${visibleRows.length}/${filtered.length}`
+        : `${filtered.length}/${state.rows.length} rows`;
+
+      // Column statistics for gradients / bars (always computed across ALL filtered rows)
       const statsMap = {};
       activeCols.forEach((col) => {
         if (!col.grad && col.type !== "bar") return;
@@ -1043,7 +1096,7 @@
             buildSchedule: (r, k) => _buildSchedule(r, colByKey[k]),
             buildPlayerHtml: (r, k, includeSub = false) => _buildPlayerHtml(r, colByKey[k], includeSub),
           };
-          filtered.forEach((row) => {
+          visibleRows.forEach((row) => {
             const card = opts.cardRenderer(row, helpers);
             if (card) {
               const extraCls = typeof opts.rowClassFn === "function" ? (opts.rowClassFn(row) || "") : "";
@@ -1055,7 +1108,7 @@
           });
         } else {
           const headCol = activeCols.find((c) => c.type === "player" || c.pinned) || activeCols[0];
-          filtered.forEach((row) => {
+          visibleRows.forEach((row) => {
             const extraCls = typeof opts.rowClassFn === "function" ? (opts.rowClassFn(row) || "") : "";
             const card = document.createElement("div");
             card.className = `st-mobile-card${extraCls ? ` ${extraCls}` : ""}${row.sim_modified ? " st-tr-sim" : ""}${row._dirty ? (row._dirtySim ? " st-row-sim-dirty" : " st-row-dirty") : ""}`;
@@ -1113,6 +1166,8 @@
         }
         scrollBox.innerHTML = "";
         scrollBox.appendChild(wrap);
+        const pagerCards = _buildPagerBar(visibleRows.length, filtered.length);
+        if (pagerCards) scrollBox.appendChild(pagerCards);
         return;
       }
 
@@ -1162,6 +1217,7 @@
               state.sortKey = col.key;
               state.sortAsc = col.type === "rank" || col.ascDefault === true;
             }
+            state.visibleCount = defaultPageSize > 0 ? defaultPageSize : Infinity;
             drawTable();
           });
         }
@@ -1218,7 +1274,7 @@
         etr.appendChild(etd);
         tbody.appendChild(etr);
       } else {
-        filtered.forEach((row) => {
+        visibleRows.forEach((row) => {
           const extraCls = typeof opts.rowClassFn === "function" ? (opts.rowClassFn(row) || "") : "";
           const tr = document.createElement("tr");
           tr.className = `st-tr${extraCls ? ` ${extraCls}` : ""}${row.sim_modified ? " st-tr-sim" : ""}${row._dirty ? (row._dirtySim ? " st-row-sim-dirty" : " st-row-dirty") : ""}`;
@@ -1288,6 +1344,8 @@
       table.appendChild(tbody);
       scrollBox.innerHTML = "";
       scrollBox.appendChild(table);
+      const pagerTbl = _buildPagerBar(visibleRows.length, filtered.length);
+      if (pagerTbl) scrollBox.appendChild(pagerTbl);
     }
 
     drawTable();

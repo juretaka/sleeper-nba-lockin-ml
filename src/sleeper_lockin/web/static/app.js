@@ -94,6 +94,10 @@
     gamedaySeq: 0,
     cache: {},
     // Tab-specific UI states
+    muSubTab: "scoreboard",
+    guideSubTab: "overview",
+    histSubTab: "trends",
+    draftSubTab: "cards",
     guideDayIdx: 0,
     guideScope: "action",
     waiverPos: "All",
@@ -1119,6 +1123,106 @@
     return m1 === m2 ? `${m1} ${d1}–${d2}` : `${m1} ${d1}–${m2} ${d2}`;
   }
 
+  function renderScoutBanner() {
+    const el = document.getElementById("scout-mode-banner");
+    if (!el) return;
+    if (!state.homeUser || !state.user || state.user === state.homeUser) {
+      el.classList.add("hidden");
+      el.innerHTML = "";
+      return;
+    }
+    const isAuthed = !IS_STATIC && window.LockInAuth && window.LockInAuth.isSignedIn();
+    el.innerHTML = `
+      <span>👀 Scouting <b>${escapeHtml(state.user)}</b> (your team: <b>${escapeHtml(state.homeUser)}</b>)</span>
+      <div class="scout-banner-actions">
+        <button type="button" class="btn btn-xs btn-primary" id="scout-back-btn">Back to ${escapeHtml(state.homeUser)}</button>
+        ${isAuthed ? `<button type="button" class="btn btn-xs btn-ghost" id="scout-set-home-btn">Set as My Team</button>` : ""}
+      </div>`;
+    el.classList.remove("hidden");
+    const backBtn = document.getElementById("scout-back-btn");
+    if (backBtn) {
+      backBtn.addEventListener("click", () => {
+        const sel = document.getElementById("user-select");
+        if (sel) sel.value = state.homeUser;
+        state.user = state.homeUser;
+        state.tradeGiveA.clear();
+        state.tradeGiveB.clear();
+        resetSimulationState();
+        invalidateLockDependentCaches();
+        initBootstrap()
+          .then(() => loadTab(state.activeTab, true))
+          .catch((err) => {
+            showErrorBanner(err.message, () => initBootstrap().then(() => loadTab(state.activeTab, true)));
+            showToast(err.message, true);
+          });
+      });
+    }
+    const setHomeBtn = document.getElementById("scout-set-home-btn");
+    if (setHomeBtn) {
+      setHomeBtn.addEventListener("click", async () => {
+        state.homeUser = state.user;
+        renderScoutBanner();
+        if (window.LockInAuth && window.LockInAuth.isSignedIn()) {
+          await window.LockInAuth.saveUserPrefs({
+            leagueId: state.leagueId || "",
+            username: state.user || "",
+            sleeperUsername: state.sleeperUsername || "",
+            simWorlds: state.simWorlds,
+          });
+        }
+        showToast(`${state.user} is now saved as your team.`);
+      });
+    }
+  }
+
+  function wireSubDeck(viewEl, tabAttr, panelPrefix, stateKey, onActivate = null) {
+    if (!viewEl) return () => {};
+    const btns = [...viewEl.querySelectorAll(`[${tabAttr}]`)];
+    const dataProp = tabAttr
+      .replace(/^data-/, "")
+      .replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
+    const activate = (targetVal, focusTab = false) => {
+      state[stateKey] = targetVal;
+      let activePanel = null;
+      btns.forEach((b) => {
+        const val = b.dataset[dataProp];
+        const on = val === targetVal;
+        b.setAttribute("aria-selected", on ? "true" : "false");
+        b.tabIndex = on ? 0 : -1;
+        if (on && focusTab) b.focus();
+        const panel = document.getElementById(`${panelPrefix}${val}`);
+        if (panel) {
+          panel.hidden = !on;
+          if (on) activePanel = panel;
+        }
+      });
+      if (typeof onActivate === "function") onActivate(targetVal, activePanel);
+      requestAnimationFrame(() => {
+        if (activePanel && window.Plotly && window.Plotly.Plots && typeof window.Plotly.Plots.resize === "function") {
+          activePanel.querySelectorAll(".js-plotly-plot").forEach((plotEl) => {
+            try { window.Plotly.Plots.resize(plotEl); } catch (_) {}
+          });
+        }
+        window.dispatchEvent(new Event("resize"));
+      });
+    };
+    btns.forEach((btn, idx) => {
+      btn.addEventListener("click", () => activate(btn.dataset[dataProp]));
+      btn.addEventListener("keydown", (e) => {
+        let next = -1;
+        if (e.key === "ArrowRight") next = (idx + 1) % btns.length;
+        else if (e.key === "ArrowLeft") next = (idx - 1 + btns.length) % btns.length;
+        else if (e.key === "Home") next = 0;
+        else if (e.key === "End") next = btns.length - 1;
+        if (next >= 0) {
+          e.preventDefault();
+          activate(btns[next].dataset[dataProp], true);
+        }
+      });
+    });
+    return activate;
+  }
+
   function applyBootstrapUI(boot) {
     state.bootstrap = boot;
     if (boot.sim_config) {
@@ -1126,6 +1230,7 @@
     }
     state.leagueId = boot.league_id;
     state.user = boot.selected_user;
+    if (!state.homeUser && boot.selected_user) state.homeUser = boot.selected_user;
     state.liveWeek = Number(boot.live_week || boot.week || 1);
 
     const weeksList = Array.isArray(boot.weeks) && boot.weeks.length
@@ -1193,6 +1298,7 @@
       if (prevBtn) prevBtn.title = staticTip;
       if (nextBtn) nextBtn.title = staticTip;
     }
+    renderScoutBanner();
   }
 
   async function initBootstrap() {
@@ -3549,11 +3655,13 @@
         ? pl.locks.map((l) => `<span class="plan-lock-pill"><span>${escapeHtml(l.player_name)}</span><span class="slot-tag">→ ${escapeHtml(l.slot)}</span><span class="muted">(${Number(l.score).toFixed(1)})</span></span>`).join("")
         : `<span class="muted" style="font-size:12px;">No new open locks (wait on upcoming games)</span>`;
       const openTxt = (pl.open_slots || []).length ? pl.open_slots.join(", ") : "None";
+      const planLabel = String(pl.label || "Best Plan");
+      const slimTitle = planLabel.startsWith("🏆") ? planLabel : `🏆 ${planLabel}`;
       return `
         <div class="gd-plan-wrap">
           <div class="gd-plan-slim">
             <div class="gd-plan-slim-info">
-              <span class="gd-plan-slim-title">🏆 ${escapeHtml(pl.label)}:</span>
+              <span class="gd-plan-slim-title">${escapeHtml(slimTitle)}:</span>
               <span class="gd-plan-slim-names">${escapeHtml(slimSummary)}</span>
               ${dBadge}
             </div>
@@ -4849,54 +4957,74 @@
       `<option value="${idx}">${m.is_my_matchup ? "★ " : ""}${escapeHtml(m.team_a.display_name)} vs ${escapeHtml(m.team_b.display_name)} (${(Number(m.win_prob_a || 0.5) * 100).toFixed(1)}%)</option>`
     ).join("");
 
+    const mSub = ["scoreboard", "trajectory", "compare", "leaderboard"].includes(state.muSubTab) ? state.muSubTab : "scoreboard";
+
     view.innerHTML = `
-      <div class="section-header">
+      <div class="section-header" style="margin-bottom:8px;">
         <div>
-          <div class="section-title">All Week ${data.week} League Matchups</div>
+          <div class="section-title">Week ${data.week} League Matchups</div>
           <div class="section-sub">Live correlated simulation across every roster factoring in saved locks &amp; remaining schedules</div>
         </div>
       </div>
-      <div class="matchups-grid">${muCardsHtml || `<div class="glass-card muted">No H2H pairings found for this week.</div>`}</div>
 
-      ${matchups.length ? `
-        <div class="section-header" style="margin-top:16px;">
-          <div>
-            <div class="section-title">Weekly Win% Trajectory &amp; Player Impact</div>
-            <div class="section-sub">Day-by-day Win% swings, remaining variability decay (±SD), and top player contributors for any matchup</div>
+      <div class="gd-subdeck">
+        <div class="subdeck-tabs-4" role="tablist" aria-label="League Matchups sections">
+          <button type="button" role="tab" id="mu-tab-scoreboard" class="gd-subtab" data-mu-sub="scoreboard" aria-selected="${mSub === "scoreboard"}" tabindex="${mSub === "scoreboard" ? "0" : "-1"}">Scoreboard <span class="gd-tab-cnt muted">${matchups.length}</span></button>
+          <button type="button" role="tab" id="mu-tab-trajectory" class="gd-subtab" data-mu-sub="trajectory" aria-selected="${mSub === "trajectory"}" tabindex="${mSub === "trajectory" ? "0" : "-1"}">Win% Swing</button>
+          <button type="button" role="tab" id="mu-tab-compare" class="gd-subtab" data-mu-sub="compare" aria-selected="${mSub === "compare"}" tabindex="${mSub === "compare" ? "0" : "-1"}">Compare</button>
+          <button type="button" role="tab" id="mu-tab-leaderboard" class="gd-subtab" data-mu-sub="leaderboard" aria-selected="${mSub === "leaderboard"}" tabindex="${mSub === "leaderboard" ? "0" : "-1"}">Standings</button>
+        </div>
+
+        <div role="tabpanel" id="mu-panel-scoreboard" class="subdeck-panel" aria-labelledby="mu-tab-scoreboard"${mSub === "scoreboard" ? "" : " hidden"}>
+          <div class="matchups-grid">${muCardsHtml || `<div class="glass-card muted">No H2H pairings found for this week.</div>`}</div>
+        </div>
+
+        <div role="tabpanel" id="mu-panel-trajectory" class="subdeck-panel" aria-labelledby="mu-tab-trajectory"${mSub === "trajectory" ? "" : " hidden"}>
+          ${matchups.length ? `
+            <div class="section-header" style="margin-bottom:8px;">
+              <div>
+                <div class="section-title">Weekly Win% Trajectory &amp; Player Impact</div>
+                <div class="section-sub">Day-by-day Win% swings, remaining variability decay (±SD), and top player contributors</div>
+              </div>
+              <select id="mu-traj-select" class="input-select" style="max-width:340px;">${muSelectOpts}</select>
+            </div>
+            <div class="chart-card" style="margin-bottom:0;">
+              <div id="mu-traj-chart" class="chart-box"></div>
+              <div id="mu-traj-breakdown"></div>
+            </div>
+          ` : `<div class="glass-card muted">No H2H pairings found for this week.</div>`}
+        </div>
+
+        <div role="tabpanel" id="mu-panel-compare" class="subdeck-panel" aria-labelledby="mu-tab-compare"${mSub === "compare" ? "" : " hidden"}>
+          <div id="mu-compare-anchor" class="section-header" style="margin-bottom:8px;">
+            <div>
+              <div class="section-title">Multi-Team Comparison &amp; Per-Game EVs</div>
+              <div class="section-sub">Select 2+ teams to compare distributions, Group #1 Win Odds &amp; player schedules</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-xs" id="mu-preset-mine">🎯 My Matchup</button>
+              <button type="button" class="btn btn-xs" id="mu-preset-top4">🔥 Top 4 Proj</button>
+              <button type="button" class="btn btn-xs" id="mu-preset-all">🏟️ All (${leaderboard.length})</button>
+            </div>
           </div>
-          <select id="mu-traj-select" class="input-select" style="max-width:340px;">${muSelectOpts}</select>
+          <div class="compare-bar">
+            <div class="compare-pills-wrap" id="mu-team-pills"></div>
+          </div>
+          <div id="mu-cmp-summary"></div>
+          <div class="chart-card"><div id="mu-cmp-chart" class="chart-box"></div></div>
+          <div class="compare-rosters-grid" id="mu-cmp-rosters"></div>
         </div>
-        <div class="chart-card">
-          <div id="mu-traj-chart" class="chart-box"></div>
-          <div id="mu-traj-breakdown"></div>
-        </div>
-      ` : ""}
 
-      <div id="mu-compare-anchor" class="section-header">
-        <div>
-          <div class="section-title">Multi-Team Comparison &amp; Per-Game Player EVs</div>
-          <div class="section-sub">Select any 2 or more teams below (or click Compare on any matchup above) to compare distributions, Group #1 Win Odds &amp; player schedules</div>
-        </div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;">
-          <button class="btn btn-sm" id="mu-preset-mine">🎯 My Matchup</button>
-          <button class="btn btn-sm" id="mu-preset-top4">🔥 Top 4 Proj</button>
-          <button class="btn btn-sm" id="mu-preset-all">🏟️ Compare All (${leaderboard.length})</button>
-        </div>
-      </div>
-      <div class="compare-bar">
-        <div class="compare-pills-wrap" id="mu-team-pills"></div>
-      </div>
-      <div id="mu-cmp-summary"></div>
-      <div class="chart-card"><div id="mu-cmp-chart" class="chart-box"></div></div>
-      <div class="compare-rosters-grid" id="mu-cmp-rosters"></div>
-
-      <div class="section-header" style="margin-top:16px;">
-        <div>
-          <div class="section-title">League Weekly Projection Leaderboard (Week ${data.week})</div>
-          <div class="section-sub">Ranked by projected Week ${data.week} Lock-In total with H2H Win% &amp; All-Play Round-Robin Win%</div>
+        <div role="tabpanel" id="mu-panel-leaderboard" class="subdeck-panel" aria-labelledby="mu-tab-leaderboard"${mSub === "leaderboard" ? "" : " hidden"}>
+          <div class="section-header" style="margin-bottom:8px;">
+            <div>
+              <div class="section-title">Weekly Projection Leaderboard (Week ${data.week})</div>
+              <div class="section-sub">Ranked by projected Week ${data.week} Lock-In total with H2H Win% &amp; All-Play Round-Robin Win%</div>
+            </div>
+          </div>
+          <div id="mu-leaderboard-table"></div>
         </div>
       </div>
-      <div id="mu-leaderboard-table"></div>
       ${renderMethodologyHtml("matchups")}
     `;
 
@@ -4909,7 +5037,7 @@
       }
     }
     if (trajSel && matchups.length) {
-      renderSelectedTraj(0);
+      if (mSub === "trajectory") renderSelectedTraj(0);
       trajSel.addEventListener("change", () => renderSelectedTraj(Number(trajSel.value)));
     }
 
@@ -5071,13 +5199,23 @@
       }
     }
 
-    renderCompareSection();
+    const activateMuSub = wireSubDeck(view, "data-mu-sub", "mu-panel-", "muSubTab", (sub) => {
+      if (sub === "trajectory" && trajSel && matchups.length) {
+        renderSelectedTraj(Number(trajSel.value) || 0);
+      } else if (sub === "compare") {
+        renderCompareSection();
+      }
+    });
+
+    if (mSub === "compare") {
+      renderCompareSection();
+    }
 
     view.querySelectorAll(".inspect-mu-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.compareRosterIds = [String(btn.dataset.ra), String(btn.dataset.rb)];
-        renderCompareSection();
-        const anchor = document.getElementById("mu-compare-anchor");
+        activateMuSub("compare");
+        const anchor = document.getElementById("mu-tab-compare");
         if (anchor) anchor.scrollIntoView({ behavior: "smooth", block: "start" });
       });
     });
@@ -5164,98 +5302,120 @@
     const slate = guide.daily_slate || [];
     if (state.guideDayIdx >= slate.length) state.guideDayIdx = 0;
 
+    const gSub = ["overview", "slate", "deep"].includes(state.guideSubTab) ? state.guideSubTab : "overview";
+
     view.innerHTML = `
-      <div class="call-card ${toneCls}" style="margin-bottom:16px;">
+      <div class="call-card ${toneCls}" style="margin-bottom:10px;">
         <div class="call-head">
           <div>
             <span class="call-player">Weekly Posture: ${escapeHtml(pos.label)}</span>
           </div>
           <div style="display:flex;gap:8px;align-items:center;">
             <span class="badge ${pillCls}">Week ${guide.week} Gameplan</span>
-            <button class="btn btn-sm btn-primary" id="dl-guide-md">⬇️ Export .md</button>
+            <button type="button" class="btn btn-xs btn-primary" id="dl-guide-md">⬇️ Export .md</button>
           </div>
         </div>
         <div class="call-why">${escapeHtml(pos.advice)}</div>
       </div>
 
-      <div class="kpi-grid">
-        <div class="kpi-card">
-          <div class="kpi-lbl">Remaining Open Games</div>
-          <div class="kpi-val kpi-cyan">${tp.my_open_games} yours</div>
-          <div class="kpi-sub">Opponent: ${tp.opp_open_games} games</div>
+      <div class="gd-subdeck">
+        <div class="subdeck-tabs-3" role="tablist" aria-label="Weekly Guide sections">
+          <button type="button" role="tab" id="guide-tab-overview" class="gd-subtab" data-guide-sub="overview" aria-selected="${gSub === "overview"}" tabindex="${gSub === "overview" ? "0" : "-1"}">Overview</button>
+          <button type="button" role="tab" id="guide-tab-slate" class="gd-subtab" data-guide-sub="slate" aria-selected="${gSub === "slate"}" tabindex="${gSub === "slate" ? "0" : "-1"}">Daily Slate</button>
+          <button type="button" role="tab" id="guide-tab-deep" class="gd-subtab" data-guide-sub="deep" aria-selected="${gSub === "deep"}" tabindex="${gSub === "deep" ? "0" : "-1"}">Roster Deep Dive</button>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-lbl">Power Rank &amp; Playoff Odds</div>
-          <div class="kpi-val">#${tp.power_rank || "—"}</div>
-          <div class="kpi-sub">PO ${(tp.playoff_pct || 0).toFixed(0)}% • Title ${(tp.champ_pct || 0).toFixed(1)}%</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-lbl">Top-3 Star Share</div>
-          <div class="kpi-val">${tp.star_share_pct.toFixed(1)}%</div>
-          <div class="kpi-sub">League Avg: ${tp.league_star_share_pct.toFixed(1)}%</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-lbl">Injury Watch</div>
-          <div class="kpi-val">${tp.injured_players.length} flagged</div>
-          <div class="kpi-sub">${tp.injured_players.length ? escapeHtml(tp.injured_players.slice(0, 2).join(", ")) : "Clean roster"}</div>
-        </div>
-      </div>
 
-      <div class="two-col-wide">
-        <div class="chart-card" style="margin-bottom:0;"><div id="guide-pos-chart" class="chart-box" style="min-height:270px;"></div></div>
-        <div class="glass-card">
-          <div class="kpi-lbl" style="margin-bottom:8px;">Roster Identity &amp; Matchup Outlook</div>
-          <div class="call-why">
-            <b>Strengths:</b> ${escapeHtml(tp.strengths.length ? tp.strengths.join(", ") : "Balanced across positions")}<br><br>
-            <b>Focus / Upgrade Areas:</b> ${escapeHtml(tp.focus_areas.length ? tp.focus_areas.join(", ") : "No major positional holes")}<br><br>
-            <b>Bench Avg EV:</b> <span class="mono">${tp.bench_avg_ev.toFixed(1)}</span> FPTS/wk<br><br>
-            <b>Projected Total:</b> <span class="mono">${guide.my_proj.toFixed(1)}</span> (10th–90th: <span class="mono">${escapeHtml(guide.my_range)}</span>)
+        <div role="tabpanel" id="guide-panel-overview" class="subdeck-panel" aria-labelledby="guide-tab-overview"${gSub === "overview" ? "" : " hidden"}>
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-lbl">Remaining Open Games</div>
+              <div class="kpi-val kpi-cyan">${tp.my_open_games} yours</div>
+              <div class="kpi-sub">Opponent: ${tp.opp_open_games} games</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-lbl">Power Rank &amp; Playoff Odds</div>
+              <div class="kpi-val">#${tp.power_rank || "—"}</div>
+              <div class="kpi-sub">PO ${(tp.playoff_pct || 0).toFixed(0)}% • Title ${(tp.champ_pct || 0).toFixed(1)}%</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-lbl">Top-3 Star Share</div>
+              <div class="kpi-val">${tp.star_share_pct.toFixed(1)}%</div>
+              <div class="kpi-sub">League Avg: ${tp.league_star_share_pct.toFixed(1)}%</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-lbl">Injury Watch</div>
+              <div class="kpi-val">${tp.injured_players.length} flagged</div>
+              <div class="kpi-sub">${tp.injured_players.length ? escapeHtml(tp.injured_players.slice(0, 2).join(", ")) : "Clean roster"}</div>
+            </div>
+          </div>
+
+          <div class="two-col-wide">
+            <div class="chart-card" style="margin-bottom:0;"><div id="guide-pos-chart" class="chart-box" style="min-height:270px;"></div></div>
+            <div class="glass-card">
+              <div class="kpi-lbl" style="margin-bottom:8px;">Roster Identity &amp; Matchup Outlook</div>
+              <div class="call-why">
+                <b>Strengths:</b> ${escapeHtml(tp.strengths.length ? tp.strengths.join(", ") : "Balanced across positions")}<br><br>
+                <b>Focus / Upgrade Areas:</b> ${escapeHtml(tp.focus_areas.length ? tp.focus_areas.join(", ") : "No major positional holes")}<br><br>
+                <b>Bench Avg EV:</b> <span class="mono">${tp.bench_avg_ev.toFixed(1)}</span> FPTS/wk<br><br>
+                <b>Projected Total:</b> <span class="mono">${guide.my_proj.toFixed(1)}</span> (10th–90th: <span class="mono">${escapeHtml(guide.my_range)}</span>)
+              </div>
+            </div>
           </div>
         </div>
-      </div>
 
-      <div class="section-header">
-        <div>
-          <div class="section-title">Day-by-Day Slate &amp; Expectations</div>
-          <div class="section-sub">Switch days to inspect exact v6 projections, Vegas totals, DvP boosts &amp; DP cutoffs</div>
-        </div>
-      </div>
-      ${slate.length ? `
-        <div class="control-bar">
-          <div class="segmented" id="guide-day-pills">
-            ${slate.map((d, i) => `<button class="seg-btn${i === state.guideDayIdx ? " active" : ""}" data-idx="${i}">${escapeHtml(d.day_label)} (${d.my_starter_count}g)</button>`).join("")}
+        <div role="tabpanel" id="guide-panel-slate" class="subdeck-panel" aria-labelledby="guide-tab-slate"${gSub === "slate" ? "" : " hidden"}>
+          <div class="section-header" style="margin-bottom:8px;">
+            <div>
+              <div class="section-title">Day-by-Day Slate &amp; Expectations</div>
+              <div class="section-sub">Switch days to inspect exact v6 projections, Vegas totals, DvP boosts &amp; DP cutoffs</div>
+            </div>
           </div>
-          <span class="section-sub" id="guide-day-cap"></span>
+          ${slate.length ? `
+            <div class="control-bar">
+              <div class="segmented" id="guide-day-pills">
+                ${slate.map((d, i) => `<button type="button" class="seg-btn${i === state.guideDayIdx ? " active" : ""}" data-idx="${i}">${escapeHtml(d.day_label)} (${d.my_starter_count}g)</button>`).join("")}
+              </div>
+              <span class="section-sub" id="guide-day-cap"></span>
+            </div>
+            <div id="guide-my-day-table"></div>
+            <details class="pro-details" id="guide-opp-day-wrap" style="margin-top:8px;">
+              <summary id="guide-opp-day-summary">👀 Opponent Starters</summary>
+              <div class="pro-details-body" id="guide-opp-day-table"></div>
+            </details>
+          ` : `<div class="glass-card muted">No remaining games left on this week's slate.</div>`}
         </div>
-        <div id="guide-my-day-table"></div>
-        <details class="pro-details" id="guide-opp-day-wrap" style="margin-top:8px;">
-          <summary id="guide-opp-day-summary">👀 Opponent Starters</summary>
-          <div class="pro-details-body" id="guide-opp-day-table"></div>
-        </details>
-      ` : `<div class="glass-card muted">No remaining games left on this week's slate.</div>`}
 
-      <div class="section-header">
-        <div>
-          <div class="section-title">Player-by-Player Per-Game Deep Dive</div>
-          <div class="section-sub">Single consolidated view with every starter's upcoming slate, cutoffs &amp; context</div>
-        </div>
-        <div class="segmented" id="guide-scope-seg">
-          <button class="seg-btn${state.guideScope === "action" ? " active" : ""}" data-scope="action">Action Needed</button>
-          <button class="seg-btn${state.guideScope === "starters" ? " active" : ""}" data-scope="starters">All Starters</button>
-          <button class="seg-btn${state.guideScope === "all" ? " active" : ""}" data-scope="all">Full Roster</button>
+        <div role="tabpanel" id="guide-panel-deep" class="subdeck-panel" aria-labelledby="guide-tab-deep"${gSub === "deep" ? "" : " hidden"}>
+          <div class="section-header" style="margin-bottom:8px;">
+            <div>
+              <div class="section-title">Player-by-Player Per-Game Deep Dive</div>
+              <div class="section-sub">Every starter's upcoming slate, cutoffs &amp; context</div>
+            </div>
+            <div class="segmented" id="guide-scope-seg">
+              <button type="button" class="seg-btn${state.guideScope === "action" ? " active" : ""}" data-scope="action">Action Needed</button>
+              <button type="button" class="seg-btn${state.guideScope === "starters" ? " active" : ""}" data-scope="starters">All Starters</button>
+              <button type="button" class="seg-btn${state.guideScope === "all" ? " active" : ""}" data-scope="all">Full Roster</button>
+            </div>
+          </div>
+          <div id="guide-deep-table"></div>
+          ${(guide.opp_threats || []).length ? `
+            <details class="pro-details" style="margin-top:10px;">
+              <summary>🚨 Opponent Remaining Ceiling Threats (${guide.opp_threats.length})</summary>
+              <div class="pro-details-body" id="guide-threats-table"></div>
+            </details>` : ""}
         </div>
       </div>
-      <div id="guide-deep-table"></div>
-
-      ${(guide.opp_threats || []).length ? `
-        <details class="pro-details">
-          <summary>🚨 Opponent Remaining Ceiling Threats (${guide.opp_threats.length})</summary>
-          <div class="pro-details-body" id="guide-threats-table"></div>
-        </details>` : ""}
       ${renderMethodologyHtml("guide")}
     `;
 
-    Charts.plotPosComparison("guide-pos-chart", guide.my_team, tp.pos_comparison);
+    wireSubDeck(view, "data-guide-sub", "guide-panel-", "guideSubTab", (sub) => {
+      if (sub === "overview") {
+        Charts.plotPosComparison("guide-pos-chart", guide.my_team, tp.pos_comparison);
+      }
+    });
+    if (gSub === "overview") {
+      Charts.plotPosComparison("guide-pos-chart", guide.my_team, tp.pos_comparison);
+    }
 
     document.getElementById("dl-guide-md").addEventListener("click", () => {
       const blob = new Blob([guide.markdown || ""], { type: "text/markdown" });
@@ -5638,6 +5798,7 @@
         container: "#waivers-table",
         rows,
         defaultSort,
+        pageSize: 15,
         searchPlaceholder: "Filter free agent, team, profile, drop...",
         columns,
         legend,
@@ -6119,9 +6280,12 @@
           <div class="section-title">League Power Rankings &amp; 10,000-Season Playoff Simulation</div>
           <div class="section-sub">Correlated Lock-In season + 6-team Playoff bracket simulation</div>
         </div>
-        <div class="segmented" id="po-lens-seg">
-          <button class="seg-btn${!state.rankingsHealthy ? " active" : ""}" data-h="0">Injury-Adjusted ROS</button>
-          <button class="seg-btn${state.rankingsHealthy ? " active" : ""}" data-h="1">Healthy Ceiling</button>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="segmented" id="po-lens-seg">
+            <button type="button" class="seg-btn${!state.rankingsHealthy ? " active" : ""}" data-h="0">Injury-Adjusted ROS</button>
+            <button type="button" class="seg-btn${state.rankingsHealthy ? " active" : ""}" data-h="1">Healthy Ceiling</button>
+          </div>
+          <button type="button" class="btn btn-xs btn-ghost" id="rank-copy-top5-btn">Copy Top 5</button>
         </div>
       </div>
       <div class="kpi-grid">${top3Html}</div>
@@ -6136,6 +6300,22 @@
         loadRankings(false);
       });
     });
+    const copyTop5Btn = document.getElementById("rank-copy-top5-btn");
+    if (copyTop5Btn) {
+      copyTop5Btn.addEventListener("click", async () => {
+        const modeTxt = state.rankingsHealthy ? "Healthy Ceiling" : "Injury-Adjusted ROS";
+        const lines = [`Power Rankings (${modeTxt}) — Top 5:`];
+        rows.slice(0, 5).forEach((r) => {
+          lines.push(`#${r.power_rank} ${r.team} (${r.record}) · Title ${Number(r.champ_pct).toFixed(1)}% · PO ${Number(r.playoff_pct).toFixed(0)}% · Wk EV ${Number(r.true_weekly_ev).toFixed(1)}`);
+        });
+        try {
+          await navigator.clipboard.writeText(lines.join("\n"));
+          showToast("Top 5 Power Rankings copied.");
+        } catch (_) {
+          showToast("Could not copy to clipboard.", true);
+        }
+      });
+    }
 
     renderTable({
       container: "#rankings-table",
@@ -6190,19 +6370,22 @@
     const me = sum.find((r) => r.manager === state.user) || sum[0];
     const hasLi = sum.some((r) => r.lockin_skill_pct !== null && r.lockin_skill_pct !== undefined);
 
+    const hSub = ["trends", "optimal", "leaderboard"].includes(state.histSubTab) ? state.histSubTab : "trends";
+
     view.innerHTML = `
-      <div class="section-header">
+      <div class="section-header" style="margin-bottom:8px;">
         <div>
-          <div class="section-title">Historical Manager Rankings, Round-Robin &amp; Lock-In Skill</div>
+          <div class="section-title">Historical Manager Rankings &amp; Lock-In Skill</div>
           <div class="section-sub">True schedule-free All-Play performance, Luck, Slot Normalization &amp; Oracle Max Capture</div>
         </div>
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <div class="segmented" id="hist-season-seg">
-            ${scopeOpts.map((s) => `<button class="seg-btn${state.histSeason === s.key ? " active" : ""}" data-s="${escapeHtml(s.key)}">${escapeHtml(s.label)}</button>`).join("")}
+            ${scopeOpts.map((s) => `<button type="button" class="seg-btn${state.histSeason === s.key ? " active" : ""}" data-s="${escapeHtml(s.key)}">${escapeHtml(s.label)}</button>`).join("")}
           </div>
           <label class="pill-check">
-            <input type="checkbox" id="hist-po-cb"${state.histPlayoffs ? " checked" : ""} /> Include Playoffs
+            <input type="checkbox" id="hist-po-cb"${state.histPlayoffs ? " checked" : ""} /> Playoffs
           </label>
+          ${sum.length ? `<button type="button" class="btn btn-xs btn-ghost" id="hist-copy-summary-btn">Copy Summary</button>` : ""}
         </div>
       </div>
 
@@ -6242,71 +6425,85 @@
         </div>` : `<div class="glass-card muted">No historical weeks found for this selection.</div>`}
 
       ${sum.length ? `
-        <div class="chart-card">
-          <div class="control-bar">
-            <span class="section-title">Historical Trajectory</span>
-            <select id="hist-metric-sel" class="st-preset-select">
-              <option value="cum_allplay_pct"${state.histMetric === "cum_allplay_pct" ? " selected" : ""}>Cumulative All-Play Win%</option>
-              <option value="cum_power_rank"${state.histMetric === "cum_power_rank" ? " selected" : ""}>Historical Power Rank (1 = Best)</option>
-              <option value="cum_opt_allplay_pct"${state.histMetric === "cum_opt_allplay_pct" ? " selected" : ""}>Optimal-Locking All-Play Win%</option>
-              <option value="cum_opt_power_rank"${state.histMetric === "cum_opt_power_rank" ? " selected" : ""}>Optimal-Locking Power Rank (1 = Best)</option>
-              <option value="points"${state.histMetric === "points" ? " selected" : ""}>Weekly FPTS Scored</option>
-              <option value="oracle_vs_actual"${state.histMetric === "oracle_vs_actual" ? " selected" : ""}>Actual vs Starter &amp; Full-Roster Max (${escapeHtml(state.user)})</option>
-              <option value="full_slot_equiv"${state.histMetric === "full_slot_equiv" ? " selected" : ""}>Normalized FPTS (9-Slot Equiv)</option>
-              <option value="rolling_3wk_fpts"${state.histMetric === "rolling_3wk_fpts" ? " selected" : ""}>3-Week Rolling Avg FPTS</option>
-            </select>
+        <div class="gd-subdeck">
+          <div class="subdeck-tabs-3" role="tablist" aria-label="Manager History sections">
+            <button type="button" role="tab" id="hist-tab-trends" class="gd-subtab" data-hist-sub="trends" aria-selected="${hSub === "trends"}" tabindex="${hSub === "trends" ? "0" : "-1"}">Trends &amp; Charts</button>
+            <button type="button" role="tab" id="hist-tab-optimal" class="gd-subtab" data-hist-sub="optimal" aria-selected="${hSub === "optimal"}" tabindex="${hSub === "optimal" ? "0" : "-1"}">Optimal-Locking</button>
+            <button type="button" role="tab" id="hist-tab-leaderboard" class="gd-subtab" data-hist-sub="leaderboard" aria-selected="${hSub === "leaderboard"}" tabindex="${hSub === "leaderboard" ? "0" : "-1"}">Leaderboard &amp; H2H</button>
           </div>
-          <div id="hist-traj-chart" class="chart-box"></div>
-        </div>
 
-        <div class="two-col">
-          <div class="chart-card" style="margin-bottom:0;">
-            <div class="control-bar">
-              <div class="segmented" id="hist-quad-seg">
-                ${hasLi ? `<button class="seg-btn${state.histQuadMode === "skill" ? " active" : ""}" data-q="skill">Lock-In Skill vs Ceiling</button>` : ""}
-                <button class="seg-btn${state.histQuadMode === "vol" || !hasLi ? " active" : ""}" data-q="vol">Scoring vs Volatility</button>
+          <div role="tabpanel" id="hist-panel-trends" class="subdeck-panel" aria-labelledby="hist-tab-trends"${hSub === "trends" ? "" : " hidden"}>
+            <div class="chart-card">
+              <div class="control-bar">
+                <span class="section-title">Historical Trajectory</span>
+                <select id="hist-metric-sel" class="st-preset-select">
+                  <option value="cum_allplay_pct"${state.histMetric === "cum_allplay_pct" ? " selected" : ""}>Cumulative All-Play Win%</option>
+                  <option value="cum_power_rank"${state.histMetric === "cum_power_rank" ? " selected" : ""}>Historical Power Rank (1 = Best)</option>
+                  <option value="cum_opt_allplay_pct"${state.histMetric === "cum_opt_allplay_pct" ? " selected" : ""}>Optimal-Locking All-Play Win%</option>
+                  <option value="cum_opt_power_rank"${state.histMetric === "cum_opt_power_rank" ? " selected" : ""}>Optimal-Locking Power Rank (1 = Best)</option>
+                  <option value="points"${state.histMetric === "points" ? " selected" : ""}>Weekly FPTS Scored</option>
+                  <option value="oracle_vs_actual"${state.histMetric === "oracle_vs_actual" ? " selected" : ""}>Actual vs Starter &amp; Full-Roster Max (${escapeHtml(state.user)})</option>
+                  <option value="full_slot_equiv"${state.histMetric === "full_slot_equiv" ? " selected" : ""}>Normalized FPTS (9-Slot Equiv)</option>
+                  <option value="rolling_3wk_fpts"${state.histMetric === "rolling_3wk_fpts" ? " selected" : ""}>3-Week Rolling Avg FPTS</option>
+                </select>
+              </div>
+              <div id="hist-traj-chart" class="chart-box"></div>
+            </div>
+
+            <div class="two-col">
+              <div class="chart-card" style="margin-bottom:0;">
+                <div class="control-bar">
+                  <div class="segmented" id="hist-quad-seg">
+                    ${hasLi ? `<button type="button" class="seg-btn${state.histQuadMode === "skill" ? " active" : ""}" data-q="skill">Lock-In Skill vs Ceiling</button>` : ""}
+                    <button type="button" class="seg-btn${state.histQuadMode === "vol" || !hasLi ? " active" : ""}" data-q="vol">Scoring vs Volatility</button>
+                  </div>
+                </div>
+                <div id="hist-quad-chart" class="chart-box"></div>
+              </div>
+              <div class="chart-card" style="margin-bottom:0;">
+                <div id="hist-luck-chart" class="chart-box"></div>
               </div>
             </div>
-            <div id="hist-quad-chart" class="chart-box"></div>
           </div>
-          <div class="chart-card" style="margin-bottom:0;">
-            <div id="hist-luck-chart" class="chart-box" style="margin-top:38px;"></div>
-          </div>
-        </div>
 
-        <div class="section-header" style="margin-top:16px;">
-          <div>
-            <div class="section-title">Standings If Everyone Locked Optimally</div>
-            <div class="section-sub">Re-simulates every week &amp; H2H matchup under hindsight optimal Lock-In choices (bipartite slot constraints enforced)</div>
-          </div>
-          <div class="segmented" id="hist-opt-mode-seg">
-            <button class="seg-btn${state.optRankMode === "roster" ? " active" : ""}" data-m="roster">Full Roster + Slots (Incl. Bench)</button>
-            <button class="seg-btn${state.optRankMode === "starters" ? " active" : ""}" data-m="starters">Starters Only (Game-Picking)</button>
-          </div>
-        </div>
-        <div id="hist-optimal-table"></div>
-
-        <div class="section-header" style="margin-top:16px;">
-          <div>
-            <div class="section-title">Holistic Manager Leaderboard</div>
-            <div class="section-sub">Click any header to sort • Toggle All Columns for all 35 historical, slot-max &amp; Lock-In Skill metrics</div>
-          </div>
-        </div>
-        <div id="hist-leaderboard-table"></div>
-
-        <details class="pro-details" open>
-          <summary>🔥 Round-Robin Head-to-Head Win% Matrix</summary>
-          <div class="pro-details-body">
-            <div class="control-bar" style="margin-bottom:8px;">
-              <span class="section-sub">Compare actual pairwise win rates against Optimal-Locking hypotheticals</span>
-              <div class="segmented" id="hist-matrix-seg">
-                <button class="seg-btn${state.histMatrixMode === "actual" ? " active" : ""}" data-mat="actual">Actual Locks</button>
-                <button class="seg-btn${state.histMatrixMode === "optimal" ? " active" : ""}" data-mat="optimal">Optimal Roster Locks</button>
+          <div role="tabpanel" id="hist-panel-optimal" class="subdeck-panel" aria-labelledby="hist-tab-optimal"${hSub === "optimal" ? "" : " hidden"}>
+            <div class="section-header" style="margin-bottom:8px;">
+              <div>
+                <div class="section-title">Standings If Everyone Locked Optimally</div>
+                <div class="section-sub">Re-simulates every week &amp; H2H matchup under hindsight optimal Lock-In choices (bipartite slot constraints enforced)</div>
+              </div>
+              <div class="segmented" id="hist-opt-mode-seg">
+                <button type="button" class="seg-btn${state.optRankMode === "roster" ? " active" : ""}" data-m="roster">Full Roster + Slots (Incl. Bench)</button>
+                <button type="button" class="seg-btn${state.optRankMode === "starters" ? " active" : ""}" data-m="starters">Starters Only (Game-Picking)</button>
               </div>
             </div>
-            <div id="hist-heatmap-chart" class="chart-box"></div>
+            <div id="hist-optimal-table"></div>
           </div>
-        </details>
+
+          <div role="tabpanel" id="hist-panel-leaderboard" class="subdeck-panel" aria-labelledby="hist-tab-leaderboard"${hSub === "leaderboard" ? "" : " hidden"}>
+            <div class="section-header" style="margin-bottom:8px;">
+              <div>
+                <div class="section-title">Holistic Manager Leaderboard</div>
+                <div class="section-sub">Click any header to sort • Toggle All Columns for all 35 historical, slot-max &amp; Lock-In Skill metrics</div>
+              </div>
+            </div>
+            <div id="hist-leaderboard-table"></div>
+
+            <details class="pro-details" id="hist-heatmap-details" style="margin-top:12px;">
+              <summary>🔥 Round-Robin Head-to-Head Win% Matrix</summary>
+              <div class="pro-details-body">
+                <div class="control-bar" style="margin-bottom:8px;">
+                  <span class="section-sub">Compare actual pairwise win rates against Optimal-Locking hypotheticals</span>
+                  <div class="segmented" id="hist-matrix-seg">
+                    <button type="button" class="seg-btn${state.histMatrixMode === "actual" ? " active" : ""}" data-mat="actual">Actual Locks</button>
+                    <button type="button" class="seg-btn${state.histMatrixMode === "optimal" ? " active" : ""}" data-mat="optimal">Optimal Roster Locks</button>
+                  </div>
+                </div>
+                <div id="hist-heatmap-chart" class="chart-box"></div>
+              </div>
+            </details>
+          </div>
+        </div>
       ` : ""}
       ${renderMethodologyHtml("history")}
     `;
@@ -6321,6 +6518,22 @@
       state.histPlayoffs = e.target.checked;
       loadHistory(false);
     });
+    const histCopyBtn = document.getElementById("hist-copy-summary-btn");
+    if (histCopyBtn && sum.length) {
+      histCopyBtn.addEventListener("click", async () => {
+        const lines = [`Manager History (${state.histSeason}${state.histPlayoffs ? " + Playoffs" : ""}) — Top 5 All-Play:`];
+        [...sum].sort((a, b) => Number(a.allplay_rank) - Number(b.allplay_rank)).slice(0, 5).forEach((r) => {
+          const sk = r.lockin_grade ? ` · Skill ${r.lockin_grade}` : "";
+          lines.push(`#${r.allplay_rank} ${r.manager} · AP ${Number(r.allplay_win_pct).toFixed(1)}% · H2H ${r.h2h_record} · Luck ${r.schedule_luck_wins >= 0 ? "+" : ""}${Number(r.schedule_luck_wins).toFixed(2)}W${sk}`);
+        });
+        try {
+          await navigator.clipboard.writeText(lines.join("\n"));
+          showToast("History summary copied.");
+        } catch (_) {
+          showToast("Could not copy to clipboard.", true);
+        }
+      });
+    }
 
     if (!sum.length) return;
 
@@ -6337,9 +6550,11 @@
       });
     });
 
-    Charts.plotHistoryTrajectory("hist-traj-chart", data.weekly, state.histMetric, state.user);
-    Charts.plotHistoryQuadrant("hist-quad-chart", sum, hasLi ? state.histQuadMode : "vol");
-    Charts.plotHistoryLuck("hist-luck-chart", sum);
+    function paintTrendsCharts() {
+      Charts.plotHistoryTrajectory("hist-traj-chart", data.weekly, state.histMetric, state.user);
+      Charts.plotHistoryQuadrant("hist-quad-chart", sum, hasLi ? state.histQuadMode : "vol");
+      Charts.plotHistoryLuck("hist-luck-chart", sum);
+    }
 
     function paintHeatmap() {
       const mData = state.histMatrixMode === "optimal" && data.opt_matrix?.managers?.length
@@ -6347,7 +6562,15 @@
         : data.matrix;
       Charts.plotHistoryHeatmap("hist-heatmap-chart", mData);
     }
-    paintHeatmap();
+
+    const hmDetails = document.getElementById("hist-heatmap-details");
+    if (hmDetails) {
+      hmDetails.addEventListener("toggle", () => {
+        if (hmDetails.open) {
+          requestAnimationFrame(() => paintHeatmap());
+        }
+      });
+    }
     view.querySelectorAll("#hist-matrix-seg .seg-btn").forEach((b) => {
       b.addEventListener("click", () => {
         state.histMatrixMode = b.dataset.mat;
@@ -6355,6 +6578,17 @@
         paintHeatmap();
       });
     });
+
+    wireSubDeck(view, "data-hist-sub", "hist-panel-", "histSubTab", (sub) => {
+      if (sub === "trends") {
+        paintTrendsCharts();
+      } else if (sub === "leaderboard" && hmDetails && hmDetails.open) {
+        paintHeatmap();
+      }
+    });
+    if (hSub === "trends") {
+      paintTrendsCharts();
+    }
 
     function paintOptimalStandings() {
       const isFull = state.optRankMode === "roster";
@@ -6483,6 +6717,8 @@
     const mg = grades.find((g) => g.manager === state.user);
     const repLevel = data.summary?.replacement_weekly_ev ?? 18.5;
 
+    const dSub = ["cards", "picks", "gems"].includes(state.draftSubTab) ? state.draftSubTab : "cards";
+
     view.innerHTML = `
       ${mg ? `
         <div class="kpi-grid">
@@ -6513,56 +6749,97 @@
           </div>
         </div>` : ""}
 
-      <div class="control-bar">
+      <div class="control-bar" style="margin-bottom:8px;">
         <div class="segmented" id="draft-lens-seg">
-          <button class="seg-btn${state.draftLens === "combined" ? " active" : ""}" data-l="combined">Combined (Replacement-Adjusted WAR)</button>
-          <button class="seg-btn${state.draftLens === "healthy" ? " active" : ""}" data-l="healthy">Healthy Talent Only (No Injury)</button>
-          <button class="seg-btn${state.draftLens === "raw" ? " active" : ""}" data-l="raw">Raw Unadjusted Total</button>
+          <button type="button" class="seg-btn${state.draftLens === "combined" ? " active" : ""}" data-l="combined">Combined WAR</button>
+          <button type="button" class="seg-btn${state.draftLens === "healthy" ? " active" : ""}" data-l="healthy">Healthy Talent Only</button>
+          <button type="button" class="seg-btn${state.draftLens === "raw" ? " active" : ""}" data-l="raw">Raw Total</button>
         </div>
-        <span class="section-sub">Waiver Replacement R = <b class="mono">${Number(repLevel).toFixed(1)} FPTS/wk</b> (missed weeks backfilled at R)</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="section-sub">Waiver R = <b class="mono">${Number(repLevel).toFixed(1)}/wk</b></span>
+          <button type="button" class="btn btn-xs btn-ghost" id="draft-copy-summary-btn">Copy Summary</button>
+        </div>
       </div>
 
-      <div class="two-col">
-        <div class="chart-card" style="margin-bottom:0;"><div id="draft-quad-chart" class="chart-box" style="margin-top:30px;"></div></div>
-        <div class="chart-card" style="margin-bottom:0;">
-          <div class="control-bar" style="margin-bottom:0;">
-            <div class="segmented" id="draft-x-seg">
-              <button class="seg-btn${state.draftCurveX === "pick" ? " active" : ""}" data-x="pick">Draft Pick #</button>
-              <button class="seg-btn${state.draftCurveX === "adp" ? " active" : ""}" data-x="adp">Sleeper ADP</button>
+      <div class="gd-subdeck">
+        <div class="subdeck-tabs-3" role="tablist" aria-label="Draft & ADP sections">
+          <button type="button" role="tab" id="draft-tab-cards" class="gd-subtab" data-draft-sub="cards" aria-selected="${dSub === "cards"}" tabindex="${dSub === "cards" ? "0" : "-1"}">Report Cards</button>
+          <button type="button" role="tab" id="draft-tab-picks" class="gd-subtab" data-draft-sub="picks" aria-selected="${dSub === "picks"}" tabindex="${dSub === "picks" ? "0" : "-1"}">Picks <span class="gd-tab-cnt muted">${picks.length}</span></button>
+          <button type="button" role="tab" id="draft-tab-gems" class="gd-subtab" data-draft-sub="gems" aria-selected="${dSub === "gems"}" tabindex="${dSub === "gems" ? "0" : "-1"}">Gems &amp; Rounds</button>
+        </div>
+
+        <div role="tabpanel" id="draft-panel-cards" class="subdeck-panel" aria-labelledby="draft-tab-cards"${dSub === "cards" ? "" : " hidden"}>
+          <div class="two-col" style="margin-bottom:14px;">
+            <div class="chart-card" style="margin-bottom:0;"><div id="draft-quad-chart" class="chart-box"></div></div>
+            <div class="chart-card" style="margin-bottom:0;">
+              <div class="control-bar" style="margin-bottom:4px;">
+                <div class="segmented" id="draft-x-seg">
+                  <button type="button" class="seg-btn${state.draftCurveX === "pick" ? " active" : ""}" data-x="pick">Draft Pick #</button>
+                  <button type="button" class="seg-btn${state.draftCurveX === "adp" ? " active" : ""}" data-x="adp">Sleeper ADP</button>
+                </div>
+              </div>
+              <div id="draft-curve-chart" class="chart-box"></div>
             </div>
           </div>
-          <div id="draft-curve-chart" class="chart-box"></div>
+          <div class="section-header" style="margin-bottom:8px;">
+            <div class="section-title">Manager Draft Report Cards</div>
+          </div>
+          <div id="draft-grades-table"></div>
         </div>
-      </div>
 
-      <div class="section-header" style="margin-top:16px;">
-        <div class="section-title">Manager Draft Report Cards</div>
-      </div>
-      <div id="draft-grades-table"></div>
-
-      <div class="section-header">
-        <div>
-          <div class="section-title">Pick-by-Pick Draft &amp; ADP Explorer</div>
-          <div class="section-sub">Click any header to sort, or choose a preset • Includes Round.Pick notation (e.g. 1.9)</div>
+        <div role="tabpanel" id="draft-panel-picks" class="subdeck-panel" aria-labelledby="draft-tab-picks"${dSub === "picks" ? "" : " hidden"}>
+          <div class="section-header" style="margin-bottom:8px;">
+            <div>
+              <div class="section-title">Pick-by-Pick Draft &amp; ADP Explorer</div>
+              <div class="section-sub">Click any header to sort, or choose a preset • Includes Round.Pick notation (e.g. 1.9)</div>
+            </div>
+          </div>
+          <div id="draft-picks-table"></div>
         </div>
-      </div>
-      <div id="draft-picks-table"></div>
 
-      <div class="two-col-wide" style="margin-top:14px;">
-        <div>
-          <div class="section-header" style="margin-top:6px;"><div class="section-title">Top Undrafted Waiver Gems</div></div>
-          <div id="draft-undrafted-table"></div>
-        </div>
-        <div>
-          <div class="section-header" style="margin-top:6px;"><div class="section-title">Round-by-Round Value</div></div>
-          <div id="draft-round-table"></div>
+        <div role="tabpanel" id="draft-panel-gems" class="subdeck-panel" aria-labelledby="draft-tab-gems"${dSub === "gems" ? "" : " hidden"}>
+          <div class="two-col-wide">
+            <div>
+              <div class="section-header" style="margin-top:0;margin-bottom:8px;"><div class="section-title">Top Undrafted Waiver Gems</div></div>
+              <div id="draft-undrafted-table"></div>
+            </div>
+            <div>
+              <div class="section-header" style="margin-top:0;margin-bottom:8px;"><div class="section-title">Round-by-Round Value</div></div>
+              <div id="draft-round-table"></div>
+            </div>
+          </div>
         </div>
       </div>
       ${renderMethodologyHtml("draft")}
     `;
 
-    Charts.plotDraftQuadrant("draft-quad-chart", picks);
-    Charts.plotDraftCurve("draft-curve-chart", picks, state.draftLens, state.draftCurveX);
+    function paintDraftCharts() {
+      Charts.plotDraftQuadrant("draft-quad-chart", picks);
+      Charts.plotDraftCurve("draft-curve-chart", picks, state.draftLens, state.draftCurveX);
+    }
+
+    wireSubDeck(view, "data-draft-sub", "draft-panel-", "draftSubTab", (sub) => {
+      if (sub === "cards") paintDraftCharts();
+    });
+    if (dSub === "cards") {
+      paintDraftCharts();
+    }
+
+    const draftCopyBtn = document.getElementById("draft-copy-summary-btn");
+    if (draftCopyBtn) {
+      draftCopyBtn.addEventListener("click", async () => {
+        const lines = [`Draft Grades (Replacement R = ${Number(repLevel).toFixed(1)}/wk) — Top 5:`];
+        [...grades].sort((a, b) => Number(a.draft_rank) - Number(b.draft_rank)).slice(0, 5).forEach((g) => {
+          lines.push(`#${g.draft_rank} ${g.manager} · ${g.grade} (Healthy ${g.healthy_grade}) · WAR ${g.combined_surplus_fpts >= 0 ? "+" : ""}${Number(g.combined_surplus_fpts).toFixed(1)}`);
+        });
+        try {
+          await navigator.clipboard.writeText(lines.join("\n"));
+          showToast("Draft summary copied.");
+        } catch (_) {
+          showToast("Could not copy to clipboard.", true);
+        }
+      });
+    }
 
     renderTable({
       container: "#draft-grades-table",
@@ -7024,11 +7301,11 @@
       invalidateLockDependentCaches();
       initBootstrap()
         .then(() => {
-          _syncUserPrefsIfSignedIn().then((saved) => {
-            if (saved && state.user) {
-              showToast(`Switched to ${state.user} (saved to your account).`);
-            }
-          });
+          if (state.homeUser && state.user && state.user !== state.homeUser) {
+            showToast(`Scouting ${state.user} — use "Back to ${state.homeUser}" anytime.`);
+          } else if (state.user) {
+            showToast(`Viewing ${state.user}.`);
+          }
           return loadTab(state.activeTab, true);
         })
         .catch((err) => {
@@ -7356,6 +7633,8 @@
           resetSimulationState();
           onbDialog.close("save");
           await initBootstrap();
+          state.homeUser = state.user;
+          renderScoutBanner();
           await _syncUserPrefsIfSignedIn();
           await loadTab(state.activeTab, true);
           showToast(`Connected ${state.user || "your team"} & saved to your account.`);
@@ -7431,9 +7710,12 @@
           state.leagueId = prefs.leagueId;
           changed = true;
         }
-        if (prefs.username && prefs.username !== state.user) {
-          state.user = prefs.username;
-          changed = true;
+        if (prefs.username) {
+          state.homeUser = prefs.username;
+          if (prefs.username !== state.user) {
+            state.user = prefs.username;
+            changed = true;
+          }
         }
         if (prefs.sleeperUsername && prefs.sleeperUsername !== state.sleeperUsername) {
           state.sleeperUsername = prefs.sleeperUsername;
