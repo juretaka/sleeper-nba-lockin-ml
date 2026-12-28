@@ -940,10 +940,11 @@
       if (opts.responsiveCards === false) return "table";
       if (state.viewMode === "cards" || state.viewMode === "table") return state.viewMode;
       const w = shell.clientWidth || window.innerWidth || 1080;
-      return (window.innerWidth <= 760 || w <= 720) ? "cards" : "table";
+      return (window.innerWidth <= 900 || w <= 860) ? "cards" : "table";
     }
 
     let _lastEffMode = _resolveViewMode();
+    let _lastAvailW = scrollBox.clientWidth || shell.clientWidth || 0;
 
     function _renderQuickFilters() {
       if (!quickFilterBar || !Array.isArray(opts.quickFilters)) return;
@@ -1172,6 +1173,7 @@
       }
 
       const rawAvailW = scrollBox.clientWidth || shell.clientWidth || 1080;
+      _lastAvailW = rawAvailW;
       const vScrollReserve = (rawAvailW >= 760 && filtered.length > 8) ? 17 : 0;
       const availW = Math.max(200, rawAvailW - vScrollReserve);
       const computedWidths = computeSmartWidths(activeCols, filtered.length ? filtered : state.rows, availW);
@@ -1361,7 +1363,11 @@
         clearTimeout(_roTimer);
         _roTimer = setTimeout(() => {
           if (!shell.isConnected || state.viewMode !== "auto") return;
-          if (_resolveViewMode() !== _lastEffMode) drawTable();
+          const nextMode = _resolveViewMode();
+          const curW = shell.clientWidth || 0;
+          if (nextMode !== _lastEffMode || (_lastEffMode === "table" && curW > 0 && Math.abs(curW - _lastAvailW) > 40)) {
+            drawTable();
+          }
         }, 140);
       });
       ro.observe(shell);

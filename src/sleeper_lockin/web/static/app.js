@@ -1588,7 +1588,6 @@
       }
       state.simHistorySeq = Math.max(state.simHistorySeq, maxSeq);
       if (added > 0) {
-        state.simCompareOpen = true;
         if (state.activeTab === "gameday" && !state.simBusy) {
           const view = document.getElementById("view-gameday");
           const activeData = state.lastRenderedGameDayData || state.cache[_savedGameDayKey()];
@@ -1726,9 +1725,6 @@
       }
     }
     state.simActiveId = entry.id;
-    if (state.simHistory.length >= 2) {
-      state.simCompareOpen = true;
-    }
     _persistSimHistory(_currentSimScope(data));
     return entry;
   }
@@ -1991,10 +1987,10 @@
 
       const rowHtml = `
         <tr class="sim-cmp-row${r.isViewing ? " is-viewing" : ""}${r.isBaseline ? " is-baseline" : ""}">
-          <td style="width:28px;text-align:center;">
-            <input type="checkbox" class="sim-cmp-overlay-cb" data-sim-id="${escapeHtml(r.id)}" ${overlayChecked ? "checked" : ""} title="${r.isHydrated ? `Overlay ${escapeHtml(r.name)} on distribution chart` : "Click Load & View first to compute curve"}" />
+          <td class="sim-cmp-col-overlay" style="width:28px;text-align:center;">
+            <input type="checkbox" class="sim-cmp-overlay-cb" data-sim-id="${escapeHtml(r.id)}" ${overlayChecked ? "checked" : ""} aria-label="Overlay ${escapeHtml(r.name)} on chart" title="${r.isHydrated ? `Overlay ${escapeHtml(r.name)} on distribution chart` : "Click Load & View first to compute curve"}" />
           </td>
-          <td>
+          <td class="sim-cmp-col-name">
             <div class="sim-cmp-name-cell">
               <button type="button" class="sim-cmp-expand-btn" data-sim-id="${escapeHtml(r.id)}" aria-expanded="${expanded ? "true" : "false"}" title="${expanded ? "Collapse details" : "Expand lock details"}">${expanded ? "▾" : "▸"}</button>
               <span class="sim-cmp-dot" style="background:${r.color};"></span>
@@ -2004,19 +2000,19 @@
               ${r.isBaseline ? `<span class="badge badge-cyan">Saved</span>` : ""}
             </div>
           </td>
-          <td class="num">
+          <td class="num sim-cmp-col-win" data-label="Win%">
             <b>${wpTxt}</b>${deltaTxt}${isBestWin ? `<span class="sim-cmp-win-tag" title="Highest Win Probability">🏆 Best</span>` : ""}
           </td>
-          <td class="num">
+          <td class="num sim-cmp-col-ev" data-label="My EV">
             <b>${Number(r.myEv || 0).toFixed(1)}</b>${isBestEv ? `<span class="sim-cmp-win-tag" title="Highest Expected Points">EV+</span>` : ""}
             <span class="sim-cmp-sub">P10–90: ${Number(r.myP10 || 0).toFixed(0)}–${Number(r.myP90 || 0).toFixed(0)}${isBestFloor ? " ★" : ""}</span>
           </td>
-          <td class="num">${Number(r.mySd || 0).toFixed(1)}</td>
-          <td class="num">
+          <td class="num sim-cmp-col-sd" data-label="SD">${Number(r.mySd || 0).toFixed(1)}</td>
+          <td class="num sim-cmp-col-margin" data-label="Margin">
             <b>${marginTxt}</b>
             ${oppTxt ? `<span class="sim-cmp-sub">${oppTxt}</span>` : ""}
           </td>
-          <td class="num">
+          <td class="num sim-cmp-col-actions">
             <div class="sim-cmp-actions">
               <button type="button" class="btn btn-xs ${r.isViewing ? "btn-ghost" : ""} sim-cmp-view-btn" data-sim-id="${escapeHtml(r.id)}" ${r.isViewing ? "disabled" : ""}>${viewLabel}</button>
               <button type="button" class="btn btn-xs sim-cmp-tweak-btn" data-sim-id="${escapeHtml(r.id)}" title="Load into tables to modify & branch">Tweak</button>
@@ -2052,22 +2048,22 @@
     }).join("");
 
     return `
-      <div class="sim-compare-card">
+      <div class="sim-compare-card" id="sim-compare-card">
         <div class="sim-compare-head">
           <div class="sim-compare-head-left">
             <span class="sim-compare-title">📊 Compare Simulations</span>
             <span class="badge badge-sim">${state.simHistory.length} saved</span>
             ${isAuthed ? `<span class="badge sim-cmp-saved-badge" title="Saved privately to your Google account">☁️ Synced</span>` : ""}
-            <span class="muted" style="font-size:11.5px;">Click View to switch • Check loaded rows to overlay curves below</span>
+            <span class="muted sim-compare-sub" style="font-size:11.5px;">View scenarios or check rows to overlay curves in Charts</span>
           </div>
           <div class="sim-compare-head-right">
             <button type="button" class="btn btn-xs${overlayCount > 0 ? " btn-sim" : ""}" id="sim-cmp-overlay-all-btn">${overlayCount > 0 ? `Clear Overlay (${overlayCount})` : "Overlay on Chart"}</button>
             <button type="button" class="btn btn-xs btn-ghost" id="sim-cmp-clear-btn">Clear History</button>
-            <button type="button" class="btn btn-xs btn-ghost" id="sim-cmp-toggle-btn">${state.simCompareOpen ? "Collapse ▾" : "Expand ▸"}</button>
+            <button type="button" class="btn btn-xs btn-ghost" id="sim-cmp-toggle-btn" aria-expanded="${state.simCompareOpen ? "true" : "false"}" aria-controls="sim-compare-body">${state.simCompareOpen ? "Collapse ▾" : "Expand ▸"}</button>
           </div>
         </div>
-        <div class="sim-compare-body${state.simCompareOpen ? "" : " hidden"}">
-          <div class="sim-compare-table-wrap">
+        <div id="sim-compare-body" class="sim-compare-body${state.simCompareOpen ? "" : " hidden"}">
+          <div class="sim-compare-table-wrap" tabindex="0" role="region" aria-label="Simulation scenario comparison">
             <table class="sim-compare-table">
               <thead>
                 <tr>
@@ -3509,6 +3505,7 @@
             <span class="sim-wb-sub">Nothing has been written to disk</span>
           </div>
           <div class="sim-wb-actions">
+            ${state.simHistory.length > 0 ? `<button type="button" class="btn btn-sm btn-ghost" id="sim-jump-compare-btn">Compare (${state.simHistory.length}) ↓</button>` : ""}
             <button type="button" class="btn btn-sm btn-emerald" id="sim-commit-btn">💾 Save Simulated Locks (${nChanges})</button>
             <button type="button" class="btn btn-sm btn-ghost" id="sim-discard-btn">↩️ Discard &amp; Reset</button>
           </div>
@@ -3923,7 +3920,6 @@
     view.innerHTML = `
       ${scoreboardBandHtml}
       ${simBannerHtml}
-      ${simCompareHtml}
 
       <div class="gd-subdeck">
         <div class="gd-subtabs" role="tablist" aria-label="Game-Day sections">
@@ -4012,6 +4008,8 @@
           <div id="gd-lineup-table" style="margin-top:12px;"></div>
         </div>
       </div>
+
+      ${simCompareHtml}
 
       ${renderMethodologyHtml("gameday")}
 
@@ -4323,6 +4321,21 @@
     if (simCommitBtn) simCommitBtn.addEventListener("click", () => commitSimulatedLocks());
     const simDiscardBtn = document.getElementById("sim-discard-btn");
     if (simDiscardBtn) simDiscardBtn.addEventListener("click", () => discardSimulation(true));
+    const simJumpCompareBtn = document.getElementById("sim-jump-compare-btn");
+    if (simJumpCompareBtn) {
+      simJumpCompareBtn.addEventListener("click", () => {
+        state.simCompareOpen = true;
+        const body = view.querySelector(".sim-compare-body");
+        if (body) body.classList.remove("hidden");
+        const tog = document.getElementById("sim-cmp-toggle-btn");
+        if (tog) {
+          tog.textContent = "Collapse ▾";
+          tog.setAttribute("aria-expanded", "true");
+        }
+        const card = document.getElementById("sim-compare-card");
+        if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    }
     const simCmpToggleBtn = document.getElementById("sim-cmp-toggle-btn");
     if (simCmpToggleBtn) {
       simCmpToggleBtn.addEventListener("click", () => {
@@ -4330,6 +4343,7 @@
         const body = view.querySelector(".sim-compare-body");
         if (body) body.classList.toggle("hidden", !state.simCompareOpen);
         simCmpToggleBtn.textContent = state.simCompareOpen ? "Collapse ▾" : "Expand ▸";
+        simCmpToggleBtn.setAttribute("aria-expanded", state.simCompareOpen ? "true" : "false");
       });
     }
     const simCmpOverlayAllBtn = document.getElementById("sim-cmp-overlay-all-btn");

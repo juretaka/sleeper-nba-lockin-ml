@@ -2148,6 +2148,8 @@ html, body {
 }
 .sim-compare-table-wrap {
   overflow-x: auto;
+  container-type: inline-size;
+  max-inline-size: 100%;
 }
 .sim-compare-table {
   width: 100%;
@@ -2278,6 +2280,126 @@ html, body {
   margin-right: 4px;
 }
 
+@container (width < 680px) {
+  .sim-compare-table-wrap {
+    overflow-x: visible;
+  }
+  .sim-compare-table,
+  .sim-compare-table tbody {
+    display: block;
+    width: 100%;
+  }
+  .sim-compare-table thead {
+    display: none;
+  }
+  .sim-compare-table tr.sim-cmp-row {
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr) minmax(0, 1fr);
+    gap: 6px 8px;
+    padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    align-items: start;
+  }
+  .sim-compare-table tr.sim-cmp-row td {
+    display: block;
+    padding: 0;
+    border-bottom: none;
+    min-width: 0;
+    text-align: left;
+    white-space: normal;
+  }
+  .sim-compare-table tr.sim-cmp-row td.sim-cmp-col-overlay {
+    grid-column: 1;
+    grid-row: 1;
+    padding-top: 2px;
+    text-align: left !important;
+    width: auto !important;
+  }
+  .sim-compare-table tr.sim-cmp-row td.sim-cmp-col-name {
+    grid-column: 2 / 4;
+    grid-row: 1;
+  }
+  .sim-compare-table tr.sim-cmp-row td.sim-cmp-col-win {
+    grid-column: 1 / 3;
+    grid-row: 2;
+  }
+  .sim-compare-table tr.sim-cmp-row td.sim-cmp-col-ev {
+    grid-column: 3;
+    grid-row: 2;
+  }
+  .sim-compare-table tr.sim-cmp-row td.sim-cmp-col-sd {
+    grid-column: 1 / 3;
+    grid-row: 3;
+  }
+  .sim-compare-table tr.sim-cmp-row td.sim-cmp-col-margin {
+    grid-column: 3;
+    grid-row: 3;
+  }
+  .sim-compare-table tr.sim-cmp-row td.sim-cmp-col-actions {
+    grid-column: 1 / 4;
+    grid-row: 4;
+    padding-top: 4px;
+  }
+  .sim-compare-table tr.sim-cmp-row td.sim-cmp-col-win,
+  .sim-compare-table tr.sim-cmp-row td.sim-cmp-col-ev,
+  .sim-compare-table tr.sim-cmp-row td.sim-cmp-col-sd,
+  .sim-compare-table tr.sim-cmp-row td.sim-cmp-col-margin {
+    background: rgba(11, 17, 32, 0.55);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 6px 8px;
+  }
+  .sim-compare-table tr.sim-cmp-row td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
+    margin-bottom: 2px;
+  }
+  .sim-cmp-col-actions .sim-cmp-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 6px;
+    width: 100%;
+  }
+  .sim-cmp-col-actions .btn {
+    min-height: 34px;
+    flex: 1 1 auto;
+    justify-content: center;
+  }
+  .sim-cmp-col-actions .sim-cmp-del-btn {
+    flex: 0 0 auto;
+    min-width: 34px;
+  }
+  .sim-compare-table tr.sim-cmp-detail-row {
+    display: block;
+    width: 100%;
+  }
+  .sim-compare-table tr.sim-cmp-detail-row td {
+    display: block;
+    width: 100%;
+    padding: 8px 12px;
+  }
+}
+
+@media (max-width: 720px) {
+  .sim-compare-table-wrap {
+    overflow-x: visible;
+  }
+}
+@media (max-width: 680px) {
+  .sim-compare-sub {
+    display: none;
+  }
+  .sim-compare-head {
+    padding: 9px 10px;
+  }
+}
+
 /* Lock-In Table Presentation & Mobile UX Enhancements */
 html {
   scroll-padding-bottom: calc(5rem + env(safe-area-inset-bottom, 0px));
@@ -2392,6 +2514,9 @@ body {
   display: flex;
   flex-direction: column;
   gap: 9px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .lock-card.st-tr-sim {
   background: rgba(28, 72, 153, 0.24);
@@ -2551,6 +2676,9 @@ body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .st-mc-head {
   display: flex;
@@ -2574,6 +2702,7 @@ body {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  max-width: 100%;
 }
 .st-mc-item.full {
   grid-column: 1 / -1;
@@ -2588,7 +2717,9 @@ body {
 .st-mc-val {
   font-size: 12.5px;
   color: var(--text-secondary);
-  overflow-wrap: break-word;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .st-mc-val.num {
   font-family: var(--font-mono);
@@ -3676,6 +3807,13 @@ dialog::backdrop {
   scrollbar-width: none;
 }
 .gd-filter-row::-webkit-scrollbar { display: none; }
+@media (max-width: 680px) {
+  .gd-filter-row {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    gap: 6px 10px;
+  }
+}
 .gd-filter-btn {
   border: none;
   background: transparent;
