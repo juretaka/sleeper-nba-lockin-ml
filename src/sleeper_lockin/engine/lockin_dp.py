@@ -476,7 +476,9 @@ def build_slot_sharing_context(
     days_set: set[str] = set()
     has_dated_games = False
     for pl in plans.values():
-        if pl.status in {"OUT", "LOCKED_USER", "LOCKED_EARLIER", "FINAL"}:
+        if pl.slot == "IR":
+            continue
+        if pl.status in {"OUT", "LOCKED_USER", "LOCKED_EARLIER", "FINAL", "WEEK_DONE"}:
             continue
         for g in pl.remaining_games:
             if "date" in g and "game_id" in g and "mu" in g:
@@ -488,9 +490,15 @@ def build_slot_sharing_context(
     days_order = sorted(days_set)
     games_by_day: dict[str, list[tuple[float, str, dict]]] = {d: [] for d in days_order}
     player_positions: dict[str, tuple[str, ...]] = {}
+    week_done_scores: dict[str, float] = {}
     for pid, pl in plans.items():
+        if pl.slot == "IR":
+            continue
         player_positions[pid] = pl.positions
-        if pl.status in {"OUT", "LOCKED_USER", "LOCKED_EARLIER", "FINAL"}:
+        if pl.status == "WEEK_DONE" and pl.can_lock_prior and float(pl.sleeper_score or 0.0) > 0.0:
+            week_done_scores[pid] = float(pl.sleeper_score)
+            continue
+        if pl.status in {"OUT", "LOCKED_USER", "LOCKED_EARLIER", "FINAL", "WEEK_DONE"}:
             continue
         for g in pl.remaining_games:
             d = str(g.get("date") or "")
@@ -624,6 +632,7 @@ def build_slot_sharing_context(
         "obs_eta": obs_eta,
         "game_meta": game_meta,
         "rem_ev_cache": rem_ev_cache,
+        "week_done_scores": week_done_scores,
     }
 
 
@@ -839,6 +848,7 @@ def simulate_optimal_slot_sharing(
     obs_eta = ctx["obs_eta"]
     game_meta = ctx["game_meta"]
     rem_ev_cache = ctx["rem_ev_cache"]
+    week_done_scores_ctx = ctx.get("week_done_scores") or {}
 
     # Integerize eligible players sorted alphabetically so p_idx preserves deterministic tie-breaks
     eligible_pids = sorted(p for p in player_positions if p not in locked_pids)
@@ -856,6 +866,14 @@ def simulate_optimal_slot_sharing(
         p_slot_mask.append(sm)
     full_open_mask = (1 << n_open) - 1
 
+    init_fb_mask = 0
+    init_fb_scores = [0.0] * n_elig
+    for pid_wd, sc_wd in week_done_scores_ctx.items():
+        p_i = pid_to_idx.get(pid_wd)
+        if p_i is not None and float(sc_wd) > 0.0:
+            init_fb_mask |= p_bit[p_i]
+            init_fb_scores[p_i] = float(sc_wd)
+
     day_waves: list[list[tuple[float, list[tuple[int, str]]]]] = []
     day_all_games: list[dict[int, str]] = []
     for d in days_order:
@@ -871,6 +889,12 @@ def simulate_optimal_slot_sharing(
         day_waves.append(sorted(by_ts.items(), key=lambda x: x[0]))
         day_all_games.append(all_g)
 
+    last_day_for_p = [-1] * n_elig
+    for d_idx, all_g in enumerate(day_all_games):
+        for p_idx in all_g:
+            last_day_for_p[p_idx] = d_idx
+
+    init_fb_evs = [init_fb_scores[i] for i in range(n_elig) if init_fb_mask & p_bit[i]]
     day_floors: list[float] = []
     n_days = len(days_order)
     for d_idx in range(n_days):
@@ -878,7 +902,7 @@ def simulate_optimal_slot_sharing(
             day_floors.append(0.0)
             continue
         future_evs = sorted(
-            [rem_ev_cache.get((pid, d_idx + 1), 0.0) for pid in eligible_pids],
+            [rem_ev_cache.get((pid, d_idx + 1), 0.0) for pid in eligible_pids] + init_fb_evs,
             reverse=True,
         )
         future_evs = [v for v in future_evs if v > 0.0]
@@ -927,7 +951,7 @@ def simulate_optimal_slot_sharing(
         day_eta.append(de)
         day_cuts.append(dc)
 
-    single_wave_items: list[list[tuple[int, list[float], list[bool], float, float]] | None] = []
+    single_wave_items: list[list[tuple[int, list[float], list[bool], float, float, int, bool]] | None] = []
     multi_wave_specs: list[
         list[
             tuple[
@@ -953,6 +977,8 @@ def simulate_optimal_slot_sharing(
                         plays_l[(p_idx, gid)],
                         game_meta[(eligible_pids[p_idx], gid)]["mu"] * game_meta[(eligible_pids[p_idx], gid)]["p_play"],
                         dc[p_idx],
+                        p_bit[p_idx],
+                        d_idx == last_day_for_p[p_idx],
                     )
                     for p_idx, gid in all_g.items()
                 ])
@@ -988,7 +1014,7 @@ def simulate_optimal_slot_sharing(
             multi_wave_specs.append(w_list)
 
     open_totals = np.empty(m, dtype=float)
-    sw_assign_cache: dict[tuple[int, int, int], list[tuple[int, list[float], float]]] = {}
+    sw_assign_cache: dict[tuple[int, int, int], list[tuple[int, int, int, bool, list[float], float]]] = {}
     last_day_idx = n_days - 1
     _erf = erf
     _exp = exp
@@ -998,47 +1024,119 @@ def simulate_optimal_slot_sharing(
     for out_i, s in enumerate(indices):
         s_idx = int(s)
         open_mask = full_open_mask
+        locked_p_mask = 0
+        fb_mask = init_fb_mask
+        fb_scores = init_fb_scores.copy() if init_fb_mask else None
         world_sum = 0.0
 
         for d_idx in range(n_days):
             if open_mask == 0:
                 break
             sw_items = single_wave_items[d_idx]
+            is_last = d_idx == last_day_idx
 
             # Single-wave day: mu_eff is constant across worlds, cache directly by (d_idx, open_mask, play_mask)
             if sw_items is not None:
-                if not sw_items:
-                    continue
-                play_mask = 0
-                for i_sw, sw_it in enumerate(sw_items):
-                    if sw_it[2][s_idx]:
-                        play_mask |= 1 << i_sw
-                if play_mask:
-                    sw_key = (d_idx, open_mask, play_mask)
-                    sw_res = sw_assign_cache.get(sw_key)
-                    if sw_res is None:
-                        c_items: list[tuple[float, int]] = []
-                        pm = play_mask
-                        while pm:
-                            lsb = pm & -pm
-                            sw_it = sw_items[lsb.bit_length() - 1]
-                            c_items.append((-sw_it[3], sw_it[0]))
-                            pm ^= lsb
-                        by_p = {it[0]: it for it in sw_items}
-                        sw_res = []
-                        for sl_i, p_idx in _matroid_assign_slots(open_mask, n_open, p_slot_mask, c_items):
-                            it_p = by_p[p_idx]
-                            sw_res.append((sl_i, it_p[1], it_p[4]))
-                        if len(sw_assign_cache) >= 4096:
-                            sw_assign_cache.clear()
-                        sw_assign_cache[sw_key] = sw_res
-                    is_last = d_idx == last_day_idx
-                    for sl_i, slist, cut in sw_res:
-                        sc = slist[s_idx]
-                        if is_last or sc >= cut:
-                            open_mask ^= 1 << sl_i
-                            if sc > 0.0:
-                                world_sum += sc
+                if not is_last:
+                    if not sw_items:
+                        continue
+                    play_mask = 0
+                    for i_sw, sw_it in enumerate(sw_items):
+                        if not (locked_p_mask & sw_it[5]) and sw_it[2][s_idx]:
+                            play_mask |= 1 << i_sw
+                    if play_mask:
+                        sw_key = (d_idx, open_mask, play_mask)
+                        sw_res = sw_assign_cache.get(sw_key)
+                        if sw_res is None:
+                            c_items: list[tuple[float, int]] = []
+                            pm = play_mask
+                            while pm:
+                                lsb = pm & -pm
+                                sw_it = sw_items[lsb.bit_length() - 1]
+                                c_items.append((-sw_it[3], sw_it[0]))
+                                pm ^= lsb
+                            by_p = {it[0]: it for it in sw_items}
+                            sw_res = []
+                            for sl_i, p_idx in _matroid_assign_slots(open_mask, n_open, p_slot_mask, c_items):
+                                it_p = by_p[p_idx]
+                                sw_res.append((sl_i, p_idx, it_p[5], it_p[6], it_p[1], it_p[4]))
+                            if len(sw_assign_cache) >= 4096:
+                                sw_assign_cache.clear()
+                            sw_assign_cache[sw_key] = sw_res
+                        for sl_i, p_idx, pb_i, is_p_last, slist, cut in sw_res:
+                            sc = slist[s_idx]
+                            if sc >= cut:
+                                open_mask ^= 1 << sl_i
+                                locked_p_mask |= pb_i
+                                fb_mask &= ~pb_i
+                                if sc > 0.0:
+                                    world_sum += sc
+                            elif is_p_last and sc > 0.0:
+                                if fb_scores is None:
+                                    fb_scores = [0.0] * n_elig
+                                fb_scores[p_idx] = sc
+                                fb_mask |= pb_i
+                else:
+                    avail_fb = fb_mask & ~locked_p_mask
+                    if avail_fb == 0:
+                        if sw_items:
+                            play_mask = 0
+                            for i_sw, sw_it in enumerate(sw_items):
+                                if not (locked_p_mask & sw_it[5]) and sw_it[2][s_idx]:
+                                    play_mask |= 1 << i_sw
+                            if play_mask:
+                                sw_key = (d_idx, open_mask, play_mask)
+                                sw_res = sw_assign_cache.get(sw_key)
+                                if sw_res is None:
+                                    c_items = []
+                                    pm = play_mask
+                                    while pm:
+                                        lsb = pm & -pm
+                                        sw_it = sw_items[lsb.bit_length() - 1]
+                                        c_items.append((-sw_it[3], sw_it[0]))
+                                        pm ^= lsb
+                                    by_p = {it[0]: it for it in sw_items}
+                                    sw_res = []
+                                    for sl_i, p_idx in _matroid_assign_slots(open_mask, n_open, p_slot_mask, c_items):
+                                        it_p = by_p[p_idx]
+                                        sw_res.append((sl_i, p_idx, it_p[5], it_p[6], it_p[1], it_p[4]))
+                                    if len(sw_assign_cache) >= 4096:
+                                        sw_assign_cache.clear()
+                                    sw_assign_cache[sw_key] = sw_res
+                                for sl_i, p_idx, pb_i, _, slist, _ in sw_res:
+                                    sc = slist[s_idx]
+                                    open_mask ^= 1 << sl_i
+                                    locked_p_mask |= pb_i
+                                    fb_mask &= ~pb_i
+                                    if sc > 0.0:
+                                        world_sum += sc
+                    else:
+                        assert fb_scores is not None
+                        c_items = []
+                        if sw_items:
+                            for sw_it in sw_items:
+                                if not (locked_p_mask & sw_it[5]) and sw_it[2][s_idx]:
+                                    c_items.append((-sw_it[3], sw_it[0]))
+                        m_fb = avail_fb
+                        while m_fb:
+                            lsb = m_fb & -m_fb
+                            p_fb = lsb.bit_length() - 1
+                            if p_slot_mask[p_fb] & open_mask:
+                                c_items.append((-fb_scores[p_fb], p_fb))
+                            m_fb ^= lsb
+                        if c_items:
+                            d_scores_last = day_scores[d_idx]
+                            for sl_i, p_idx in _matroid_assign_slots(open_mask, n_open, p_slot_mask, c_items):
+                                pb_i = p_bit[p_idx]
+                                open_mask ^= 1 << sl_i
+                                locked_p_mask |= pb_i
+                                if avail_fb & pb_i:
+                                    world_sum += fb_scores[p_idx]
+                                    fb_mask &= ~pb_i
+                                else:
+                                    sc = d_scores_last[p_idx][s_idx]  # type: ignore[index]
+                                    if sc > 0.0:
+                                        world_sum += sc
                 continue
 
             # Multiple tipoff waves today: staggered-tipoff swaps + tightest-slot locking
@@ -1053,10 +1151,21 @@ def simulate_optimal_slot_sharing(
 
             occ: list[int] = []
             started_mask = 0
+            occ_fb_mask = 0
+            if is_last:
+                avail_fb = fb_mask & ~locked_p_mask
+                if avail_fb and fb_scores is not None:
+                    occ_fb_mask = avail_fb
+                    m_fb = avail_fb
+                    while m_fb:
+                        lsb = m_fb & -m_fb
+                        occ.append(lsb.bit_length() - 1)
+                        m_fb ^= lsb
+
             for obs_for_wave, g_items in w_specs:
                 new_items: list[tuple[float, int]] = []
                 for p_n, pb_n, plist_n, val_new in g_items:
-                    if not (started_mask & pb_n) and plist_n[s_idx]:
+                    if not (locked_p_mask & pb_n) and not (started_mask & pb_n) and plist_n[s_idx]:
                         new_items.append((-val_new, p_n))
                 if not new_items:
                     # Without new eligible players, current feasible occupied set stays occupied
@@ -1064,44 +1173,61 @@ def simulate_optimal_slot_sharing(
 
                 pool_items = new_items
                 for p_c in occ:
-                    obs_t = obs_for_wave[p_c]
-                    assert obs_t is not None
-                    is_done, sf, s1f, mu_c, sd_sf, rem_sd = obs_t
-                    if is_done:
-                        sc_c = d_scores[p_c][s_idx]  # type: ignore[index]
-                        val_keep = sc_c if sc_c >= floor else floor
-                    elif not d_plays[p_c][s_idx]:  # type: ignore[index]
-                        val_keep = floor
+                    if occ_fb_mask & p_bit[p_c]:
+                        assert fb_scores is not None
+                        val_keep = fb_scores[p_c]
                     else:
-                        z_obs = sf * d_z[p_c][s_idx] + s1f * d_eta[p_c][s_idx]  # type: ignore[index]
-                        cond_mu = mu_c + sd_sf * z_obs
-                        if rem_sd < 0.25:
-                            val_keep = cond_mu if cond_mu >= floor else floor
+                        obs_t = obs_for_wave[p_c]
+                        assert obs_t is not None
+                        is_done, sf, s1f, mu_c, sd_sf, rem_sd = obs_t
+                        if is_done:
+                            sc_c = d_scores[p_c][s_idx]  # type: ignore[index]
+                            val_keep = sc_c if sc_c >= floor else floor
+                        elif not d_plays[p_c][s_idx]:  # type: ignore[index]
+                            val_keep = floor
                         else:
-                            zc = (cond_mu - floor) / rem_sd
-                            if zc >= 6.0:
-                                val_keep = cond_mu
-                            elif zc <= -6.0:
-                                val_keep = floor
+                            z_obs = sf * d_z[p_c][s_idx] + s1f * d_eta[p_c][s_idx]  # type: ignore[index]
+                            cond_mu = mu_c + sd_sf * z_obs
+                            if rem_sd < 0.25:
+                                val_keep = cond_mu if cond_mu >= floor else floor
                             else:
-                                phi = 0.5 * (1.0 + _erf(zc * _inv_s2))
-                                pdf = _exp(-0.5 * zc * zc) * _inv_s2pi
-                                val_keep = cond_mu * phi + floor * (1.0 - phi) + rem_sd * pdf
+                                zc = (cond_mu - floor) / rem_sd
+                                if zc >= 6.0:
+                                    val_keep = cond_mu
+                                elif zc <= -6.0:
+                                    val_keep = floor
+                                else:
+                                    phi = 0.5 * (1.0 + _erf(zc * _inv_s2))
+                                    pdf = _exp(-0.5 * zc * zc) * _inv_s2pi
+                                    val_keep = cond_mu * phi + floor * (1.0 - phi) + rem_sd * pdf
                     pool_items.append((-val_keep, p_c))
 
                 new_occ = _matroid_select_pidxs(open_mask, n_open, p_slot_mask, pool_items)
                 for p_sel in new_occ:
-                    started_mask |= p_bit[p_sel]
+                    if not (occ_fb_mask & p_bit[p_sel]):
+                        started_mask |= p_bit[p_sel]
                 occ = new_occ
 
             if not occ:
                 continue
-            is_last = d_idx == last_day_idx
+            if is_last and occ_fb_mask and fb_scores is not None and len(occ) > open_mask.bit_count():
+                occ = _matroid_select_pidxs(open_mask, n_open, p_slot_mask, [(-fb_scores[p_c], p_c) for p_c in occ])
+
             to_lock: list[tuple[int, float]] = []
             for p_idx in occ:
-                sc = d_scores[p_idx][s_idx]  # type: ignore[index]
-                if is_last or sc >= d_cuts[p_idx]:
-                    to_lock.append((p_idx, sc))
+                pb_i = p_bit[p_idx]
+                if occ_fb_mask & pb_i:
+                    assert fb_scores is not None
+                    to_lock.append((p_idx, fb_scores[p_idx]))
+                else:
+                    sc = d_scores[p_idx][s_idx]  # type: ignore[index]
+                    if is_last or sc >= d_cuts[p_idx]:
+                        to_lock.append((p_idx, sc))
+                    elif d_idx == last_day_for_p[p_idx] and sc > 0.0:
+                        if fb_scores is None:
+                            fb_scores = [0.0] * n_elig
+                        fb_scores[p_idx] = sc
+                        fb_mask |= pb_i
 
             n_lock = len(to_lock)
             if n_lock == 1:
@@ -1109,16 +1235,39 @@ def simulate_optimal_slot_sharing(
                 cand_m = p_slot_mask[p_idx] & open_mask
                 if cand_m:
                     open_mask ^= cand_m & -cand_m
+                    pb_i = p_bit[p_idx]
+                    locked_p_mask |= pb_i
+                    fb_mask &= ~pb_i
                     if sc > 0.0:
                         world_sum += sc
             elif n_lock > 1:
-                to_lock.sort(key=lambda item: (p_slot_mask[item[0]] & open_mask).bit_count())
-                for p_idx, sc in to_lock:
-                    cand_m = p_slot_mask[p_idx] & open_mask
-                    if cand_m:
-                        open_mask ^= cand_m & -cand_m
-                        if sc > 0.0:
-                            world_sum += sc
+                sc_by_p = {p_idx: sc for p_idx, sc in to_lock}
+                for sl_i, p_idx in _matroid_assign_slots(
+                    open_mask, n_open, p_slot_mask, [(-sc, p_idx) for p_idx, sc in to_lock]
+                ):
+                    open_mask ^= 1 << sl_i
+                    pb_i = p_bit[p_idx]
+                    locked_p_mask |= pb_i
+                    fb_mask &= ~pb_i
+                    sc = sc_by_p[p_idx]
+                    if sc > 0.0:
+                        world_sum += sc
+
+        rem_fb = fb_mask & ~locked_p_mask
+        if open_mask and rem_fb and fb_scores is not None:
+            fb_items: list[tuple[float, int]] = []
+            m_fb = rem_fb
+            while m_fb:
+                lsb = m_fb & -m_fb
+                p_fb = lsb.bit_length() - 1
+                if p_slot_mask[p_fb] & open_mask:
+                    fb_items.append((-fb_scores[p_fb], p_fb))
+                m_fb ^= lsb
+            if fb_items:
+                for sl_i, p_fb in _matroid_assign_slots(open_mask, n_open, p_slot_mask, fb_items):
+                    open_mask ^= 1 << sl_i
+                    locked_p_mask |= p_bit[p_fb]
+                    world_sum += fb_scores[p_fb]
 
         open_totals[out_i] = world_sum
 
@@ -1579,14 +1728,35 @@ def analyze_team_week(
             else None
         )
         last_game_is_prior_day = bool(played_dates and played_dates[-1] < nba_today)
+        locked_before_prior_day = False
+        if (
+            can_lock_prior
+            and locked_score_ov is None
+            and sleeper_pts > 0.0
+            and len(played_scores) >= 3
+            and len(played_dates) >= 2
+            and played_dates[-2] < nba_today
+        ):
+            matches_last_3 = abs(sleeper_pts - played_scores[-1]) <= 0.25
+            matches_prev_3 = abs(sleeper_pts - played_scores[-2]) <= 0.25
+            matches_older_3 = any(abs(sleeper_pts - s) <= 0.25 for s in played_scores[:-2])
+            if matches_older_3 and not matches_last_3 and not matches_prev_3:
+                locked_before_prior_day = True
+
         same_day_lag = False
-        if can_lock_prior and played_scores and not last_game_is_prior_day and locked_score_ov is None:
+        if (
+            can_lock_prior
+            and played_scores
+            and not last_game_is_prior_day
+            and locked_score_ov is None
+            and not locked_before_prior_day
+        ):
             if sleeper_pts == 0.0:
                 same_day_lag = True
-            elif len(played_scores) >= 2:
+            elif len(played_scores) >= 2 and len(rem_games) > 0:
                 matches_last = abs(sleeper_pts - played_scores[-1]) <= 0.25
-                matches_earlier = any(abs(sleeper_pts - s) <= 0.25 for s in played_scores[:-1])
-                if matches_earlier and not matches_last:
+                matches_prev = abs(sleeper_pts - played_scores[-2]) <= 0.25
+                if matches_prev and not matches_last and played_scores[-1] > sleeper_pts + 0.25:
                     same_day_lag = True
         eff_sleeper_pts = (
             locked_score_ov
@@ -1611,7 +1781,10 @@ def analyze_team_week(
             matches_earlier = any(abs(sleeper_pts - s) <= 0.25 for s in played_scores[:-1])
             status = (
                 "LOCKED_EARLIER"
-                if (matches_earlier and not matches_last and last_game_is_prior_day)
+                if (
+                    locked_before_prior_day
+                    or (matches_earlier and not matches_last and last_game_is_prior_day)
+                )
                 else "PLAYED_OPEN"
             )
         elif eff_sleeper_pts > 0:

@@ -1410,6 +1410,7 @@ def test_week_done_player_is_swappable_not_auto_locked():
     assert p_hart.recommendation == "SWAP OUT"
     assert p_bridges.slot == "SF"
     assert p_bridges.recommendation == "KEEP"
+    assert res["mean"] >= p_bridges.ev_total + res["plans"]["mara"].ev_total - 0.5
 
     # 3. Manual lock override still pins Hart if user intentionally locked him
     res_manual = analyze_team_week(
@@ -3401,3 +3402,184 @@ def test_sleeper_leagues_endpoint_and_resolve_team_fallback(monkeypatch):
     )
     assert srv._resolve_team(snap, "Alpha").roster_id == 1
     assert srv._resolve_team(snap, "jiraka").roster_id == 2
+
+
+def test_slot_sharing_prevents_duplicate_player_locking_and_preserves_week_done():
+    from sleeper_lockin.engine.lockin_dp import (
+        PlayerWeekPlan,
+        build_slot_sharing_context,
+        simulate_optimal_slot_sharing,
+    )
+
+    n_sims = 600
+    # 1. Superstar + scrub across 3 days with 2 slots [SF, PF]:
+    #    Superstar cannot lock into BOTH SF and PF!
+    plans_dup = {
+        "star": PlayerWeekPlan(
+            "star", "Super Star", "super star", "BOS", ("SF", "PF"), None, "SF", "UPCOMING", 0.0,
+            [
+                {"game_id": "g1", "date": "2026-12-28", "tipoff_utc": "2026-12-29T00:00:00Z", "mu": 35.0, "down_sd": 5.0, "up_sd": 5.0},
+                {"game_id": "g2", "date": "2026-12-30", "tipoff_utc": "2026-12-31T00:00:00Z", "mu": 35.0, "down_sd": 5.0, "up_sd": 5.0},
+                {"game_id": "g3", "date": "2027-01-01", "tipoff_utc": "2027-01-02T00:00:00Z", "mu": 35.0, "down_sd": 5.0, "up_sd": 5.0},
+            ],
+            40.0, None, None, None, None, None, "UPCOMING", np.full(n_sims, 40.0),
+        ),
+        "scrub": PlayerWeekPlan(
+            "scrub", "Role Scrub", "role scrub", "ORL", ("SF", "PF"), None, "PF", "UPCOMING", 0.0,
+            [
+                {"game_id": "s1", "date": "2026-12-28", "tipoff_utc": "2026-12-29T00:00:00Z", "mu": 10.0, "down_sd": 3.0, "up_sd": 3.0},
+                {"game_id": "s2", "date": "2026-12-30", "tipoff_utc": "2026-12-31T00:00:00Z", "mu": 10.0, "down_sd": 3.0, "up_sd": 3.0},
+                {"game_id": "s3", "date": "2027-01-01", "tipoff_utc": "2027-01-02T00:00:00Z", "mu": 10.0, "down_sd": 3.0, "up_sd": 3.0},
+            ],
+            12.0, None, None, None, None, None, "UPCOMING", np.full(n_sims, 12.0),
+        ),
+        "ir_ghost": PlayerWeekPlan(
+            "ir_ghost", "IR Ghost", "ir ghost", "NYK", ("SF", "PF"), None, "IR", "UPCOMING", 0.0,
+            [
+                {"game_id": "i1", "date": "2026-12-28", "tipoff_utc": "2026-12-29T00:00:00Z", "mu": 45.0, "down_sd": 5.0, "up_sd": 5.0},
+            ],
+            45.0, None, None, None, None, None, "UPCOMING", np.full(n_sims, 45.0),
+        ),
+    }
+    ctx_dup = build_slot_sharing_context(plans_dup, game_shock_map=None, n_sims=n_sims, seed=101)
+    assert ctx_dup is not None
+    # IR-slot player must be excluded completely from build_slot_sharing_context
+    assert "ir_ghost" not in ctx_dup["player_positions"]
+    res_dup = simulate_optimal_slot_sharing(ctx_dup, ["SF", "PF"], 0.0, set())
+    assert res_dup is not None
+    assert float(np.mean(res_dup)) < 58.0
+
+    # 2. WEEK_DONE starters (39.5 PG, 36.0 SF) + 1 Sunday player (20.0 UTIL) -> both single-wave & multi-wave preserve > 90.0
+    plans_wd_single = {
+        "wd_pg": PlayerWeekPlan(
+            "wd_pg", "Done PG", "done pg", "TOR", ("PG",), None, "PG", "WEEK_DONE", 39.5,
+            [], 39.5, None, None, None, None, None, "KEEP", np.full(n_sims, 39.5), can_lock_prior=True,
+        ),
+        "wd_sf": PlayerWeekPlan(
+            "wd_sf", "Done SF", "done sf", "BOS", ("SF",), None, "SF", "WEEK_DONE", 36.0,
+            [], 36.0, None, None, None, None, None, "KEEP", np.full(n_sims, 36.0), can_lock_prior=True,
+        ),
+        "sun_u": PlayerWeekPlan(
+            "sun_u", "Sun Util", "sun util", "LAL", ("C",), None, "UTIL", "UPCOMING", 0.0,
+            [{"game_id": "u1", "date": "2027-01-03", "tipoff_utc": "2027-01-04T00:00:00Z", "mu": 20.0, "down_sd": 4.0, "up_sd": 4.0}],
+            20.0, None, None, None, None, None, "UPCOMING", np.full(n_sims, 20.0),
+        ),
+    }
+    ctx_wd_single = build_slot_sharing_context(plans_wd_single, game_shock_map=None, n_sims=n_sims, seed=202)
+    assert ctx_wd_single is not None
+    res_wd_single = simulate_optimal_slot_sharing(ctx_wd_single, ["PG", "SF", "UTIL"], 0.0, set())
+    assert res_wd_single is not None
+    assert float(np.mean(res_wd_single)) > 90.0
+
+    # Multi-wave Sunday with 2 staggered games
+    plans_wd_multi = dict(plans_wd_single)
+    plans_wd_multi["sun_u2"] = PlayerWeekPlan(
+        "sun_u2", "Sun Late", "sun late", "GSW", ("C",), None, "BN", "UPCOMING", 0.0,
+        [{"game_id": "u2", "date": "2027-01-03", "tipoff_utc": "2027-01-04T03:00:00Z", "mu": 19.0, "down_sd": 4.0, "up_sd": 4.0}],
+        19.0, None, None, None, None, None, "UPCOMING", np.full(n_sims, 19.0),
+    )
+    ctx_wd_multi = build_slot_sharing_context(plans_wd_multi, game_shock_map=None, n_sims=n_sims, seed=203)
+    assert ctx_wd_multi is not None
+    res_wd_multi = simulate_optimal_slot_sharing(ctx_wd_multi, ["PG", "SF", "UTIL"], 0.0, set())
+    assert res_wd_multi is not None
+    assert float(np.mean(res_wd_multi)) > 90.0
+
+
+def test_same_day_lag_preserves_earlier_locks_on_game_day_and_week_end():
+    import pytest
+
+    from sleeper_lockin.config import load_config
+    from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
+    from sleeper_lockin.engine.lockin_dp import analyze_team_week
+    from sleeper_lockin.model import LockInHybridModel
+
+    cfg = load_config()
+    if not cfg.model_path.exists():
+        pytest.skip("model_v6 artifact not present")
+    model = LockInHybridModel.load(cfg.model_path)
+
+    nba_today = (pd.Timestamp.now(tz="UTC") - pd.Timedelta(hours=11)).tz_localize(None).normalize()
+    d_m5 = (nba_today - pd.Timedelta(days=5)).strftime("%Y-%m-%d")
+    d_m3 = (nba_today - pd.Timedelta(days=3)).strftime("%Y-%m-%d")
+    d_m1 = (nba_today - pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    d_0 = nba_today.strftime("%Y-%m-%d")
+    d_p1 = (nba_today + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+
+    players_db = {
+        "melo": PlayerInfo("melo", "LaMelo Ball", "lamelo ball", "MIN", ("PG", "SG"), None, "ACT"),
+    }
+    hist_df = pd.DataFrame([
+        {"game_id": "h0", "game_date": "2026-12-01", "season": 2026, "player_id": "melo", "player_name": "LaMelo Ball", "player_key": "lamelo ball", "team": "MIN", "opponent": "CHI", "home": 1.0, "minutes": 30, "pts": 22, "reb": 5, "ast": 7, "stl": 1, "blk": 0, "fg3m": 3, "tov": 2, "fgm": 8, "fga": 18, "ftm": 3, "fta": 4, "pos_bucket": "G", "starter": 1, "vegas_total": 224.0, "team_spread": -2.0},
+    ])
+
+    def _run_case(played_entries, rem_rows, sleeper_pts):
+        team = TeamState(2, "u2", "jiraka", 5, 4, 0, 1200.0, 1100.0, ["melo"], ["melo"], [], {"melo": sleeper_pts}, 1, sleeper_pts)
+        wk_sched = pd.DataFrame(
+            [
+                {"game_id": f"e_{i}", "game_date": pd.Timestamp(e["date"]), "team": "MIN", "opponent": e["opponent"], "home": 1.0, "completed": e["date"] < d_0, "is_nba_cup": False, "vegas_total": 224.0, "team_spread": -2.0}
+                for i, e in enumerate(played_entries)
+            ]
+            + rem_rows
+        )
+        snap = LeagueSnapshot(
+            league_id="L_LAG",
+            league_name="Test",
+            season="2026",
+            week=10,
+            season_start_date="2026-10-20",
+            playoff_week_start=22,
+            playoff_teams=6,
+            num_teams=2,
+            roster_positions=["PG", "BN"],
+            scoring_settings={"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5, "ff": -2.0, "tf": -2.0},
+            teams={2: team},
+            players_db=players_db,
+            rostered_ids={"melo"},
+            free_agent_ids=[],
+            injured_out_keys_by_team={},
+            live_week=10,
+            week_player_games={"melo": played_entries},
+        )
+        return analyze_team_week(team, snap, hist_df, wk_sched, model, n_sims=800, seed=42)["plans"]["melo"]
+
+    # 1. 4-game week [36.5, 13.0, 23.0, 3.0] with game 4 today and sleeper_pts=36.5:
+    four_g = [
+        {"game_id": "s1", "date": d_m5, "team": "MIN", "opponent": "DAL", "fpts": 36.5, "ff": 0.0, "tf": 0.0},
+        {"game_id": "s2", "date": d_m3, "team": "MIN", "opponent": "HOU", "fpts": 13.0, "ff": 0.0, "tf": 0.0},
+        {"game_id": "s3", "date": d_m1, "team": "MIN", "opponent": "DEN", "fpts": 23.0, "ff": 0.0, "tf": 0.0},
+        {"game_id": "s4", "date": d_0, "team": "MIN", "opponent": "LAL", "fpts": 3.0, "ff": 0.0, "tf": 0.0},
+    ]
+    p_4g_open = _run_case(
+        four_g,
+        [{"game_id": "efut", "game_date": pd.Timestamp(d_p1), "team": "MIN", "opponent": "PHX", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 225.0, "team_spread": -1.0}],
+        36.5,
+    )
+    assert p_4g_open.status == "LOCKED_EARLIER"
+    assert p_4g_open.sleeper_score == 36.5
+
+    p_4g_final = _run_case(four_g, [], 36.5)
+    assert p_4g_final.status == "FINAL"
+    assert p_4g_final.sleeper_score == 36.5
+
+    # 2. 2-game week on Sunday night [23.0, 12.0] with game 2 today, sleeper_pts=23.0, no remaining games
+    two_g_sun = [
+        {"game_id": "s1", "date": d_m3, "team": "MIN", "opponent": "HOU", "fpts": 23.0, "ff": 0.0, "tf": 0.0},
+        {"game_id": "s2", "date": d_0, "team": "MIN", "opponent": "LAL", "fpts": 12.0, "ff": 0.0, "tf": 0.0},
+    ]
+    p_2g_final = _run_case(two_g_sun, [], 23.0)
+    assert p_2g_final.status == "FINAL"
+    assert p_2g_final.sleeper_score == 23.0
+
+    # 3. 2-game week mid-week [36.0, 25.0] with game 2 today, sleeper_pts=36.0, 1 game remaining
+    two_g_mid = [
+        {"game_id": "s1", "date": d_m3, "team": "MIN", "opponent": "HOU", "fpts": 36.0, "ff": 0.0, "tf": 0.0},
+        {"game_id": "s2", "date": d_0, "team": "MIN", "opponent": "LAL", "fpts": 25.0, "ff": 0.0, "tf": 0.0},
+    ]
+    p_2g_mid = _run_case(
+        two_g_mid,
+        [{"game_id": "efut", "game_date": pd.Timestamp(d_p1), "team": "MIN", "opponent": "PHX", "home": 1.0, "completed": False, "is_nba_cup": False, "vegas_total": 225.0, "team_spread": -1.0}],
+        36.0,
+    )
+    assert p_2g_mid.status == "PLAYED_OPEN"
+    assert p_2g_mid.sleeper_score == 36.0
+
