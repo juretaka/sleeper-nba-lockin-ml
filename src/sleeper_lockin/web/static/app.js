@@ -9,7 +9,30 @@
     renderNbaBadge,
     renderTeamLogoBadge,
     renderPlayerAvatar,
+    renderPlayerPortrait,
+    getNbaTeamStyle,
   } = window.SmartTables;
+
+  function shortInitialSurname(name) {
+    const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return "";
+    if (parts.length === 1) return parts[0];
+    const last = parts[parts.length - 1];
+    const suffix = /^(jr\.?|sr\.?|ii|iii|iv|v)$/i.test(last) && parts.length >= 2;
+    const surname = suffix ? `${parts[parts.length - 2]} ${last}` : last;
+    return `${parts[0][0]}. ${surname}`;
+  }
+
+  function splitHeroName(name) {
+    const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return { first: "", last: "" };
+    if (parts.length === 1) return { first: "", last: parts[0] };
+    return { first: parts[0], last: parts.slice(1).join(" ") };
+  }
+
+  const CK_LOCK_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+  const CK_UNLOCK_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.6-1.7"/></svg>';
+  const CK_REFRESH_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.4 6.4L3 16"/><path d="M3 21v-5h5"/><path d="M3 12a9 9 0 0 1 15.4-6.4L21 8"/><path d="M21 3v5h-5"/></svg>';
 
   function shortPlayerSurname(name) {
     const parts = String(name || "").trim().split(/\s+/).filter(Boolean);
@@ -54,7 +77,13 @@
     bootstrap: null,
     simWorlds: initialSimWorlds,
     activeTab: "gameday",
-    gdSubTab: "decisions",
+    gdSubTab: "court",
+    gdCourtSide: "my",
+    gdSelectedPid: null,
+    gdSelectedSide: "my",
+    gdDeskChartTab: "traj",
+    gdPlanDay: null,
+    gdPickedGameByPid: {},
     gdRosterSide: "my",
     gdActivePlanIdx: 0,
     gdPlansExpanded: false,
@@ -1893,7 +1922,8 @@
   function refreshDistChartOverlay() {
     const activeData = state.lastRenderedGameDayData || state.cache[_savedGameDayKey()];
     if (!activeData || !activeData.opp) return;
-    if (state.gdSubTab === "charts") {
+    const isChartsSub = state.gdSubTab === "charts" || state.gdSubTab === "analysis";
+    if (isChartsSub) {
       Charts.plotMatchupDist("gd-dist-chart", activeData, buildOverlayScenariosList(activeData));
     }
     const overlayBtn = document.getElementById("sim-cmp-overlay-all-btn");
@@ -1917,8 +1947,9 @@
     document.querySelectorAll(".sim-cmp-overlay-cb").forEach((cb) => {
       cb.checked = Boolean(state.simOverlayIds[cb.dataset.simId]);
     });
-    if (!anyChecked && state.gdSubTab !== "charts") {
-      const chartsBtn = document.querySelector('#view-gameday [data-gd-subtab="charts"]');
+    const isChartsSubNow = state.gdSubTab === "charts" || state.gdSubTab === "analysis";
+    if (!anyChecked && !isChartsSubNow) {
+      const chartsBtn = document.querySelector('#view-gameday [data-gd-subtab="analysis"]') || document.querySelector('#view-gameday [data-gd-subtab="charts"]');
       if (chartsBtn) chartsBtn.click();
     } else {
       refreshDistChartOverlay();
@@ -2532,7 +2563,39 @@
     }
   }
 
-  function stageCardLockEdit(side, playerId, slotVal, forceSimMode = false) {
+  function stageCardLockEdit(side, playerId, slotVal, forceSimMode = false, gamePatch = null) {
+    if (IS_STATIC || state.simBusy) return;
+    if (forceSimMode && state.lockMode !== "simulate") {
+      _switchToSimModeStaged();
+    }
+    const rowsList = (state.activeTableRows && state.activeTableRows[side]) || [];
+    const row = rowsList.find((r) => String(r.player_id) === String(playerId));
+    const scoreClean = gamePatch && gamePatch.score != null ? _cleanScore(gamePatch.score) : null;
+    const labelClean = gamePatch && gamePatch.game_label ? _cleanLabel(gamePatch.game_label) : null;
+    const valClean = gamePatch && gamePatch.lock_game_value ? String(gamePatch.lock_game_value) : null;
+    if (!row) {
+      if (state.lockMode === "simulate") {
+        simulateSingleLock(side, playerId, true, scoreClean, slotVal || null, labelClean);
+      } else {
+        persistAndReloadLock(side === "opp" ? state.oppRosterId : state.myRosterId, playerId, true, scoreClean, slotVal || null, labelClean);
+      }
+      return;
+    }
+    const slotClean = _cleanSlot(slotVal || row.locked_slot || null);
+    const patch = { checked: true, explicitUnlock: false, slot: slotClean };
+    if (scoreClean !== null) {
+      patch.score = scoreClean;
+      patch.game_label = labelClean || "Earlier Game";
+      patch.lock_game_value = valClean || `${scoreClean.toFixed(1)}|${patch.game_label}`;
+    }
+    stageTableLockEdit(side, row, patch, null);
+    const isSim = state.lockMode === "simulate";
+    const slotMsg = slotClean ? ` → ${slotClean}` : "";
+    const ptsMsg = scoreClean !== null ? ` (${scoreClean.toFixed(1)})` : "";
+    showToast(`Staged ${row.player_name}${ptsMsg}${slotMsg} — click ${isSim ? "Run Sim" : "Save"} when ready.`);
+  }
+
+  function stageCardUnlockEdit(side, playerId, forceSimMode = false) {
     if (IS_STATIC || state.simBusy) return;
     if (forceSimMode && state.lockMode !== "simulate") {
       _switchToSimModeStaged();
@@ -2541,17 +2604,21 @@
     const row = rowsList.find((r) => String(r.player_id) === String(playerId));
     if (!row) {
       if (state.lockMode === "simulate") {
-        simulateSingleLock(side, playerId, true, null, slotVal || null, null);
+        simulateSingleLock(side, playerId, false, null, null, null);
       } else {
-        persistAndReloadLock(side === "opp" ? state.oppRosterId : state.myRosterId, playerId, true, null, slotVal || null, null);
+        persistAndReloadLock(side === "opp" ? state.oppRosterId : state.myRosterId, playerId, false, null, null, null);
       }
       return;
     }
-    const slotClean = _cleanSlot(slotVal || row.locked_slot || null);
-    stageTableLockEdit(side, row, { checked: true, explicitUnlock: false, slot: slotClean }, null);
+    const explicitUnlock = Boolean(row.detected_earlier_lock);
+    stageTableLockEdit(
+      side,
+      row,
+      { checked: false, explicitUnlock, slot: null, score: null, game_label: null, lock_game_value: "" },
+      null
+    );
     const isSim = state.lockMode === "simulate";
-    const slotMsg = slotClean ? ` → ${slotClean}` : "";
-    showToast(`Staged ${row.player_name}${slotMsg} — click ${isSim ? "Run Sim" : "Save"} when ready.`);
+    showToast(`Staged unlock for ${row.player_name} — click ${isSim ? "Run Sim" : "Save"} when ready.`);
   }
 
   function unstageCardLockEdit(side, playerId) {
@@ -3518,6 +3585,724 @@
       </div>`;
   }
 
+
+  // =========================================================================
+  // WAVE A — Sports Cockpit Helpers (Tunnel Nightcast Palette)
+  // =========================================================================
+  let _playerInspectorDialogWired = false;
+  function _wirePlayerInspectorDialog() {
+    if (_playerInspectorDialogWired) return;
+    _playerInspectorDialogWired = true;
+    const dlg = document.getElementById("player-inspector-dialog");
+    if (!dlg) return;
+    dlg.addEventListener("close", () => {
+      dlg.returnValue = "";
+    });
+    if (!("closedBy" in HTMLDialogElement.prototype)) {
+      let pressedOutside = false;
+      const outside = (e) => {
+        const r = dlg.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+      };
+      dlg.addEventListener("pointerdown", (e) => { pressedOutside = outside(e); });
+      dlg.addEventListener("pointerup", (e) => {
+        if (pressedOutside && outside(e)) dlg.close("cancel");
+      });
+    }
+  }
+
+  function _closePlayerSheet() {
+    const dlg = document.getElementById("player-inspector-dialog");
+    if (!dlg || !dlg.open) return;
+    if (typeof dlg.close === "function") dlg.close("dismiss");
+    else dlg.removeAttribute("open");
+  }
+
+  function _hexToRgba(hex, alpha) {
+    const h = String(hex || "#38BDF8").replace("#", "");
+    const r = parseInt(h.slice(0, 2), 16) || 56;
+    const g = parseInt(h.slice(2, 4), 16) || 189;
+    const b = parseInt(h.slice(4, 6), 16) || 248;
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+
+  function _shortDayName(dateStr) {
+    if (!dateStr || !/^\d{4}-\d{2}-\d{2}/.test(String(dateStr))) return "";
+    const parts = String(dateStr).slice(0, 10).split("-").map(Number);
+    const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+    return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][dt.getUTCDay()];
+  }
+
+  function _getLocalTodayIso() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, "0");
+    const d = String(now.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  function _getCourtRows(data, side = "my") {
+    const explicit = side === "opp" ? data.opp_court_rows : data.my_court_rows;
+    if (Array.isArray(explicit) && explicit.length) {
+      return explicit.map((r) => ({ ...r }));
+    }
+    const base = Array.isArray(side === "opp" ? data.opp_lock_rows : data.my_lock_rows)
+      ? (side === "opp" ? data.opp_lock_rows : data.my_lock_rows).map((r) => ({ ...r }))
+      : [];
+    const seen = new Set(base.map((r) => String(r.player_id)));
+    if (side === "my" && Array.isArray(data.lineup)) {
+      data.lineup.forEach((p, idx) => {
+        const pid = String(p.player_id || "");
+        if (!pid || seen.has(pid)) return;
+        seen.add(pid);
+        base.push({
+          ...p,
+          is_starter: idx < 9 && p.slot !== "BN" && p.slot !== "IR",
+          is_ir: p.slot === "IR",
+          positions: p.positions || [],
+          eligible_slots: p.eligible_slots || [],
+          rem_games_detail: p.rem_games_detail || [],
+          played_games: p.played_games || [],
+          current_score: p.sleeper_score > 0 ? p.sleeper_score : null,
+          locked: String(p.status || "").toUpperCase().includes("LOCK"),
+        });
+      });
+    }
+    return base.map((r, i) => ({
+      ...r,
+      is_starter: r.is_starter != null ? Boolean(r.is_starter) : (i < 9 && r.slot !== "BN" && r.slot !== "IR"),
+      is_ir: r.is_ir != null ? Boolean(r.is_ir) : (r.slot === "IR" || r.sleeper_slot === "IR"),
+    }));
+  }
+
+  function _playsOnDate(row, dateIso) {
+    if (!row || !dateIso) return false;
+    const rem = Array.isArray(row.rem_games_detail) ? row.rem_games_detail : [];
+    return rem.some((g) => g && g.date && String(g.date).slice(0, 10) === String(dateIso).slice(0, 10));
+  }
+
+  function _gameOnDate(row, dateIso) {
+    if (!row || !dateIso) return null;
+    const rem = Array.isArray(row.rem_games_detail) ? row.rem_games_detail : [];
+    return rem.find((g) => g && g.date && String(g.date).slice(0, 10) === String(dateIso).slice(0, 10)) || null;
+  }
+
+  function _computeDailyPlanModel(data) {
+    const todayDate = String(data.today_date || _getLocalTodayIso()).slice(0, 10);
+    const courtRows = _getCourtRows(data, "my");
+    const starters = courtRows.filter((r) => r.is_starter && !r.is_ir);
+    const bench = courtRows.filter((r) => !r.is_starter && !r.is_ir);
+    const decByPid = {};
+    (data.decisions || []).forEach((d) => { decByPid[String(d.player_id)] = d; });
+
+    // Build chronological date strip from all remaining schedule dates
+    const dateCounts = {};
+    courtRows.forEach((r) => {
+      (r.rem_games_detail || []).forEach((g) => {
+        const dStr = g && g.date ? String(g.date).slice(0, 10) : "";
+        if (!dStr) return;
+        dateCounts[dStr] = (dateCounts[dStr] || 0) + 1;
+      });
+    });
+    const sortedDates = Object.keys(dateCounts).sort();
+    const days = sortedDates.slice(0, 6).map((dStr) => ({
+      date: dStr,
+      shortDay: _shortDayName(dStr) || dStr.slice(5),
+      count: dateCounts[dStr],
+      isToday: dStr === todayDate,
+    }));
+    const targetDate = (state.gdPlanDay && sortedDates.includes(state.gdPlanDay))
+      ? state.gdPlanDay
+      : (sortedDates.includes(todayDate) ? todayDate : (sortedDates[0] || todayDate));
+
+    const openCalls = (data.decisions || [])
+      .filter((d) => d.status === "PLAYED_OPEN")
+      .sort((a, b) => (a.recommendation === "LOCK" ? 0 : 1) - (b.recommendation === "LOCK" ? 0 : 1) || Math.abs(b.win_prob_delta || 0) - Math.abs(a.win_prob_delta || 0));
+
+    // Free-roll bench flyers: healthy bench player playing on targetDate eligible for an idle/out/done unlocked starter slot
+    const idleReplaceable = starters.filter((s) => {
+      if (s.locked || s.auto_locked) return false;
+      const st = String(s.status || "").toUpperCase();
+      if (st === "PLAYED_OPEN") return false;
+      return !_playsOnDate(s, targetDate) || st === "OUT" || st === "WEEK_DONE";
+    });
+    const freeFlyers = [];
+    const usedStarterIds = new Set();
+    const flyerMapByPid = {};
+    bench
+      .filter((b) => !b.locked && String(b.status || "").toUpperCase() !== "OUT" && _playsOnDate(b, targetDate))
+      .sort((a, b) => Number(b.ev_total || 0) - Number(a.ev_total || 0))
+      .forEach((flyer) => {
+        const gToday = _gameOnDate(flyer, targetDate);
+        const flyerElig = Array.isArray(flyer.positions) && flyer.positions.length
+          ? flyer.positions
+          : (flyer.eligible_slots || []);
+        const match = idleReplaceable.find((st) => {
+          if (usedStarterIds.has(String(st.player_id))) return false;
+          const slotName = String(st.slot || "UTIL").toUpperCase();
+          return _slotAcceptsPositions(slotName, flyerElig);
+        });
+        if (match) {
+          usedStarterIds.add(String(match.player_id));
+          const cutVal = gToday && gToday.ev_cutoff != null
+            ? Number(gToday.ev_cutoff)
+            : (match.ev_total != null ? Number(match.ev_total) : null);
+          freeFlyers.push({
+            flyer,
+            replaceStarter: match,
+            slot: String(match.slot || "UTIL"),
+            gameToday: gToday,
+            lockCut: cutVal,
+          });
+          flyerMapByPid[String(flyer.player_id)] = String(match.slot || "UTIL");
+        }
+      });
+
+    const tonightStarters = starters.filter((s) => !s.locked && String(s.status || "").toUpperCase() !== "OUT" && _playsOnDate(s, targetDate)).map((s) => {
+      const g = _gameOnDate(s, targetDate);
+      const d = decByPid[String(s.player_id)];
+      const cut = (d && d.win_opt_cutoff != null) ? Number(d.win_opt_cutoff) : (g && g.ev_cutoff != null ? Number(g.ev_cutoff) : (s.ev_cutoff != null ? Number(s.ev_cutoff) : null));
+      return { row: s, game: g, cut };
+    });
+
+    const idleKeepStarters = starters.filter((s) => {
+      if (s.locked) return false;
+      const st = String(s.status || "").toUpperCase();
+      if (st === "OUT" || st === "WEEK_DONE") return false;
+      return !_playsOnDate(s, targetDate);
+    });
+
+    const lockedStarters = starters.filter((s) => Boolean(s.locked));
+    return { todayDate, targetDate, days, openCalls, freeFlyers, flyerMapByPid, tonightStarters, idleKeepStarters, lockedStarters };
+  }
+
+  function _tileStateMeta(row, side, flyerSlot, todayDate) {
+    const st = String(row.status || "").toUpperCase();
+    const isLocked = Boolean(row.locked || st === "LOCKED_USER" || st === "LOCKED_EARLIER" || st === "FINAL");
+    if (row.sim_modified) {
+      return { cls: "state-tonight", pillCls: "sim", pillTxt: row.sim_action === "unlock" ? "SIM UNLOCK" : "SIM LOCK" };
+    }
+    if (isLocked) {
+      return { cls: "state-locked", pillCls: "emerald", pillTxt: st === "FINAL" ? "FINAL" : "LOCKED" };
+    }
+    if (st === "OUT" || row.is_ir) {
+      return { cls: "state-out", pillCls: "rose", pillTxt: row.is_ir ? "IR" : "OUT" };
+    }
+    if (flyerSlot) {
+      return { cls: "state-flyer", pillCls: "amber", pillTxt: `SWAP ${flyerSlot}` };
+    }
+    if (st === "PLAYED_OPEN") {
+      const rec = String(row.recommendation || "").toUpperCase();
+      if (side === "my" && rec.startsWith("LOCK")) {
+        return { cls: "state-lock-rec", pillCls: "emerald", pillTxt: "LOCK CALL" };
+      }
+      if (side === "my" && rec.startsWith("PASS")) {
+        return { cls: "state-pass-rec", pillCls: "amber", pillTxt: "PASS" };
+      }
+      return { cls: "state-tonight", pillCls: "cyan", pillTxt: "OPEN" };
+    }
+    if (st === "WEEK_DONE") {
+      return { cls: "", pillCls: "", pillTxt: "DONE" };
+    }
+    if (_playsOnDate(row, todayDate)) {
+      return { cls: "state-tonight", pillCls: "cyan", pillTxt: "TONIGHT" };
+    }
+    const rg = Number(row.rem_games || 0);
+    return { cls: "", pillCls: "", pillTxt: rg > 0 ? `${rg}G LEFT` : "IDLE" };
+  }
+
+  function _renderCourtTileHtml(row, side, isSelected, flyerSlot, todayDate, isBench = false) {
+    const pid = String(row.player_id || "");
+    const meta = _tileStateMeta(row, side, flyerSlot, todayDate);
+    const tc = getNbaTeamStyle(row.team || "");
+    const slotDisp = row.locked_slot || row.slot || (row.is_ir ? "IR" : "BN");
+    const hasCur = row.current_score != null && Number.isFinite(Number(row.current_score));
+    const showCur = hasCur && (row.locked || String(row.status || "").toUpperCase() === "PLAYED_OPEN" || String(row.status || "").toUpperCase() === "WEEK_DONE");
+    const valTxt = showCur
+      ? Number(row.current_score).toFixed(1)
+      : (row.ev_total != null && Number(row.ev_total) > 0 ? Number(row.ev_total).toFixed(1) : "—");
+    const isIrRow = Boolean(row.is_ir || String(row.status || "").toUpperCase() === "OUT");
+
+    if (isBench) {
+      const portrait = renderPlayerPortrait(pid, row.player_name, row.team, { variant: "bench", eager: false });
+      const badgeHtml = flyerSlot
+        ? `<span class="ck-pill amber">SWAP ${escapeHtml(flyerSlot)}</span>`
+        : (row.locked ? `<span class="ck-pill emerald">LCK</span>` : "");
+      return `
+        <button type="button" class="ck-tile is-bench ${meta.cls}${isSelected ? " is-selected" : ""}" data-ck-pid="${escapeHtml(pid)}" data-ck-side="${escapeHtml(side)}" aria-pressed="${isSelected ? "true" : "false"}">
+          <div class="ck-bench-left">
+            ${portrait}
+            <div class="ck-bench-info">
+              <div class="ck-bench-name">${escapeHtml(shortInitialSurname(row.player_name))}</div>
+              <div class="ck-bench-meta"><span>${escapeHtml(tc.code || "")}</span>${badgeHtml}</div>
+            </div>
+          </div>
+          <div class="ck-bench-val${isIrRow ? " is-ir" : ""}">${escapeHtml(isIrRow ? "IR" : valTxt)}</div>
+          <span class="ck-team-pip" style="background:${escapeHtml(tc.bg)};" aria-hidden="true"></span>
+        </button>`;
+    }
+
+    const portrait = renderPlayerPortrait(pid, row.player_name, row.team, { variant: "starter", eager: true });
+    return `
+      <button type="button" class="ck-tile is-starter ${meta.cls}${isSelected ? " is-selected" : ""}" data-ck-pid="${escapeHtml(pid)}" data-ck-side="${escapeHtml(side)}" aria-pressed="${isSelected ? "true" : "false"}">
+        <div class="ck-starter-top">
+          <span class="ck-slot-lbl mono">${escapeHtml(slotDisp)}</span>
+        </div>
+        <div class="ck-starter-body">
+          ${portrait}
+          <div class="ck-starter-info">
+            <div class="ck-starter-name">${escapeHtml(shortInitialSurname(row.player_name))}</div>
+            <div class="ck-starter-team">${escapeHtml(tc.code || "")}</div>
+            <div class="ck-starter-score-row">
+              <span class="ck-starter-score${showCur ? "" : " is-ev"}">${escapeHtml(valTxt)}</span>
+              <span class="ck-pill ${meta.pillCls}">${escapeHtml(meta.pillTxt)}</span>
+            </div>
+          </div>
+        </div>
+        <span class="ck-team-pip" style="background:${escapeHtml(tc.bg)};" aria-hidden="true"></span>
+      </button>`;
+  }
+
+  function _renderCockpitAnalysisCard(containerEl, data, isSimMode) {
+    if (!containerEl) return;
+    if (!data || !data.opp) {
+      containerEl.innerHTML = `<div class="ck-analysis-card"><div class="ck-bcast-lbl">Bye Week</div><div class="muted" style="font-size:12px;margin-top:4px;">No opponent matchup distribution this week.</div></div>`;
+      return;
+    }
+    const tab = ["traj", "dist", "sims"].includes(state.gdDeskChartTab) ? state.gdDeskChartTab : "traj";
+    const lo = data.win_prob_low != null ? Math.round(Number(data.win_prob_low) * 100) : null;
+    const hi = data.win_prob_high != null ? Math.round(Number(data.win_prob_high) * 100) : null;
+    const sdNow = data.margin_sd != null ? Number(data.margin_sd).toFixed(1) : "—";
+    const myLocked = Object.values(state.myLocks || {}).filter(Boolean).length;
+
+    containerEl.innerHTML = `
+      <div class="ck-analysis-card">
+        <div class="ck-analysis-hdr">
+          <span class="ck-bcast-lbl" style="color:var(--text-primary);">Win% Trajectory &amp; Variability</span>
+          <div class="ck-mini-tabs" role="tablist" aria-label="Compact analysis view">
+            <button type="button" class="ck-mini-tab${tab === "traj" ? " active" : ""}" data-ck-ctab="traj" aria-selected="${tab === "traj"}">Trend</button>
+            <button type="button" class="ck-mini-tab${tab === "dist" ? " active" : ""}" data-ck-ctab="dist" aria-selected="${tab === "dist"}">Overlap</button>
+            <button type="button" class="ck-mini-tab${tab === "sims" ? " active" : ""}" data-ck-ctab="sims" aria-selected="${tab === "sims"}">Sims (${state.simHistory.length})</button>
+          </div>
+        </div>
+        <div class="ck-analysis-plot"></div>
+        <div class="ck-analysis-foot">
+          <span>Range <b style="color:var(--text-primary);">${lo != null && hi != null ? `${lo}–${hi}%` : "—"}</b></span>
+          <span style="color:var(--cyan);font-weight:700;">±${sdNow} SD</span>
+          <span style="color:var(--emerald);font-weight:700;">${myLocked}/9 locked</span>
+        </div>
+      </div>`;
+
+    const plotEl = containerEl.querySelector(".ck-analysis-plot");
+    if (tab === "dist") {
+      Charts.renderCompactDistSvg(plotEl, data, isSimMode);
+    } else if (tab === "sims") {
+      if (!state.simHistory.length) {
+        plotEl.innerHTML = `<div class="muted" style="font-size:11.5px;padding:18px 6px;text-align:center;">No saved What-If scenarios yet. Switch to What-If mode to compare lock paths.</div>`;
+      } else {
+        plotEl.innerHTML = state.simHistory.slice(-4).reverse().map((h, i) => {
+          const wp = h.win_prob != null ? `${(Number(h.win_prob) * 100).toFixed(1)}%` : "—";
+          const sd = h.margin_sd != null ? `±${Number(h.margin_sd).toFixed(1)}` : "";
+          return `<div class="ck-sim-row">
+            <div style="min-width:0;">
+              <div style="font-weight:700;color:${i === 0 ? "var(--cyan)" : "var(--text-primary)"};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(h.name || "Scenario")}</div>
+              <div class="mono muted" style="font-size:10.5px;">${escapeHtml(h.summary || "")}</div>
+            </div>
+            <div class="mono" style="text-align:right;flex-shrink:0;">
+              <div style="font-weight:800;">${wp}</div>
+              <div class="muted" style="font-size:10px;">${sd} SD</div>
+            </div>
+          </div>`;
+        }).join("");
+      }
+    } else {
+      Charts.renderCompactTrajectorySvg(plotEl, data, isSimMode);
+    }
+
+    containerEl.querySelectorAll("[data-ck-ctab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.gdDeskChartTab = btn.dataset.ckCtab;
+        _renderCockpitAnalysisCard(containerEl, data, isSimMode);
+      });
+    });
+  }
+
+  function _renderEditorialInspector(containerEl, data, row, side, opts = {}) {
+    if (!containerEl || !row) return;
+    const isMobileSheet = Boolean(opts.isMobileSheet);
+    const onOpenPlan = typeof opts.onOpenPlan === "function" ? opts.onOpenPlan : null;
+    const isSimMode = state.lockMode === "simulate";
+    const pid = String(row.player_id || "");
+    const tc = getNbaTeamStyle(row.team || "");
+    const played = Array.isArray(row.played_games) ? row.played_games : [];
+    const hasPlayed = played.length > 0;
+    const remCount = Number(row.rem_games || (row.rem_games_detail ? row.rem_games_detail.length : 0));
+    const st = String(row.status || "").toUpperCase();
+    const isLocked = Boolean(row.locked);
+    const isAutoLocked = Boolean(row.auto_locked);
+    const isOut = st === "OUT" || Boolean(row.is_ir);
+    const todayDate = String(data.today_date || _getLocalTodayIso()).slice(0, 10);
+
+    let activePlayedIdx = hasPlayed
+      ? (state.gdPickedGameByPid[pid] != null && state.gdPickedGameByPid[pid] < played.length
+          ? Number(state.gdPickedGameByPid[pid])
+          : played.length - 1)
+      : -1;
+    let selectedSlot = String(row.locked_slot || row.best_lock_slot || (row.slot !== "BN" && row.slot !== "IR" ? row.slot : ((row.eligible_slots || [])[0] || "UTIL")) || "UTIL");
+
+    const estHypoWin = (val) => {
+      const baseWp = data.win_prob != null ? Number(data.win_prob) * 100 : 50;
+      const cut = row.win_opt_cutoff != null ? Number(row.win_opt_cutoff) : (row.ev_cutoff != null ? Number(row.ev_cutoff) : (row.ev_total != null ? Number(row.ev_total) : 25));
+      const sd = Math.max(10, Number(data.margin_sd || 22));
+      return Math.max(1, Math.min(99.5, baseWp + Math.max(-18, Math.min(18, ((val - cut) / sd) * 18))));
+    };
+
+    const paint = () => {
+      const selGame = (activePlayedIdx >= 0 && played[activePlayedIdx]) ? played[activePlayedIdx] : null;
+      const realScore = selGame ? Number(selGame.fpts ?? 0) : (row.current_score != null ? Number(row.current_score) : null);
+      const cutVal = row.win_opt_cutoff != null ? Number(row.win_opt_cutoff) : (row.ev_cutoff != null ? Number(row.ev_cutoff) : null);
+      const diffVsCut = (realScore != null && cutVal != null) ? (realScore - cutVal) : null;
+      const lockWins = diffVsCut != null ? diffVsCut >= 0 : String(row.recommendation || "").toUpperCase().startsWith("LOCK");
+      const heroVal = realScore != null
+        ? realScore.toFixed(1)
+        : (row.ev_total != null && Number(row.ev_total) > 0 ? Number(row.ev_total).toFixed(1) : "—");
+      const heroLbl = isLocked
+        ? "LOCKED VALUE"
+        : (selGame ? `${String(selGame.label || "GAME").toUpperCase()} SCORE` : "WEEKLY EV");
+      const heroTone = isLocked ? "is-lock" : (st === "PLAYED_OPEN" ? (lockWins ? "is-lock" : "is-pass") : "");
+      const wpNowPct = data.win_prob != null ? Number(data.win_prob) * 100 : 50;
+      const wpDelta = row.win_prob_delta_pct != null ? Number(row.win_prob_delta_pct) : null;
+      const slotOpts = Array.isArray(row.slot_options) && row.slot_options.length
+        ? row.slot_options
+        : (row.eligible_slots || []).map((s) => ({ slot: s, available: true, is_best: s === selectedSlot }));
+      const totalGames = played.length + (Array.isArray(row.rem_games_detail) ? row.rem_games_detail.length : 0);
+      const initScrub = Math.round(realScore != null ? realScore : (row.next_pred != null ? Number(row.next_pred) : 25));
+
+      let splitHtml = "";
+      if (st === "PLAYED_OPEN" && realScore != null && side === "my") {
+        splitHtml = `
+          <div class="ck-decision-split">
+            <div class="ck-split-box ${lockWins ? "win" : ""}">
+              <div class="ck-bcast-lbl" style="color:${lockWins ? "var(--emerald)" : "var(--text-muted)"};">Lock ${realScore.toFixed(1)}</div>
+              <div class="ck-split-val">${wpDelta != null ? `${Math.max(1, Math.min(99.5, wpNowPct + wpDelta)).toFixed(1)}%` : `${wpNowPct.toFixed(1)}%`}${wpDelta != null ? ` <span style="font-size:11px;color:${wpDelta >= 0 ? "var(--emerald)" : "var(--amber)"};">${wpDelta >= 0 ? "+" : ""}${wpDelta.toFixed(1)}%</span>` : ""}</div>
+              <div class="ck-split-sub mono">${cutVal != null ? `Cut ${cutVal.toFixed(1)}` : "Exact score"}</div>
+            </div>
+            <div class="ck-split-box ${!lockWins ? "pass" : ""}">
+              <div class="ck-bcast-lbl" style="color:${!lockWins ? "var(--amber)" : "var(--text-muted)"};">Pass · ${remCount}G Left</div>
+              <div class="ck-split-val">EV ${row.ev_total != null ? Number(row.ev_total).toFixed(1) : "—"}</div>
+              <div class="ck-split-sub mono">${row.ev_range ? `P10–90 ${escapeHtml(String(row.ev_range).replace(/\s*\(.*\)/, ""))}` : (row.next_pred != null ? `Next ${Number(row.next_pred).toFixed(1)}` : "")}</div>
+            </div>
+          </div>`;
+      } else if (!isOut) {
+        splitHtml = `
+          <div class="ck-decision-split">
+            <div class="ck-split-box ${isLocked ? "win" : "cyan"}">
+              <div class="ck-bcast-lbl" style="color:${isLocked ? "var(--emerald)" : "var(--cyan)"};">${isLocked ? "Locked Slot" : "Slot EV"}</div>
+              <div class="ck-split-val">${isLocked && realScore != null ? realScore.toFixed(1) : (row.ev_total != null ? Number(row.ev_total).toFixed(1) : "—")}</div>
+              <div class="ck-split-sub mono">${escapeHtml(row.ev_range || `${remCount}G left`)}</div>
+            </div>
+            <div class="ck-split-box">
+              <div class="ck-bcast-lbl">Next Game</div>
+              <div class="ck-split-val">${row.next_pred != null ? Number(row.next_pred).toFixed(1) : "—"}</div>
+              <div class="ck-split-sub mono">${escapeHtml(row.next_game || "—")}</div>
+            </div>
+          </div>`;
+      }
+
+      const whyBlock = row.why_html
+        ? `<div class="ck-why">${row.why_html}</div>`
+        : `<p class="ck-why">${escapeHtml(row.slot_reason || (isOut ? (row.lock_ineligible_reason || "Player is currently inactive / OUT.") : (side === "opp" ? "Toggle opponent lock state to sharpen your matchup Win% uncertainty (±SD)." : `Optimal slot: ${row.slot || "BN"}. ${remCount} game(s) remaining this week.`)))}</p>`;
+
+      let ctaHtml = "";
+      if (!isOut) {
+        if (isLocked) {
+          ctaHtml = `
+            <button type="button" class="ck-cta-primary neutral" id="ck-ed-unlock"${IS_STATIC || isAutoLocked ? " disabled" : ""}>${CK_UNLOCK_SVG}<span>${isAutoLocked ? "Auto-Locked" : `Unlock ${escapeHtml(selectedSlot)}`}</span></button>
+            <div class="ck-cta-secondary-row">
+              <span class="muted" style="font-size:11px;">Locked value sealed for matchup</span>
+              <button type="button" class="btn btn-sm btn-ghost" id="ck-ed-sim"${IS_STATIC || isAutoLocked ? " disabled" : ""}>Sim Only</button>
+            </div>`;
+        } else if (hasPlayed || realScore != null) {
+          const canLockNow = !IS_STATIC && !isAutoLocked && (hasPlayed || realScore != null);
+          const lblScore = realScore != null ? `${realScore.toFixed(1)} ` : "";
+          ctaHtml = `
+            <button type="button" class="ck-cta-primary ${lockWins ? "emerald" : "amber"}" id="ck-ed-lock"${!canLockNow ? " disabled" : ""}>${CK_LOCK_SVG}<span>${isSimMode ? `Stage ${lblScore}at ${escapeHtml(selectedSlot)}` : `Lock ${lblScore}at ${escapeHtml(selectedSlot)}`}</span></button>
+            <div class="ck-cta-secondary-row">
+              <span class="muted" style="font-size:11px;">${isSimMode ? "Sandbox preview (not saved)" : "Stages lock until you Save"}</span>
+              <button type="button" class="btn btn-sm btn-ghost" id="ck-ed-sim"${!canLockNow ? " disabled" : ""}>Sim Only</button>
+            </div>`;
+        } else {
+          ctaHtml = `
+            <button type="button" class="ck-cta-primary cyan" id="ck-ed-plan">Open Daily Lineup Plan →</button>`;
+        }
+      } else if (isMobileSheet) {
+        ctaHtml = `<button type="button" class="ck-cta-primary neutral" id="ck-ed-close-ok">Close</button>`;
+      }
+
+      const posTxt = Array.isArray(row.positions) && row.positions.length ? row.positions.join("/") : (row.slot || "");
+      const nm = splitHeroName(row.player_name);
+      const metaParts = [
+        tc.code || "",
+        posTxt,
+        row.injury && row.injury !== "Healthy" ? row.injury : "",
+        row.next_min != null ? `${Number(row.next_min).toFixed(1)} MIN` : "",
+        row.vegas_total != null ? `O/U ${Number(row.vegas_total).toFixed(1)}` : "",
+        row.next_play_prob_pct != null ? `PLAY ${Number(row.next_play_prob_pct).toFixed(0)}%` : "",
+      ].filter(Boolean);
+      const metaStripHtml = metaParts.map((part, i) => `${i > 0 ? '<span class="sep">|</span>' : ""}<span>${escapeHtml(part)}</span>`).join("");
+      const stairSvg = Charts.buildStaircaseSvg(row, activePlayedIdx, todayDate);
+
+      containerEl.innerHTML = `
+        <div class="ck-editorial-card">
+          <div class="ck-hero-band" style="background:linear-gradient(135deg, ${_hexToRgba(tc.bg, 0.44)} 0%, #131D28 74%);">
+            <div class="ck-hero-top-stripe" style="background:${escapeHtml(tc.bg)};"></div>
+            <div class="ck-hero-row">
+              <div class="ck-hero-id">
+                ${renderPlayerPortrait(pid, row.player_name, row.team, { variant: "hero", eager: true })}
+                <div class="ck-hero-name-wrap">
+                  ${nm.first ? `<div class="ck-hero-first">${escapeHtml(nm.first)}</div>` : ""}
+                  <div class="ck-hero-last" ${isMobileSheet ? 'id="ck-sheet-title"' : ""}>${escapeHtml(nm.last || row.player_name)}</div>
+                  <div class="ck-hero-meta mono">${escapeHtml(tc.code || "")}${side === "opp" ? " · OPP" : (row.slot ? ` · ${escapeHtml(row.slot)}` : "")}</div>
+                </div>
+              </div>
+              <div class="ck-hero-score-wrap">
+                <div class="ck-hero-score ${heroTone}">${escapeHtml(heroVal)}</div>
+                <div class="ck-hero-score-lbl">${escapeHtml(heroLbl)}</div>
+              </div>
+            </div>
+            ${isMobileSheet ? `<button type="button" class="ck-sheet-close" id="ck-sheet-x" aria-label="Close player card">✕</button>` : ""}
+          </div>
+          ${metaStripHtml ? `<div class="ck-hero-meta-strip">${metaStripHtml}</div>` : ""}
+          <div class="ck-ed-body">
+            ${stairSvg ? `
+              <div>
+                <div class="ck-stair-hdr">
+                  <span class="ck-bcast-lbl">Cutoff Staircase (${totalGames}G)</span>
+                  <span class="ck-stair-hint${played.length > 1 ? " is-interactive" : ""}">${played.length > 1 ? "Click played bar to switch" : "Steps down to FINAL"}</span>
+                </div>
+                ${stairSvg}
+              </div>` : ""}
+            ${!isOut && slotOpts.length > 1 ? `
+              <div class="ck-slot-chips" role="group" aria-label="Choose target lineup slot">
+                ${slotOpts.map((o) => {
+                  const sName = String(o.slot || o);
+                  const avail = o.available !== false;
+                  const on = sName === selectedSlot;
+                  const wpTxt = o.flex_win_prob != null ? ` ${(Number(o.flex_win_prob) * 100).toFixed(1)}%` : "";
+                  return `<button type="button" class="ck-slot-chip${on ? " active" : ""}${!avail ? " unavail" : ""}" data-ck-slot="${escapeHtml(sName)}"${!avail ? " disabled" : ""}>${o.is_best ? "★ " : ""}${escapeHtml(sName)}${wpTxt}</button>`;
+                }).join("")}
+              </div>` : ""}
+            ${ctaHtml}
+            ${splitHtml}
+            ${whyBlock}
+            ${!isOut ? `
+              <details class="ck-details">
+                <summary>What-If Score Test &amp; Matchup Stats</summary>
+                <div class="ck-details-body">
+                  <div class="ck-stat-pills">
+                    ${row.ev_cutoff != null ? `<span class="ck-stat-pill">EV Cut <b>${Number(row.ev_cutoff).toFixed(1)}</b></span>` : ""}
+                    ${row.next_min != null ? `<span class="ck-stat-pill">Min <b>${Number(row.next_min).toFixed(1)}</b></span>` : ""}
+                    ${row.vegas_total != null ? `<span class="ck-stat-pill">O/U <b>${Number(row.vegas_total).toFixed(1)}</b></span>` : ""}
+                    ${row.next_play_prob_pct != null ? `<span class="ck-stat-pill">Play <b>${Number(row.next_play_prob_pct).toFixed(0)}%</b></span>` : ""}
+                    ${row.avail_rate_pct != null ? `<span class="ck-stat-pill">Dur <b>${Number(row.avail_rate_pct).toFixed(0)}%</b></span>` : ""}
+                  </div>
+                  <div style="display:flex;justify-content:space-between;font-size:11.5px;">
+                    <span class="muted">Hypothetical score preview</span>
+                    <span class="mono" id="ck-hypo-out" style="color:var(--cyan);font-weight:700;">${initScrub} pts → ${estHypoWin(initScrub).toFixed(1)}%</span>
+                  </div>
+                  <input id="ck-hypo-range" type="range" min="5" max="65" step="0.5" value="${initScrub}" class="ck-whatif-range" aria-label="Hypothetical player score" />
+                </div>
+              </details>` : ""}
+          </div>
+        </div>`;
+
+      const xBtn = containerEl.querySelector("#ck-sheet-x");
+      if (xBtn) xBtn.addEventListener("click", _closePlayerSheet);
+      const okBtn = containerEl.querySelector("#ck-ed-close-ok");
+      if (okBtn) okBtn.addEventListener("click", _closePlayerSheet);
+      const planBtn = containerEl.querySelector("#ck-ed-plan");
+      if (planBtn) {
+        planBtn.addEventListener("click", () => {
+          if (isMobileSheet) _closePlayerSheet();
+          if (onOpenPlan) onOpenPlan();
+        });
+      }
+      containerEl.querySelectorAll("[data-pick-game]").forEach((el) => {
+        const pick = () => {
+          activePlayedIdx = Number(el.dataset.pickGame);
+          state.gdPickedGameByPid[pid] = activePlayedIdx;
+          paint();
+        };
+        el.addEventListener("click", pick);
+        el.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); }
+        });
+      });
+      containerEl.querySelectorAll("[data-ck-slot]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          selectedSlot = btn.dataset.ckSlot;
+          paint();
+        });
+      });
+      const slider = containerEl.querySelector("#ck-hypo-range");
+      const out = containerEl.querySelector("#ck-hypo-out");
+      if (slider && out) {
+        slider.addEventListener("input", () => {
+          const v = Number(slider.value);
+          out.textContent = `${v.toFixed(1)} pts → ${estHypoWin(v).toFixed(1)}%`;
+        });
+      }
+      const lockBtn = containerEl.querySelector("#ck-ed-lock");
+      if (lockBtn) {
+        lockBtn.addEventListener("click", () => {
+          const gamePatch = selGame
+            ? { score: Number(selGame.fpts), game_label: String(selGame.label || "Game"), lock_game_value: `${Number(selGame.fpts).toFixed(1)}|${String(selGame.label || "Game")}` }
+            : null;
+          stageCardLockEdit(side, pid, selectedSlot, state.lockMode === "simulate", gamePatch);
+          if (isMobileSheet) _closePlayerSheet();
+        });
+      }
+      const simBtn = containerEl.querySelector("#ck-ed-sim");
+      if (simBtn) {
+        simBtn.addEventListener("click", () => {
+          const gamePatch = selGame
+            ? { score: Number(selGame.fpts), game_label: String(selGame.label || "Game"), lock_game_value: `${Number(selGame.fpts).toFixed(1)}|${String(selGame.label || "Game")}` }
+            : null;
+          const hadDiffs = Boolean(state.lockMode === "simulate" && state.simDraft && draftHasDiffs(state.simDraft, state.simAppliedDraft || state.savedLockState));
+          if (isLocked) stageCardUnlockEdit(side, pid, true);
+          else stageCardLockEdit(side, pid, selectedSlot, true, gamePatch);
+          if (isMobileSheet) _closePlayerSheet();
+          if (!IS_STATIC && !state.simBusy && !hadDiffs) runPendingSimulation();
+        });
+      }
+      const unlockBtn = containerEl.querySelector("#ck-ed-unlock");
+      if (unlockBtn) {
+        unlockBtn.addEventListener("click", () => {
+          stageCardUnlockEdit(side, pid, state.lockMode === "simulate");
+          if (isMobileSheet) _closePlayerSheet();
+        });
+      }
+    };
+    paint();
+  }
+
+  function _openPlayerSheet(data, row, side, onOpenPlan) {
+    _wirePlayerInspectorDialog();
+    const dlg = document.getElementById("player-inspector-dialog");
+    const body = document.getElementById("player-inspector-sheet-body");
+    if (!dlg || !body || !row) return;
+    _renderEditorialInspector(body, data, row, side, { isMobileSheet: true, onOpenPlan });
+    if (!dlg.open) {
+      if (typeof dlg.showModal === "function") dlg.showModal();
+      else dlg.setAttribute("open", "");
+    }
+  }
+
+  function _renderDailyPlanHtml(data, planModel) {
+    const { targetDate, days, openCalls, freeFlyers, tonightStarters, idleKeepStarters, lockedStarters } = planModel;
+    const isToday = targetDate === planModel.todayDate;
+    const dayStripHtml = days.length
+      ? `<div class="ck-day-strip" role="group" aria-label="Choose schedule day">
+          ${days.map((d) => `
+            <button type="button" class="ck-day-btn${d.date === targetDate ? " active" : ""}" data-ck-planday="${escapeHtml(d.date)}" aria-pressed="${d.date === targetDate}">
+              <div class="ck-day-name">${escapeHtml(d.shortDay)}</div>
+              <div class="ck-day-sub">${d.isToday ? "Today" : `${d.count}g`}</div>
+            </button>`).join("")}
+        </div>`
+      : "";
+
+    const renderPlayerJumpRow = (row, rightHtml, subTxt, extraCls = "") => {
+      const pid = String(row.player_id || "");
+      return `
+        <button type="button" class="ck-plan-row${extraCls ? ` ${extraCls}` : ""}" data-ck-jump="${escapeHtml(pid)}">
+          <div class="ck-plan-row-id">
+            ${renderPlayerAvatar(pid, row.player_name, row.team, { size: 28, showTeamCorner: false })}
+            <div style="min-width:0;">
+              <div class="ck-plan-row-title">${escapeHtml(row.player_name)} <span class="mono muted" style="font-size:10.5px;">${escapeHtml(row.slot || "")}</span></div>
+              <div class="ck-plan-row-sub">${escapeHtml(subTxt)}</div>
+            </div>
+          </div>
+          <div style="flex-shrink:0;">${rightHtml}</div>
+        </button>`;
+    };
+
+    const movesItems = [];
+    freeFlyers.forEach((f) => {
+      movesItems.push(`
+        <div class="ck-plan-card is-flyer">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <span class="ck-pill amber">SWAP ${escapeHtml(f.slot)} · ${escapeHtml(_shortDayName(targetDate) || "TODAY")}</span>
+            ${f.lockCut != null ? `<span class="mono" style="font-size:11px;font-weight:700;color:var(--amber);">Lock ≥ ${f.lockCut.toFixed(1)}</span>` : ""}
+          </div>
+          <div style="font-size:12.5px;font-weight:700;">
+            <span style="color:var(--rose);">OUT</span> ${escapeHtml(shortPlayerSurname(f.replaceStarter.player_name))} (${isToday ? "Off Today" : escapeHtml(f.replaceStarter.status || "Idle")}) → <span style="color:var(--emerald);">IN</span> ${escapeHtml(f.flyer.player_name)} (${escapeHtml(f.gameToday ? f.gameToday.label : "Playing")})
+          </div>
+          <div style="font-size:11.5px;color:var(--text-secondary);">Free-roll opportunity: bench flyer plays this slate while ${escapeHtml(shortPlayerSurname(f.replaceStarter.player_name))} is idle/ineligible. Inspect to preview Win% impact.</div>
+          <div>
+            <button type="button" class="btn btn-sm btn-ghost" data-ck-jump="${escapeHtml(f.flyer.player_id)}">Inspect ${escapeHtml(shortPlayerSurname(f.flyer.player_name))} →</button>
+          </div>
+        </div>`);
+    });
+    if (isToday) {
+      openCalls.forEach((d) => {
+        const isLock = d.recommendation === "LOCK";
+        const deltaTxt = d.win_prob_delta_pct != null ? `${d.win_prob_delta_pct >= 0 ? "+" : ""}${Number(d.win_prob_delta_pct).toFixed(1)}%` : "";
+        const cutTxt = d.win_opt_cutoff != null ? ` vs ${Number(d.win_opt_cutoff).toFixed(1)} cut` : "";
+        movesItems.push(renderPlayerJumpRow(
+          d,
+          `<span class="ck-pill ${isLock ? "emerald" : "amber"}">${isLock ? "LOCK" : "PASS"} ${escapeHtml(deltaTxt)}</span>`,
+          `${d.current_score != null ? Number(d.current_score).toFixed(1) : "—"}${cutTxt}`,
+          isLock ? "urgent" : ""
+        ));
+      });
+    }
+
+    const tonightHtml = tonightStarters.length
+      ? tonightStarters.map(({ row, game, cut }) => renderPlayerJumpRow(
+          row,
+          `<span class="mono" style="font-size:12px;font-weight:800;color:var(--cyan);">${cut != null ? `≥ ${cut.toFixed(1)}` : "FINAL"}</span>`,
+          `${game ? game.label : "Scheduled"}${game && game.vegas_total ? ` · O/U ${Number(game.vegas_total).toFixed(0)}` : ""}`
+        )).join("")
+      : `<div class="ck-plan-card"><span class="muted" style="font-size:12px;">No unlocked starters scheduled on ${escapeHtml(_shortDayName(targetDate) || targetDate)}.</span></div>`;
+
+    const idleHtml = idleKeepStarters.length
+      ? idleKeepStarters.map((r) => renderPlayerJumpRow(
+          r,
+          `<span class="ck-pill">${escapeHtml(`${r.rem_games ?? 0}G LEFT`)}</span>`,
+          `Next: ${r.next_game || "Upcoming"} · EV ${r.ev_total != null ? Number(r.ev_total).toFixed(1) : "—"}`
+        )).join("")
+      : `<div class="ck-plan-card"><span class="muted" style="font-size:12px;">All unlocked starters play on this slate.</span></div>`;
+
+    const lockedHtml = lockedStarters.length
+      ? lockedStarters.map((r) => renderPlayerJumpRow(
+          r,
+          `<span class="ck-pill emerald">${r.current_score != null ? Number(r.current_score).toFixed(1) : "LOCKED"}</span>`,
+          `${r.locked_game_label || r.lock_source || "Sealed"}`
+        )).join("")
+      : `<div class="ck-plan-card"><span class="muted" style="font-size:12px;">No starters locked yet this week.</span></div>`;
+
+    return `
+      ${dayStripHtml}
+      <div class="ck-plan-wrap">
+        <div class="ck-plan-group">
+          <div class="ck-plan-group-hdr amber">1 · Moves &amp; Decisions (${movesItems.length})</div>
+          ${movesItems.length ? movesItems.join("") : `<div class="ck-plan-card"><span class="muted" style="font-size:12px;">No urgent swaps or open Lock/Pass calls for this slate.</span></div>`}
+        </div>
+        <div class="ck-plan-group">
+          <div class="ck-plan-group-hdr cyan">2 · Starting ${isToday ? "Tonight" : escapeHtml(_shortDayName(targetDate))} — Lock Targets (${tonightStarters.length})</div>
+          ${tonightHtml}
+        </div>
+        <div class="ck-plan-group">
+          <div class="ck-plan-group-hdr">3 · Keep in Starters — Idle ${isToday ? "Today" : escapeHtml(_shortDayName(targetDate))} (${idleKeepStarters.length})</div>
+          ${idleHtml}
+        </div>
+        <div class="ck-plan-group">
+          <div class="ck-plan-group-hdr emerald">4 · Sealed / Locked (${lockedStarters.length})</div>
+          ${lockedHtml}
+        </div>
+      </div>`;
+  }
+
   function renderGameDay(data) {
     state.lastRenderedGameDayData = data;
     state.myRosterId = data.my_roster_id;
@@ -3914,99 +4699,160 @@
         </div>`
       : `<div class="gd-empty-note">Lineup data unavailable.</div>`;
 
-    const sub = ["decisions", "rosters", "charts", "court"].includes(state.gdSubTab) ? state.gdSubTab : "decisions";
+    const _subAlias = { decisions: "plan", rosters: "tracker", charts: "analysis" };
+    const subRaw = _subAlias[state.gdSubTab] || state.gdSubTab;
+    const sub = ["court", "plan", "tracker", "analysis"].includes(subRaw) ? subRaw : "court";
+    state.gdSubTab = sub;
     const rSide = (hasOpp && state.gdRosterSide === "opp") ? "opp" : "my";
+    const cSide = (hasOpp && state.gdCourtSide === "opp") ? "opp" : "my";
+
+    const planModel = _computeDailyPlanModel(data);
+    const activeCourtRows = _getCourtRows(data, cSide);
+    const myCourtRowsAll = _getCourtRows(data, "my");
+    const oppCourtRowsAll = hasOpp ? _getCourtRows(data, "opp") : [];
+    const selectedPool = state.gdSelectedSide === "opp" && oppCourtRowsAll.length ? oppCourtRowsAll : myCourtRowsAll;
+    let selectedRow = selectedPool.find((r) => String(r.player_id) === String(state.gdSelectedPid));
+    if (!selectedRow) {
+      const topDec = openPlayed[0];
+      selectedRow = (topDec && myCourtRowsAll.find((r) => String(r.player_id) === String(topDec.player_id)))
+        || myCourtRowsAll.find((r) => r.is_starter)
+        || myCourtRowsAll[0]
+        || null;
+      if (selectedRow) {
+        state.gdSelectedPid = String(selectedRow.player_id);
+        state.gdSelectedSide = "my";
+      }
+    }
+
+    const courtStarters = activeCourtRows.filter((r) => r.is_starter && !r.is_ir).slice(0, 9);
+    const courtBench = activeCourtRows.filter((r) => !r.is_starter || r.is_ir);
+    const ckStartersHtml = courtStarters.length
+      ? `<div class="ck-tile-grid">${courtStarters.map((r) => _renderCourtTileHtml(r, cSide, String(r.player_id) === String(state.gdSelectedPid) && state.gdSelectedSide === cSide, null, planModel.todayDate, false)).join("")}</div>`
+      : `<div class="gd-empty-note">Lineup data unavailable.</div>`;
+    const ckBenchHtml = courtBench.length
+      ? `<div class="ck-bench-grid">${courtBench.map((r) => _renderCourtTileHtml(r, cSide, String(r.player_id) === String(state.gdSelectedPid) && state.gdSelectedSide === cSide, cSide === "my" ? planModel.flyerMapByPid[String(r.player_id)] : null, planModel.todayDate, true)).join("")}</div>`
+      : "";
+    const planCount = planModel.freeFlyers.length + lockNowCount;
 
     view.innerHTML = `
       ${scoreboardBandHtml}
       ${simBannerHtml}
 
-      <div class="gd-subdeck">
-        <div class="gd-subtabs" role="tablist" aria-label="Game-Day sections">
-          <button type="button" role="tab" id="gd-tab-decisions" class="gd-subtab" data-gd-subtab="decisions" aria-selected="${sub === "decisions"}" tabindex="${sub === "decisions" ? "0" : "-1"}">Decisions${lockNowCount ? ` <span class="gd-tab-cnt">${lockNowCount}</span>` : ""}</button>
-          <button type="button" role="tab" id="gd-tab-rosters" class="gd-subtab" data-gd-subtab="rosters" aria-selected="${sub === "rosters"}" tabindex="${sub === "rosters" ? "0" : "-1"}">Rosters <span class="gd-tab-cnt muted">${mySavedCount}/9</span></button>
-          <button type="button" role="tab" id="gd-tab-charts" class="gd-subtab" data-gd-subtab="charts" aria-selected="${sub === "charts"}" tabindex="${sub === "charts" ? "0" : "-1"}">Charts</button>
-          <button type="button" role="tab" id="gd-tab-court" class="gd-subtab" data-gd-subtab="court" aria-selected="${sub === "court"}" tabindex="${sub === "court" ? "0" : "-1"}">Court</button>
-        </div>
-
-        <div role="tabpanel" id="gd-panel-decisions" class="gd-panel" aria-labelledby="gd-tab-decisions"${sub === "decisions" ? "" : " hidden"}>
-          <div id="gd-plan-slot">${plansHtml}</div>
-          <div class="gd-ledger-toolbar">
-            <div class="gd-filter-row" role="group" aria-label="Filter decisions">
-              ${[
-                ["open", `Open (${openPlayed.length})`],
-                ["lock", `Lock (${lockNowCount})`],
-                ["pass", `Pass (${passCount})`],
-                ["locked", `Locked (${lockedRosterRows.length})`],
-                ["all", `All (${openPlayed.length + lockedRosterRows.length})`],
-              ].map(([k, lbl]) => `<button type="button" class="gd-filter-btn${filterKey === k ? " active" : ""}" data-dec-filter="${k}" aria-pressed="${filterKey === k}">${lbl}</button>`).join("")}
+      <div class="ck-cockpit-grid">
+        <div class="ck-main-col">
+          <div class="gd-subdeck">
+            <div class="gd-subtabs" role="tablist" aria-label="Game-Day sections">
+              <button type="button" role="tab" id="gd-tab-court" class="gd-subtab" data-gd-subtab="court" aria-selected="${sub === "court"}" tabindex="${sub === "court" ? "0" : "-1"}">Court</button>
+              <button type="button" role="tab" id="gd-tab-plan" class="gd-subtab" data-gd-subtab="plan" aria-selected="${sub === "plan"}" tabindex="${sub === "plan" ? "0" : "-1"}">Daily Plan${planCount ? ` <span class="gd-tab-cnt">${planCount}</span>` : ""}</button>
+              <button type="button" role="tab" id="gd-tab-tracker" class="gd-subtab" data-gd-subtab="tracker" aria-selected="${sub === "tracker"}" tabindex="${sub === "tracker" ? "0" : "-1"}">Tracker <span class="gd-tab-cnt muted">${mySavedCount}/9</span></button>
+              <button type="button" role="tab" id="gd-tab-analysis" class="gd-subtab" data-gd-subtab="analysis" aria-selected="${sub === "analysis"}" tabindex="${sub === "analysis" ? "0" : "-1"}">Analysis</button>
             </div>
-            <button type="button" class="gd-inline-link" data-goto-subtab="rosters">Full Tracker →</button>
-          </div>
-          <div class="gd-ledger" id="gd-ledger-list">${ledgerRowsHtml}</div>
-          ${oppNudgeHtml}
-        </div>
 
-        <div role="tabpanel" id="gd-panel-rosters" class="gd-panel" aria-labelledby="gd-tab-rosters"${sub === "rosters" ? "" : " hidden"}>
-          ${hasOpp ? `
-            <div class="gd-roster-switch" role="tablist" aria-label="Choose roster">
-              <button type="button" role="tab" class="gd-rswitch-btn" data-roster-side="my" aria-selected="${rSide === "my"}">My Team (${mySavedCount}/9)</button>
-              <button type="button" role="tab" class="gd-rswitch-btn" data-roster-side="opp" aria-selected="${rSide === "opp"}">Opp · ${escapeHtml(data.opp.display_name)} (${oppSavedCount}/9)</button>
-            </div>` : ""}
-          <div id="gd-roster-pane-my"${rSide === "my" ? "" : " hidden"}>
-            <div class="gd-panel-head">
-              <div>
-                <div class="section-title">Your Roster Lock-In Tracker</div>
-                <div class="section-sub">${isSimMode ? "Stage What-If edits, then click Run Simulation" : "Stage locks, slots, or earlier games, then click Save & Recalculate"}</div>
-              </div>
-              <div class="lock-save-actions">
-                <button class="btn btn-sm lock-discard-btn hidden" id="discard-locks-btn-my" type="button">Discard</button>
-                <button class="btn btn-sm lock-save-btn" id="save-locks-btn-my" type="button" disabled>${isSimMode ? "Run Simulation" : "Save & Recalc"}</button>
-              </div>
-            </div>
-            <div id="gd-matrix-table"></div>
-          </div>
-          ${hasOpp ? `
-            <div id="gd-roster-pane-opp"${rSide === "opp" ? "" : " hidden"}>
-              <div class="gd-panel-head">
-                <div>
-                  <div class="section-title">Opponent Tracker (${escapeHtml(data.opp.display_name)})</div>
-                  <div class="section-sub">${isSimMode ? "Stage opponent locks to preview Win% impact" : "Track opponent locks & slots to sharpen Win Odds"}</div>
+            <div role="tabpanel" id="gd-panel-court" class="gd-panel" aria-labelledby="gd-tab-court"${sub === "court" ? "" : " hidden"}>
+              <div id="gd-plan-slot-court">${plansHtml}</div>
+              <div class="ck-grid-hdr" style="margin:8px 0 2px;">
+                <div class="ck-grid-title-wrap">
+                  <div class="ck-grid-title">${cSide === "my" ? "Starting 9" : escapeHtml(data.opp ? data.opp.display_name : "Opponent")}</div>
+                  <div class="ck-grid-sub">${cSide === "my" ? `Locked: ${mySavedCount}/9 · ${openPlayed.length} open` : `Opp locked: ${oppSavedCount}/9`}</div>
                 </div>
-                <div class="lock-save-actions">
-                  <button class="btn btn-sm lock-discard-btn hidden" id="discard-locks-btn-opp" type="button">Discard</button>
-                  <button class="btn btn-sm lock-save-btn" id="save-locks-btn-opp" type="button" disabled>${isSimMode ? "Run Simulation" : "Save & Recalc"}</button>
-                  ${isSimMode
-                    ? (oppSimCount > 0 ? `<button type="button" class="btn btn-sm btn-ghost lock-clear-btn" id="reset-opp-sim-btn">Reset Opp (${oppSimCount})</button>` : "")
-                    : (oppSavedCount ? `<button type="button" class="btn btn-sm lock-clear-btn" id="clear-opp-locks-btn">Clear Opp (${oppSavedCount})</button>` : "")}
-                </div>
+                ${hasOpp ? `
+                  <div class="ck-side-toggle" role="group" aria-label="Toggle roster court view">
+                    <button type="button" class="ck-side-btn${cSide === "my" ? " active" : ""}" data-ck-court-side="my">Mine</button>
+                    <button type="button" class="ck-side-btn${cSide === "opp" ? " active" : ""}" data-ck-court-side="opp">Opp</button>
+                  </div>` : ""}
               </div>
-              <div id="gd-opp-table"></div>
-            </div>` : ""}
-        </div>
+              ${ckStartersHtml}
+              ${ckBenchHtml ? `
+                <div class="ck-grid-hdr" style="margin-top:14px;">
+                  <div class="ck-grid-title-wrap">
+                    <div class="ck-grid-title">Bench &amp; IR (${courtBench.length} Slots)</div>
+                  </div>
+                </div>
+                ${ckBenchHtml}` : ""}
+              ${oppNudgeHtml}
+              <div id="ck-mobile-analysis" style="margin-top:12px;"></div>
+            </div>
 
-        <div role="tabpanel" id="gd-panel-charts" class="gd-panel" aria-labelledby="gd-tab-charts"${sub === "charts" ? "" : " hidden"}>
-          <div class="gd-charts-top">
-            <div class="glass-card gauge-card" id="gd-gauge"></div>
-            ${hasOpp ? `<div class="chart-card"><div id="gd-dist-chart" class="chart-box"></div></div>` : `<div class="glass-card muted">Bye week — no opponent distribution chart.</div>`}
-          </div>
-          ${hasOpp ? `
-            <div class="chart-card" style="margin-top:12px;">
-              <div id="gd-traj-chart" class="chart-box"></div>
-              <div id="gd-traj-breakdown"></div>
-            </div>` : ""}
-        </div>
+            <div role="tabpanel" id="gd-panel-plan" class="gd-panel" aria-labelledby="gd-tab-plan"${sub === "plan" ? "" : " hidden"}>
+              <div id="gd-plan-slot">${plansHtml}</div>
+              <div id="ck-daily-plan-body" style="margin-top:8px;">${_renderDailyPlanHtml(data, planModel)}</div>
+              <details class="ck-details" style="margin-top:10px;">
+                <summary>Open Decisions Ledger (${openPlayed.length})</summary>
+                <div class="ck-details-body" style="padding-top:8px;">
+                  <div class="gd-ledger-toolbar">
+                    <div class="gd-filter-row" role="group" aria-label="Filter decisions">
+                      ${[
+                        ["open", `Open (${openPlayed.length})`],
+                        ["lock", `Lock (${lockNowCount})`],
+                        ["pass", `Pass (${passCount})`],
+                        ["locked", `Locked (${lockedRosterRows.length})`],
+                        ["all", `All (${openPlayed.length + lockedRosterRows.length})`],
+                      ].map(([k, lbl]) => `<button type="button" class="gd-filter-btn${filterKey === k ? " active" : ""}" data-dec-filter="${k}" aria-pressed="${filterKey === k}">${lbl}</button>`).join("")}
+                    </div>
+                    <button type="button" class="gd-inline-link" data-goto-subtab="tracker">Full Tracker →</button>
+                  </div>
+                  <div class="gd-ledger" id="gd-ledger-list">${ledgerRowsHtml}</div>
+                </div>
+              </details>
+            </div>
 
-        <div role="tabpanel" id="gd-panel-court" class="gd-panel" aria-labelledby="gd-tab-court"${sub === "court" ? "" : " hidden"}>
-          <div class="gd-panel-head">
-            <div>
-              <div class="section-title">Optimal 9-Slot Lineup &amp; Bench</div>
-              <div class="section-sub">Hungarian-verified positional legality (PG, SG, G, SF, PF, F, C, UTIL ×2)</div>
+            <div role="tabpanel" id="gd-panel-tracker" class="gd-panel" aria-labelledby="gd-tab-tracker"${sub === "tracker" ? "" : " hidden"}>
+              ${hasOpp ? `
+                <div class="gd-roster-switch" role="tablist" aria-label="Choose roster">
+                  <button type="button" role="tab" class="gd-rswitch-btn" data-roster-side="my" aria-selected="${rSide === "my"}">My Team (${mySavedCount}/9)</button>
+                  <button type="button" role="tab" class="gd-rswitch-btn" data-roster-side="opp" aria-selected="${rSide === "opp"}">Opp · ${escapeHtml(data.opp.display_name)} (${oppSavedCount}/9)</button>
+                </div>` : ""}
+              <div id="gd-roster-pane-my"${rSide === "my" ? "" : " hidden"}>
+                <div class="gd-panel-head">
+                  <div>
+                    <div class="section-title">Your Roster Lock-In Tracker</div>
+                    <div class="section-sub">${isSimMode ? "Stage What-If edits, then click Run Simulation" : "Stage locks, slots, or earlier games, then click Save & Recalculate"}</div>
+                  </div>
+                  <div class="lock-save-actions">
+                    <button class="btn btn-sm lock-discard-btn hidden" id="discard-locks-btn-my" type="button">Discard</button>
+                    <button class="btn btn-sm lock-save-btn" id="save-locks-btn-my" type="button" disabled>${isSimMode ? "Run Simulation" : "Save & Recalc"}</button>
+                  </div>
+                </div>
+                <div id="gd-matrix-table"></div>
+              </div>
+              ${hasOpp ? `
+                <div id="gd-roster-pane-opp"${rSide === "opp" ? "" : " hidden"}>
+                  <div class="gd-panel-head">
+                    <div>
+                      <div class="section-title">Opponent Tracker (${escapeHtml(data.opp.display_name)})</div>
+                      <div class="section-sub">${isSimMode ? "Stage opponent locks to preview Win% impact" : "Track opponent locks & slots to sharpen Win Odds"}</div>
+                    </div>
+                    <div class="lock-save-actions">
+                      <button class="btn btn-sm lock-discard-btn hidden" id="discard-locks-btn-opp" type="button">Discard</button>
+                      <button class="btn btn-sm lock-save-btn" id="save-locks-btn-opp" type="button" disabled>${isSimMode ? "Run Simulation" : "Save & Recalc"}</button>
+                      ${isSimMode
+                        ? (oppSimCount > 0 ? `<button type="button" class="btn btn-sm btn-ghost lock-clear-btn" id="reset-opp-sim-btn">Reset Opp (${oppSimCount})</button>` : "")
+                        : (oppSavedCount ? `<button type="button" class="btn btn-sm lock-clear-btn" id="clear-opp-locks-btn">Clear Opp (${oppSavedCount})</button>` : "")}
+                    </div>
+                  </div>
+                  <div id="gd-opp-table"></div>
+                </div>` : ""}
+            </div>
+
+            <div role="tabpanel" id="gd-panel-analysis" class="gd-panel" aria-labelledby="gd-tab-analysis"${sub === "analysis" ? "" : " hidden"}>
+              <div class="gd-charts-top">
+                <div class="glass-card gauge-card" id="gd-gauge"></div>
+                ${hasOpp ? `<div class="chart-card"><div id="gd-dist-chart" class="chart-box"></div></div>` : `<div class="glass-card muted">Bye week — no opponent distribution chart.</div>`}
+              </div>
+              ${hasOpp ? `
+                <div class="chart-card" style="margin-top:12px;">
+                  <div id="gd-traj-chart" class="chart-box"></div>
+                  <div id="gd-traj-breakdown"></div>
+                </div>` : ""}
+              <div id="gd-lineup-table" style="margin-top:12px;"></div>
             </div>
           </div>
-          ${courtGridHtml}
-          <div id="gd-lineup-table" style="margin-top:12px;"></div>
         </div>
+
+        <aside class="ck-inspector-col" aria-label="Selected player inspector and matchup trajectory">
+          <div id="ck-desktop-inspector"></div>
+          <div id="ck-desktop-analysis"></div>
+        </aside>
       </div>
 
       ${simCompareHtml}
@@ -4034,31 +4880,114 @@
         gaugeEl.appendChild(subEl);
       }
     }
-    if (sub === "charts" && hasOpp) {
+    if (sub === "analysis" && hasOpp) {
       _renderGameDayCharts(data);
     }
 
     // Sub-tab switching + keyboard navigation (ArrowLeft / ArrowRight / Home / End)
     const subBtns = [...view.querySelectorAll("[data-gd-subtab]")];
     const activateGdSubTab = (targetSub, focusTab = false) => {
-      state.gdSubTab = targetSub;
+      const canon = ({ decisions: "plan", rosters: "tracker", charts: "analysis" })[targetSub] || targetSub;
+      state.gdSubTab = canon;
       subBtns.forEach((b) => {
-        const on = b.dataset.gdSubtab === targetSub;
+        const on = b.dataset.gdSubtab === canon;
         b.setAttribute("aria-selected", on ? "true" : "false");
         b.tabIndex = on ? 0 : -1;
         if (on && focusTab) b.focus();
       });
-      ["decisions", "rosters", "charts", "court"].forEach((k) => {
+      ["court", "plan", "tracker", "analysis"].forEach((k) => {
         const panel = document.getElementById(`gd-panel-${k}`);
-        if (panel) panel.hidden = (k !== targetSub);
+        if (panel) panel.hidden = (k !== canon);
       });
-      if (targetSub === "charts" && hasOpp) {
+      if (canon === "analysis" && hasOpp) {
         _renderGameDayCharts(data);
       }
-      if (targetSub === "rosters") {
+      if (canon === "tracker") {
         window.dispatchEvent(new Event("resize"));
       }
     };
+
+    // Mount Desktop Right-Column Editorial Player Card + Stacked Analysis Card
+    const deskInsEl = document.getElementById("ck-desktop-inspector");
+    const deskAnEl = document.getElementById("ck-desktop-analysis");
+    const mobAnEl = document.getElementById("ck-mobile-analysis");
+    const openPlanFn = () => activateGdSubTab("plan");
+    if (deskInsEl && selectedRow) {
+      _renderEditorialInspector(deskInsEl, data, selectedRow, state.gdSelectedSide, { isMobileSheet: false, onOpenPlan: openPlanFn });
+    }
+    if (deskAnEl) {
+      _renderCockpitAnalysisCard(deskAnEl, data, isSimMode);
+    }
+    if (mobAnEl && window.innerWidth < 1080) {
+      _renderCockpitAnalysisCard(mobAnEl, data, isSimMode);
+    }
+
+    // Wire Court Mine / Opp toggle
+    view.querySelectorAll("[data-ck-court-side]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const nextSide = btn.dataset.ckCourtSide === "opp" ? "opp" : "my";
+        if (nextSide === state.gdCourtSide) return;
+        state.gdCourtSide = nextSide;
+        const pool = _getCourtRows(data, nextSide);
+        if (pool[0]) {
+          state.gdSelectedPid = String(pool[0].player_id);
+          state.gdSelectedSide = nextSide;
+        }
+        renderGameDay(data);
+      });
+    });
+
+    // Wire Court Tile click (desktop updates sticky Editorial Card; mobile opens native bottom-sheet <dialog>)
+    view.querySelectorAll("[data-ck-pid]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pid = String(btn.dataset.ckPid || "");
+        const side = btn.dataset.ckSide === "opp" ? "opp" : "my";
+        const pool = _getCourtRows(data, side);
+        const row = pool.find((r) => String(r.player_id) === pid);
+        if (!row) return;
+        state.gdSelectedPid = pid;
+        state.gdSelectedSide = side;
+        view.querySelectorAll("[data-ck-pid]").forEach((t) => {
+          const on = t.dataset.ckPid === pid && (t.dataset.ckSide === "opp" ? "opp" : "my") === side;
+          t.classList.toggle("is-selected", on);
+          t.setAttribute("aria-pressed", on ? "true" : "false");
+        });
+        if (window.innerWidth >= 1080 && deskInsEl) {
+          _renderEditorialInspector(deskInsEl, data, row, side, { isMobileSheet: false, onOpenPlan: openPlanFn });
+        } else {
+          _openPlayerSheet(data, row, side, openPlanFn);
+        }
+      });
+    });
+
+    // Wire Daily Plan day selector & player jump buttons
+    const bindPlanInteractions = () => {
+      const planBody = document.getElementById("ck-daily-plan-body");
+      if (!planBody) return;
+      planBody.querySelectorAll("[data-ck-planday]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.gdPlanDay = btn.dataset.ckPlanday;
+          const nextModel = _computeDailyPlanModel(data);
+          planBody.innerHTML = _renderDailyPlanHtml(data, nextModel);
+          bindPlanInteractions();
+        });
+      });
+      planBody.querySelectorAll("[data-ck-jump]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const pid = String(btn.dataset.ckJump || "");
+          const row = myCourtRowsAll.find((r) => String(r.player_id) === pid);
+          if (!row) return;
+          state.gdSelectedPid = pid;
+          state.gdSelectedSide = "my";
+          if (window.innerWidth >= 1080 && deskInsEl) {
+            _renderEditorialInspector(deskInsEl, data, row, "my", { isMobileSheet: false, onOpenPlan: openPlanFn });
+          } else {
+            _openPlayerSheet(data, row, "my", openPlanFn);
+          }
+        });
+      });
+    };
+    bindPlanInteractions();
     subBtns.forEach((btn, idx) => {
       btn.addEventListener("click", () => activateGdSubTab(btn.dataset.gdSubtab));
       btn.addEventListener("keydown", (e) => {
@@ -4092,8 +5021,50 @@
     });
 
     const bindPlanControls = () => {
-      const slot = document.getElementById("gd-plan-slot");
-      if (!slot) return;
+      const slots = [document.getElementById("gd-plan-slot"), document.getElementById("gd-plan-slot-court")].filter(Boolean);
+      slots.forEach((slot) => {
+        const toggleBtn = slot.querySelector("[data-toggle-plans]");
+        if (toggleBtn) {
+          toggleBtn.addEventListener("click", () => {
+            state.gdPlansExpanded = !state.gdPlansExpanded;
+            slots.forEach((s) => { s.innerHTML = renderPlanWrapHtml(); });
+            bindPlanControls();
+          });
+        }
+        slot.querySelectorAll("[data-select-plan-idx]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.gdActivePlanIdx = Number(btn.dataset.selectPlanIdx) || 0;
+            slots.forEach((s) => { s.innerHTML = renderPlanWrapHtml(); });
+            bindPlanControls();
+          });
+        });
+        slot.querySelectorAll(".apply-plan-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const pl = holisticPlans[Number(btn.dataset.planIdx)];
+            if (pl && Array.isArray(pl.locks)) stagePlanLocks(pl.locks, pl.label, false);
+          });
+        });
+        slot.querySelectorAll(".sim-plan-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const pl = holisticPlans[Number(btn.dataset.planIdx)];
+            if (!pl || !Array.isArray(pl.locks)) return;
+            const hadExistingSimDiffs = Boolean(
+              state.lockMode === "simulate" &&
+              state.simDraft &&
+              draftHasDiffs(state.simDraft, state.simAppliedDraft || state.savedLockState)
+            );
+            stagePlanLocks(pl.locks, pl.label, true);
+            if (!hadExistingSimDiffs) runPendingSimulation();
+          });
+        });
+        if (IS_STATIC) {
+          slot.querySelectorAll(".apply-plan-btn, .sim-plan-btn").forEach((el) => {
+            el.disabled = true;
+            el.title = STATIC_LOCK_TIP;
+          });
+        }
+      });
+      return;
       const toggleBtn = slot.querySelector("[data-toggle-plans]");
       if (toggleBtn) {
         toggleBtn.addEventListener("click", () => {
@@ -7201,6 +8172,7 @@
 
   // ------------------------------------------------------------------ EVENT WIRING
   async function boot() {
+    _wirePlayerInspectorDialog();
     document.body.classList.toggle("tab-gameday", (state.activeTab || "gameday") === "gameday");
     document.getElementById("error-dismiss-btn").addEventListener("click", clearErrorBanner);
     document.getElementById("error-retry-btn").addEventListener("click", () => {
@@ -7849,7 +8821,7 @@
         showToast(err.message, true);
       } finally {
         btn.disabled = false;
-        btn.innerHTML = `<span class="btn-ic">🔄</span><span class="btn-lbl">Refresh Data</span>`;
+        btn.innerHTML = `<span id="refresh-spin" class="btn-ic">${CK_REFRESH_SVG}</span><span class="btn-lbl">Refresh Data</span>`;
       }
     });
 

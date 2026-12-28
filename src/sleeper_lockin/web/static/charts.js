@@ -1211,8 +1211,289 @@
     global.Plotly.newPlot(elId, traces, makeLayout(layoutCfg), PLOTLY_CFG);
   }
 
+
+  function _escapeSvgText(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function _shortGameDay(dateStr, lbl) {
+    if (dateStr && /^\d{4}-\d{2}-\d{2}/.test(String(dateStr))) {
+      const parts = String(dateStr).slice(0, 10).split("-").map(Number);
+      const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+      const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+      return names[dt.getUTCDay()];
+    }
+    const m = String(lbl || "").match(/^(\d{2}\/\d{2})/);
+    return m ? m[1] : String(lbl || "").slice(0, 5);
+  }
+
+  function _shortGameOpp(lbl) {
+    const s = String(lbl || "").replace(/\s*\[Cup\]/i, "").trim();
+    const m = s.match(/(?:vs|@)\s+([A-Z]{2,4})/i);
+    if (!m) return s.slice(0, 7);
+    const sep = /@/i.test(s) ? "@" : "vs";
+    return `${sep} ${m[1].toUpperCase()}`;
+  }
+
+  function buildStaircaseSvg(row, activePlayedIdx = 0, todayDate = "") {
+    if (!row) return "";
+    const played = Array.isArray(row.played_games) ? row.played_games : [];
+    const rem = Array.isArray(row.rem_games_detail) ? row.rem_games_detail : [];
+    const evCut = row.ev_cutoff != null && Number.isFinite(Number(row.ev_cutoff)) ? Number(row.ev_cutoff) : null;
+    const winCut = row.win_opt_cutoff != null && Number.isFinite(Number(row.win_opt_cutoff)) ? Number(row.win_opt_cutoff) : evCut;
+    const status = String(row.status || "").toUpperCase();
+
+    const games = [];
+    played.forEach((pg, idx) => {
+      const isLastPlayed = idx === played.length - 1;
+      let cut = null;
+      if (rem.length > 0) {
+        if (isLastPlayed && status === "PLAYED_OPEN") {
+          cut = winCut != null ? winCut : evCut;
+        } else if (evCut != null) {
+          cut = evCut;
+        } else if (rem[0] && rem[0].ev_cutoff != null) {
+          cut = Number(rem[0].ev_cutoff);
+        }
+      }
+      games.push({
+        kind: "played",
+        playedIdx: idx,
+        lbl: _shortGameDay(pg.date, pg.label),
+        opp: _shortGameOpp(pg.label),
+        score: Number(pg.fpts ?? 0),
+        proj: null,
+        cut,
+        isTonight: false,
+      });
+    });
+
+    rem.forEach((rg, idx) => {
+      const cutRaw = rg.ev_cutoff != null && Number.isFinite(Number(rg.ev_cutoff)) ? Number(rg.ev_cutoff) : null;
+      games.push({
+        kind: "rem",
+        playedIdx: -1,
+        lbl: _shortGameDay(rg.date, rg.label),
+        opp: _shortGameOpp(rg.label),
+        score: null,
+        proj: Number(rg.mu ?? 0),
+        cut: idx === rem.length - 1 ? null : cutRaw,
+        isTonight: Boolean(todayDate && rg.date && String(rg.date).slice(0, 10) === String(todayDate).slice(0, 10)),
+      });
+    });
+
+    if (!games.length) {
+      return "";
+    }
+
+    // Ensure non-null cutoff sequence is non-increasing across chronological games
+    let prevNonNull = null;
+    for (let i = games.length - 1; i >= 0; i--) {
+      if (games[i].cut != null) {
+        if (prevNonNull != null && games[i].cut < prevNonNull) {
+          games[i].cut = prevNonNull;
+        }
+        prevNonNull = games[i].cut;
+      }
+    }
+
+    const n = games.length;
+    const W = 340, H = 140, pL = 10, pR = 10, pT = 24, pB = 34;
+    const plotW = W - pL - pR;
+    const plotH = H - pT - pB;
+    const colW = plotW / n;
+    const vals = games.map((g) => (g.score != null ? g.score : g.proj));
+    const cuts = games.map((g) => g.cut).filter((c) => c != null && Number.isFinite(c));
+    const maxVal = Math.max(...vals, ...cuts, 12) * 1.22;
+    const yOf = (v) => pT + plotH - (Math.max(0, v) / maxVal) * plotH;
+    const baseLineY = pT + plotH;
+
+    let stepPath = "";
+    const stepLabels = [];
+    let hasAnyCut = false;
+    games.forEach((g, i) => {
+      const x0 = pL + i * colW;
+      const x1 = x0 + colW;
+      const isFinal = g.cut == null;
+      if (!isFinal) hasAnyCut = true;
+      const yStep = isFinal ? (baseLineY - plotH * 0.20) : yOf(g.cut);
+      if (i === 0) stepPath += `M ${x0.toFixed(1)} ${yStep.toFixed(1)} L ${x1.toFixed(1)} ${yStep.toFixed(1)}`;
+      else stepPath += ` L ${x0.toFixed(1)} ${yStep.toFixed(1)} L ${x1.toFixed(1)} ${yStep.toFixed(1)}`;
+      stepLabels.push({
+        cx: x0 + colW / 2,
+        y: yStep - 5,
+        txt: isFinal ? "FINAL" : g.cut.toFixed(1),
+      });
+    });
+
+    const barWidth = Math.min(46, colW * 0.56);
+    const barsHtml = games.map((g, i) => {
+      const isDone = g.kind === "played";
+      const isPicked = isDone && g.playedIdx === activePlayedIdx;
+      const v = g.score != null ? g.score : g.proj;
+      const cx = pL + i * colW + colW / 2;
+      const bx = cx - barWidth / 2;
+      const by = yOf(v);
+      const bh = Math.max(8, baseLineY - by);
+      const beatCut = isDone && (g.cut == null || v >= g.cut);
+      const fill = isDone
+        ? (beatCut ? "#31CF8E" : "#F59E0B")
+        : (g.isTonight ? "#38BDF8" : "#223042");
+      const stroke = isPicked ? "#F4F7FA" : "none";
+      const cls = isDone ? "ck-stair-hit" : "";
+      const dataAttr = isDone ? `data-pick-game="${g.playedIdx}" role="button" tabindex="0" aria-label="Select ${_escapeSvgText(g.lbl)} ${_escapeSvgText(g.opp)} ${v.toFixed(1)} points"` : "";
+      // Place bar score cleanly inside tall bars to eliminate collisions with bare cutoff numbers above steps
+      const isFinalStep = g.cut == null;
+      const yStep = isFinalStep ? (baseLineY - plotH * 0.20) : yOf(g.cut);
+      const insideBar = bh >= 24;
+      const scoreY = insideBar ? (by + 14) : (Math.abs(by - yStep) < 15 ? baseLineY - 5 : by - 5);
+      const scoreFill = insideBar
+        ? (isDone ? "#07130E" : "#E6EEF7")
+        : "#C5D2E0";
+      return `
+        <g class="${cls}" ${dataAttr}>
+          <rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${fill}" fill-opacity="${isDone ? "0.94" : "0.88"}" stroke="${stroke}" stroke-width="${isPicked ? "1.8" : "0"}" />
+          <text x="${cx.toFixed(1)}" y="${scoreY.toFixed(1)}" text-anchor="middle" fill="${scoreFill}" font-size="10.5" font-weight="800" class="mono">${v.toFixed(g.score != null ? 1 : 0)}</text>
+          <text x="${cx.toFixed(1)}" y="${(baseLineY + 13).toFixed(1)}" text-anchor="middle" fill="${isPicked ? "#38BDF8" : "#C5D2E0"}" font-size="10.5" font-weight="${isPicked ? "800" : "600"}">${_escapeSvgText(g.lbl)}${isPicked ? " ·" : ""}</text>
+          <text x="${cx.toFixed(1)}" y="${(baseLineY + 25).toFixed(1)}" text-anchor="middle" fill="#8FA3B8" font-size="9.5">${_escapeSvgText(g.opp)}</text>
+        </g>`;
+    }).join("");
+
+    const cutOverlay = (hasAnyCut || n > 0)
+      ? `<path d="${stepPath}" fill="none" stroke="#F59E0B" stroke-width="2.2" stroke-linejoin="miter" />
+         ${stepLabels.map((sl) => `
+           <text x="${sl.cx.toFixed(1)}" y="${(sl.y - 2).toFixed(1)}" text-anchor="middle" fill="${sl.txt === "FINAL" ? "#F4F7FA" : "#FDE68A"}" font-size="11" font-weight="800" class="mono">${_escapeSvgText(sl.txt)}</text>
+         `).join("")}`
+      : "";
+
+    return `
+      <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;" role="img" aria-label="Game scores against descending DP lock cutoff staircase">
+        <line x1="${pL}" x2="${W - pR}" y1="${baseLineY}" y2="${baseLineY}" stroke="#253445" stroke-width="1" />
+        ${barsHtml}
+        ${cutOverlay}
+      </svg>`;
+  }
+
+  function renderCompactTrajectorySvg(container, data, isSimMode = false) {
+    const el = typeof container === "string" ? document.querySelector(container) : container;
+    if (!el) return;
+    const pts = (data && data.win_trajectory && Array.isArray(data.win_trajectory.points))
+      ? data.win_trajectory.points
+      : [];
+    if (pts.length < 2) {
+      el.innerHTML = `<div class="muted" style="font-size:11.5px;padding:18px 6px;text-align:center;">Weekly trajectory unavailable for this matchup.</div>`;
+      return;
+    }
+    const W = 360, H = 140, pL = 34, pR = 14, pT = 18, pB = 22;
+    const xOf = (i) => pL + (i / (pts.length - 1)) * (W - pL - pR);
+    const wpPct = (p) => Math.max(0, Math.min(100, Number(p.win_prob ?? 0.5) * 100));
+    const loPct = (p) => Math.max(0, Math.min(100, Number(p.win_prob_p10 ?? p.win_prob ?? 0.5) * 100));
+    const hiPct = (p) => Math.max(0, Math.min(100, Number(p.win_prob_p90 ?? p.win_prob ?? 0.5) * 100));
+
+    const allVals = pts.flatMap((p) => [wpPct(p), loPct(p), hiPct(p)]);
+    const minRaw = Math.min(...allVals);
+    const maxRaw = Math.max(...allVals);
+    const yMin = minRaw >= 48 ? 45 : (minRaw >= 20 ? 15 : 0);
+    const yMax = maxRaw <= 52 ? 55 : 100;
+    const yOf = (v) => pT + (1 - (Math.max(yMin, Math.min(yMax, v)) - yMin) / Math.max(10, yMax - yMin)) * (H - pT - pB);
+
+    const upper = pts.map((p, i) => `${xOf(i).toFixed(1)},${yOf(hiPct(p)).toFixed(1)}`);
+    const lower = [...pts].reverse().map((p, j) => {
+      const i = pts.length - 1 - j;
+      return `${xOf(i).toFixed(1)},${yOf(loPct(p)).toFixed(1)}`;
+    });
+    const linePath = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${xOf(i).toFixed(1)} ${yOf(wpPct(p)).toFixed(1)}`).join(" ");
+    const nowIdx = Math.max(0, pts.findIndex((p) => p.phase === "now"));
+    const col = isSimMode ? "#3B82F6" : "#31CF8E";
+    const fill = isSimMode ? "rgba(59,130,246,0.18)" : "rgba(49,207,142,0.16)";
+    const gridVals = [yMin, Math.round((yMin + yMax) / 2), yMax];
+    if (yMin < 50 && yMax > 50 && !gridVals.includes(50)) gridVals.push(50);
+    const labelStep = pts.length > 7 ? 2 : 1;
+    const nowWp = wpPct(pts[nowIdx]);
+    const nowX = xOf(nowIdx);
+    const tagX = nowX + 76 > W - pR ? nowX - 78 : nowX + 6;
+
+    el.innerHTML = `
+      <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;" role="img" aria-label="Win probability trajectory and narrowing uncertainty band">
+        ${gridVals.sort((a, b) => a - b).map((v) => `
+          <line x1="${pL}" x2="${W - pR}" y1="${yOf(v).toFixed(1)}" y2="${yOf(v).toFixed(1)}" stroke="#253445" stroke-dasharray="${v === 50 ? "4 3" : "none"}" />
+          <text x="${pL - 5}" y="${(yOf(v) + 3.5).toFixed(1)}" text-anchor="end" fill="#8FA3B8" font-size="9.5" class="mono">${v}%</text>
+        `).join("")}
+        <path d="M ${upper.join(" L ")} L ${lower.join(" L ")} Z" fill="${fill}" />
+        <path d="${linePath}" fill="none" stroke="${col}" stroke-width="2.2" stroke-linejoin="round" />
+        <line x1="${nowX.toFixed(1)}" x2="${nowX.toFixed(1)}" y1="${pT}" y2="${H - pB}" stroke="#38BDF8" stroke-dasharray="3 3" stroke-width="1.2" />
+        ${pts.map((p, i) => {
+          const isNow = i === nowIdx;
+          const showLbl = isNow || i === 0 || i === pts.length - 1 || i % labelStep === 0;
+          const lblTxt = String(p.label || "").replace(/\s+\d+\/\d+$/, "").slice(0, 5);
+          return `<rect x="${(xOf(i) - 2.3).toFixed(1)}" y="${(yOf(wpPct(p)) - 2.3).toFixed(1)}" width="4.6" height="4.6" fill="${isNow ? "#38BDF8" : col}" />`
+            + (showLbl ? `<text x="${xOf(i).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="${isNow ? "#38BDF8" : "#8FA3B8"}" font-size="9.5" font-weight="${isNow ? "800" : "500"}">${_escapeSvgText(lblTxt)}</text>` : "");
+        }).join("")}
+        <rect x="${tagX.toFixed(1)}" y="${(pT - 2).toFixed(1)}" width="72" height="14" rx="3" fill="#0D141C" stroke="rgba(56,189,248,0.52)" stroke-width="0.7" />
+        <text x="${(tagX + 36).toFixed(1)}" y="${(pT + 8).toFixed(1)}" text-anchor="middle" fill="#38BDF8" font-size="9.5" font-weight="800" class="mono">NOW ${nowWp.toFixed(1)}%</text>
+      </svg>`;
+  }
+
+  function renderCompactDistSvg(container, data, isSimMode = false) {
+    const el = typeof container === "string" ? document.querySelector(container) : container;
+    if (!el) return;
+    if (!data || !data.my || !data.opp || !Array.isArray(data.my.draws) || !Array.isArray(data.opp.draws)) {
+      el.innerHTML = `<div class="muted" style="font-size:11.5px;padding:18px 6px;text-align:center;">Distribution overlap unavailable.</div>`;
+      return;
+    }
+    const allSamples = data.my.draws.concat(data.opp.draws).map(Number).filter(Number.isFinite);
+    if (allSamples.length < 4) {
+      el.innerHTML = `<div class="muted" style="font-size:11.5px;padding:18px 6px;text-align:center;">Insufficient simulation samples.</div>`;
+      return;
+    }
+    const minX = Math.floor(Math.min(...allSamples) / 10) * 10 - 5;
+    const maxX = Math.ceil(Math.max(...allSamples) / 10) * 10 + 5;
+    const cMy = computeDensityCurve(data.my.draws, minX, maxX, 76);
+    const cOpp = computeDensityCurve(data.opp.draws, minX, maxX, 76);
+    const maxY = Math.max(0.5, ...cMy.y, ...cOpp.y) * 1.12;
+    const W = 360, H = 132, pL = 14, pR = 14, pT = 18, pB = 22;
+    const sx = (v) => pL + ((v - minX) / Math.max(1, maxX - minX)) * (W - pL - pR);
+    const sy = (v) => pT + (H - pT - pB) - (v / maxY) * (H - pT - pB);
+    const makePath = (c) => {
+      const pts = c.x.map((xv, i) => `${sx(xv).toFixed(1)},${sy(c.y[i]).toFixed(1)}`);
+      return {
+        line: `M ${pts.join(" L ")}`,
+        area: `M ${sx(c.x[0]).toFixed(1)},${H - pB} L ${pts.join(" L ")} L ${sx(c.x[c.x.length - 1]).toFixed(1)},${H - pB} Z`,
+      };
+    };
+    const pMy = makePath(cMy);
+    const pOpp = makePath(cOpp);
+    const myCol = isSimMode ? "#3B82F6" : "#31CF8E";
+    const myFill = isSimMode ? "rgba(59,130,246,0.22)" : "rgba(49,207,142,0.20)";
+    const myMean = Number(data.my.mean || 0);
+    const oppMean = Number(data.opp.mean || 0);
+    const tickCount = 4;
+    const ticks = Array.from({ length: tickCount + 1 }, (_, i) => minX + (i / tickCount) * (maxX - minX));
+
+    el.innerHTML = `
+      <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;" role="img" aria-label="Score distribution overlap between your team and opponent">
+        <line x1="${pL}" x2="${W - pR}" y1="${H - pB}" y2="${H - pB}" stroke="#253445" />
+        <path d="${pOpp.area}" fill="rgba(251,113,133,0.18)" />
+        <path d="${pOpp.line}" fill="none" stroke="#FB7185" stroke-width="2" />
+        <path d="${pMy.area}" fill="${myFill}" />
+        <path d="${pMy.line}" fill="none" stroke="${myCol}" stroke-width="2.2" />
+        <line x1="${sx(oppMean).toFixed(1)}" x2="${sx(oppMean).toFixed(1)}" y1="${pT}" y2="${H - pB}" stroke="#FB7185" stroke-dasharray="3 3" stroke-width="1.2" />
+        <line x1="${sx(myMean).toFixed(1)}" x2="${sx(myMean).toFixed(1)}" y1="${pT}" y2="${H - pB}" stroke="${myCol}" stroke-dasharray="3 3" stroke-width="1.2" />
+        <text x="${Math.max(pL + 28, Math.min(W - pR - 28, sx(oppMean))).toFixed(1)}" y="${pT - 5}" text-anchor="middle" fill="#FB7185" font-size="9.5" font-weight="800" class="mono">OPP ${oppMean.toFixed(0)}</text>
+        <text x="${Math.max(pL + 28, Math.min(W - pR - 28, sx(myMean))).toFixed(1)}" y="${pT - 5}" text-anchor="middle" fill="${myCol}" font-size="9.5" font-weight="800" class="mono">YOU ${myMean.toFixed(0)}</text>
+        ${ticks.map((t) => `<text x="${sx(t).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#8FA3B8" font-size="9.5" class="mono">${t.toFixed(0)}</text>`).join("")}
+      </svg>`;
+  }
+
   global.ProCharts = {
     renderWinGauge,
+    buildStaircaseSvg,
+    renderCompactTrajectorySvg,
+    renderCompactDistSvg,
     plotMatchupDist,
     plotMultiTeamDist,
     plotWinTrajectory,

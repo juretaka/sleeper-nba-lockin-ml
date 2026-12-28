@@ -569,9 +569,12 @@ def test_web_api_endpoints_and_static_assets():
     assert client.get("/").status_code == 200
     assert "LOCK-IN PRO" in client.get("/").text
     assert client.get("/static/styles.css").status_code == 200
-    assert client.get("/static/tables.js").status_code == 200
+    r_tables = client.get("/static/tables.js")
+    assert r_tables.status_code == 200
+    assert "sleepercdn.com" not in r_tables.text
     assert client.get("/static/charts.js").status_code == 200
     assert client.get("/static/app.js").status_code == 200
+    assert client.get("/static/assets/logos/bos.png").status_code == 200
 
     # Health & Bootstrap
     r_health = client.get("/api/health")
@@ -605,6 +608,15 @@ def test_web_api_endpoints_and_static_assets():
     if m_json["my_lock_rows"]:
         assert "ev_range" in m_json["my_lock_rows"][0]
         assert "rem_schedule" in m_json["my_lock_rows"][0]
+    assert "my_court_rows" in m_json and "opp_court_rows" in m_json
+    assert "today_date" in m_json and len(str(m_json["today_date"])) == 10
+    if m_json["my_court_rows"]:
+        c0 = m_json["my_court_rows"][0]
+        assert "positions" in c0 and isinstance(c0["positions"], list)
+        assert "is_starter" in c0 and isinstance(c0["is_starter"], bool)
+        assert "is_ir" in c0 and isinstance(c0["is_ir"], bool)
+        if c0.get("rem_games_detail"):
+            assert "date" in c0["rem_games_detail"][0]
 
     r_lmu = client.get("/api/league/matchups", params={"user": user})
     assert r_lmu.status_code == 200

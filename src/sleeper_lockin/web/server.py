@@ -390,6 +390,8 @@ def _player_schedule_metrics(p: Any, is_locked: bool) -> dict[str, Any]:
         detail_list.append(
             {
                 "label": lbl,
+                "date": str(g.get("date") or ""),
+                "tipoff_utc": str(g.get("tipoff_utc") or ""),
                 "mu": round(mu, 1),
                 "q16": round(q16, 1),
                 "q84": round(q84, 1),
@@ -1001,6 +1003,76 @@ def create_app(
             pass
         return RedirectResponse(url=PLOTLY_CDN_URL, status_code=302)
 
+    @app.get("/static/assets/logos/{team}.png")
+    def serve_team_logo(team: str):
+        code = str(team or "").strip().lower()
+        if not re.fullmatch(r"[a-z]{2,4}", code):
+            raise HTTPException(status_code=404, detail="Invalid team code.")
+        logo_path = STATIC_DIR / "assets" / "logos" / f"{code}.png"
+        if logo_path.exists():
+            return FileResponse(
+                logo_path,
+                media_type="image/png",
+                headers={"Cache-Control": "public, max-age=604800, immutable"},
+            )
+        raise HTTPException(status_code=404, detail="Team logo not found.")
+
+    @app.get("/static/assets/players/{player_id}.webp")
+    def serve_player_portrait(player_id: str):
+        import io
+        import urllib.error
+        import urllib.request
+
+        pid = str(player_id or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,24}", pid):
+            raise HTTPException(status_code=404, detail="Invalid player ID.")
+        bundled = STATIC_DIR / "assets" / "players" / f"{pid}.webp"
+        if bundled.exists():
+            return FileResponse(
+                bundled,
+                media_type="image/webp",
+                headers={"Cache-Control": "public, max-age=604800, immutable"},
+            )
+        cache_dir = load_config().cache_dir / "assets" / "players"
+        cached_webp = cache_dir / f"{pid}.webp"
+        if cached_webp.exists():
+            return FileResponse(
+                cached_webp,
+                media_type="image/webp",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+        url = f"https://sleepercdn.com/content/nba/players/{pid}.jpg"
+        req = urllib.request.Request(url, headers={"User-Agent": "sleeper-nba-lockin/1.0"})
+        try:
+            with urllib.request.urlopen(req, timeout=4.0) as resp:
+                if resp.status != 200:
+                    raise HTTPException(status_code=404, detail="Portrait not found.")
+                raw = resp.read()
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, OSError):
+            raise HTTPException(status_code=404, detail="Portrait not available.")
+        try:
+            from PIL import Image
+
+            with Image.open(io.BytesIO(raw)) as im:
+                rgba = im.convert("RGBA") if im.mode != "RGBA" else im
+                buf = io.BytesIO()
+                rgba.save(buf, format="WEBP", quality=82, method=6)
+                webp_bytes = buf.getvalue()
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            cached_webp.write_bytes(webp_bytes)
+            return Response(
+                content=webp_bytes,
+                media_type="image/webp",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+        except Exception:
+            media = "image/png" if raw[:8] == b"\x89PNG\r\n\x1a\n" else "image/jpeg"
+            return Response(
+                content=raw,
+                media_type=media,
+                headers={"Cache-Control": "public, max-age=3600"},
+            )
+
     if STATIC_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -1476,19 +1548,34 @@ def create_app(
             saved_labels_map: dict[str, str],
             is_mine: bool,
             sim_mod_map: dict[str, str] | None = None,
+            include_all_roster: bool = False,
         ) -> list[dict]:
             if not res_obj:
                 return []
-            ordered_pids = list(
-                dict.fromkeys(
-                    list(res_obj["starter_ids"])
-                    + [
-                        pid
-                        for pid in res_obj["bench_ids"]
-                        if res_obj["plans"][pid].sleeper_score > 0 or bool(saved_map.get(pid) is True)
-                    ]
+            starter_set = set(res_obj["starter_ids"])
+            if include_all_roster:
+                ordered_pids = list(
+                    dict.fromkeys(
+                        list(res_obj["starter_ids"])
+                        + list(res_obj["bench_ids"])
+                        + [
+                            pid
+                            for pid in (getattr(team_obj, "reserve", None) or [])
+                            if pid in res_obj["plans"]
+                        ]
+                    )
                 )
-            )
+            else:
+                ordered_pids = list(
+                    dict.fromkeys(
+                        list(res_obj["starter_ids"])
+                        + [
+                            pid
+                            for pid in res_obj["bench_ids"]
+                            if res_obj["plans"][pid].sleeper_score > 0 or bool(saved_map.get(pid) is True)
+                        ]
+                    )
+                )
             rows_out: list[dict] = []
             for pid in ordered_pids:
                 p = res_obj["plans"][pid]
@@ -1646,6 +1733,11 @@ def create_app(
                         "avail_rate_pct": round(float(p.avail_rate) * 100.0, 0) if getattr(p, "avail_rate", None) is not None else None,
                         "next_play_prob_pct": round(float(next_g0["p_play"]) * 100.0, 0) if (next_g0 and next_g0.get("p_play") is not None) else None,
                         "early_exit_pct": round(float(p.early_exit_rate) * 100.0, 1) if getattr(p, "early_exit_rate", None) is not None else None,
+                        "positions": list(p.positions),
+                        "is_starter": bool(pid in starter_set),
+                        "is_ir": bool(p.slot == "IR" or p.sleeper_slot == "IR"),
+                        "why_html": d["why_html"] if d else "",
+                        "standalone_recommendation": d.get("standalone_recommendation") if d else None,
                     }
                 )
             return rows_out
@@ -1655,6 +1747,12 @@ def create_app(
         )
         opp_lock_rows = _build_lock_rows(
             opp_res, opp_team, opp_locks_eff, opp_slots_eff, opp_scores_eff, opp_labels_eff, is_mine=False, sim_mod_map=opp_sim_mod
+        )
+        my_court_rows = _build_lock_rows(
+            my_res, my_team, my_locks_eff, my_slots_eff, my_scores_eff, my_labels_eff, is_mine=True, sim_mod_map=my_sim_mod, include_all_roster=True
+        )
+        opp_court_rows = _build_lock_rows(
+            opp_res, opp_team, opp_locks_eff, opp_slots_eff, opp_scores_eff, opp_labels_eff, is_mine=False, sim_mod_map=opp_sim_mod, include_all_roster=True
         )
 
         lineup_out = []
@@ -1734,6 +1832,9 @@ def create_app(
                 "holistic_meta": matchup.get("holistic_meta", {}),
                 "my_lock_rows": my_lock_rows,
                 "opp_lock_rows": opp_lock_rows,
+                "my_court_rows": my_court_rows,
+                "opp_court_rows": opp_court_rows,
+                "today_date": str(pd.Timestamp.now(tz="America/New_York").date()),
                 "lineup": lineup_out,
                 "sim_config": _sim_config_payload(cfg, req.slot_sims),
             }

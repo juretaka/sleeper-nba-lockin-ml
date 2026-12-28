@@ -158,15 +158,23 @@
     return { code: raw.slice(0, 3) || "NBA", bg: "#253445", fg: "#F4F7FA" };
   }
 
+  const ASSET_BASE = global.LOCKIN_STATIC_MODE ? "./static/assets" : "/static/assets";
+
   function getTeamLogoUrl(team) {
     const canon = normalizeNbaTeamCode(team);
-    return canon ? `https://sleepercdn.com/images/team_logos/nba/${canon.toLowerCase()}.png` : "";
+    return canon ? `${ASSET_BASE}/logos/${canon.toLowerCase()}.png` : "";
   }
 
   function getPlayerPhotoUrl(playerId) {
     const id = String(playerId ?? "").trim();
     if (!/^[A-Za-z0-9_-]{1,24}$/.test(id)) return "";
-    return `https://sleepercdn.com/content/nba/players/thumb/${encodeURIComponent(id)}.jpg`;
+    return `${ASSET_BASE}/players/${encodeURIComponent(id)}.webp`;
+  }
+
+  function getPlayerPortraitUrl(playerId) {
+    const id = String(playerId ?? "").trim();
+    if (!/^[A-Za-z0-9_-]{1,24}$/.test(id)) return "";
+    return `${ASSET_BASE}/players/${encodeURIComponent(id)}.webp`;
   }
 
   function playerInitials(name) {
@@ -195,7 +203,7 @@
   }
 
   function renderPlayerAvatar(playerId, playerName, team, opts = {}) {
-    const size = [22, 28, 36].includes(Number(opts.size)) ? Number(opts.size) : 28;
+    const size = [22, 28, 36, 44, 48].includes(Number(opts.size)) ? Number(opts.size) : 28;
     const eager = Boolean(opts.eager);
     const showTeamCorner = Boolean(opts.showTeamCorner);
     const extraClass = opts.extraClass ? ` ${opts.extraClass}` : "";
@@ -216,6 +224,20 @@
     }
     const wrapCls = `player-avatar pa-${size}${photoUrl ? "" : " img-fallback"}${extraClass}`;
     return `<span class="${wrapCls}" style="--team-accent:${st.bg};--team-ink:${st.fg}"><span class="pa-initials" aria-hidden="true">${escapeHtml(initials)}</span>${imgHtml}${cornerHtml}</span>`;
+  }
+
+  function renderPlayerPortrait(playerId, playerName, team, opts = {}) {
+    const variant = ["starter", "bench", "hero"].includes(opts.variant) ? opts.variant : "starter";
+    const eager = Boolean(opts.eager);
+    const extraClass = opts.extraClass ? ` ${opts.extraClass}` : "";
+    const st = getNbaTeamStyle(team);
+    const portraitUrl = getPlayerPortraitUrl(playerId);
+    const initials = playerInitials(playerName);
+    const imgHtml = portraitUrl
+      ? `<img class="ck-portrait-img" src="${portraitUrl}" alt="${escapeHtml(playerName || "")}" loading="${eager ? "eager" : "lazy"}" decoding="async" referrerpolicy="no-referrer" onload="this.parentElement.classList.add('img-loaded')" onerror="this.parentElement.classList.add('img-fallback')" />`
+      : "";
+    const wrapCls = `ck-portrait ck-portrait-${variant}${portraitUrl ? "" : " img-fallback"}${extraClass}`;
+    return `<span class="${wrapCls}" style="--team-accent:${st.bg};--team-ink:${st.fg}"><span class="ck-portrait-fb" aria-hidden="true">${escapeHtml(initials)}</span>${imgHtml}</span>`;
   }
 
   function badgeClassFor(raw) {
@@ -1383,9 +1405,11 @@
     renderNbaBadge,
     renderTeamLogoBadge,
     renderPlayerAvatar,
+    renderPlayerPortrait,
     getNbaTeamStyle,
     normalizeNbaTeamCode,
     getTeamLogoUrl,
     getPlayerPhotoUrl,
+    getPlayerPortraitUrl,
   };
 })(window);

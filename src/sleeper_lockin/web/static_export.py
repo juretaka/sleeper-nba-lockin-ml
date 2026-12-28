@@ -55,6 +55,9 @@ def export_static_dashboard(
         src = STATIC_DIR / fname
         if src.exists():
             shutil.copy2(src, out_static / fname)
+    assets_src = STATIC_DIR / "assets"
+    if assets_src.exists():
+        shutil.copytree(assets_src, out_static / "assets", dirs_exist_ok=True)
 
     # Generate docs/index.html with relative paths and static-mode flag injected
     idx_src = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
