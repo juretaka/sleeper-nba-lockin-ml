@@ -6,8 +6,8 @@
   <title>Sleeper NBA Lock-In Pro Suite</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./static/styles.css?v=0.7.17" />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./static/styles.css?v=0.10.0" />
   <script src="./static/plotly.min.js" defer></script>
 </head>
 <body>
@@ -25,7 +25,7 @@
       </div>
 
       <nav class="nav-list" id="nav-list">
-        <button class="nav-item active" data-tab="gameday">
+        <button class="nav-item active" data-tab="gameday" aria-current="page">
           <span class="nav-ic">🎯</span>
           <span class="nav-lbl">Game-Day Center</span>
         </button>
@@ -92,33 +92,7 @@
             <select id="week-select" class="ctrl-select week-select" aria-label="Select fantasy week"></select>
             <button id="week-next-btn" class="week-step-btn" type="button" title="Next week" aria-label="Next week">›</button>
           </div>
-          <div class="popover-wrap">
-            <button id="settings-btn" class="btn btn-ghost" title="League ID & Simulation Settings" aria-label="League and Simulation Settings"><span class="btn-ic" aria-hidden="true">⚙️</span><span class="btn-lbl">Settings</span></button>
-            <div id="settings-popover" class="popover hidden">
-              <div class="popover-title">Suite Settings</div>
-              <label class="field-lbl" for="settings-sleeper-user">Find Leagues by Sleeper Username</label>
-              <div class="sleeper-lookup-row">
-                <input id="settings-sleeper-user" class="field-input" type="text" maxlength="64" placeholder="e.g. your_sleeper_handle" />
-                <button id="settings-find-leagues-btn" type="button" class="btn btn-ghost btn-sm">Find</button>
-              </div>
-              <div id="settings-leagues-status" class="field-hint hidden" role="status" aria-live="polite"></div>
-              <div id="settings-leagues-list" class="sleeper-league-list hidden"></div>
-              <label class="field-lbl" for="league-id-input">Sleeper League ID</label>
-              <input id="league-id-input" class="field-input mono" type="text" placeholder="e.g. 1411447269626003456" />
-              <label class="field-lbl" for="sim-worlds-select">Simulation Precision (Worlds)</label>
-              <select id="sim-worlds-select" class="field-input">
-                <option value="600">Fast · 600 worlds (~2s · ±2.0% SE)</option>
-                <option value="1500" selected>Balanced · 1,500 worlds (~5s · ±1.3% SE)</option>
-                <option value="3000">High · 3,000 worlds (~10s · ±0.9% SE)</option>
-                <option value="5000">Ultra · 5,000 worlds (~16s · ±0.7% SE)</option>
-                <option value="10000">Max · 10,000 worlds (~32s · ±0.5% SE)</option>
-              </select>
-              <div id="sim-worlds-est" class="field-hint"></div>
-              <div class="popover-actions">
-                <button id="apply-league-btn" class="btn btn-primary btn-sm">Apply Settings</button>
-              </div>
-            </div>
-          </div>
+          <button id="settings-btn" class="btn btn-ghost" title="League ID & Simulation Settings" aria-label="League and Simulation Settings" aria-haspopup="dialog"><span class="btn-ic" aria-hidden="true">⚙️</span><span class="btn-lbl">Settings</span></button>
           <button id="refresh-btn" class="btn btn-primary" aria-label="Refresh Data">
             <span id="refresh-spin" class="btn-ic">🔄</span>
             <span class="btn-lbl">Refresh Data</span>
@@ -145,19 +119,8 @@
         </div>
       </header>
 
-      <nav id="mobile-tab-strip" class="mobile-tab-strip" aria-label="Quick Tab Navigation">
-        <button type="button" class="mobile-tab-pill active" data-tab="gameday">🎯 Game-Day</button>
-        <button type="button" class="mobile-tab-pill" data-tab="matchups">⚔️ Matchups</button>
-        <button type="button" class="mobile-tab-pill" data-tab="guide">📖 Guide</button>
-        <button type="button" class="mobile-tab-pill" data-tab="waivers">🌊 Waivers</button>
-        <button type="button" class="mobile-tab-pill" data-tab="trade">🔁 Trade</button>
-        <button type="button" class="mobile-tab-pill" data-tab="rankings">🏆 Rankings</button>
-        <button type="button" class="mobile-tab-pill" data-tab="history">📈 History</button>
-        <button type="button" class="mobile-tab-pill" data-tab="draft">📋 Draft</button>
-        <button type="button" class="mobile-tab-pill" data-tab="backtest">🧪 Model Lab</button>
-      </nav>
-
       <div id="static-mode-banner" class="static-banner hidden" role="status" aria-live="polite"></div>
+      <div id="scout-mode-banner" class="scout-banner hidden" role="status" aria-live="polite"></div>
 
       <div id="global-progress-bar" class="action-progress hidden" role="status" aria-live="polite">
         <div class="ap-top">
@@ -194,8 +157,103 @@
         <div id="view-draft" class="tab-view"></div>
         <div id="view-backtest" class="tab-view"></div>
       </main>
+
+      <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="Primary mobile navigation">
+        <button type="button" class="mobile-bottom-item active" data-tab="gameday" aria-current="page">
+          <span class="mbn-ic" aria-hidden="true">🎯</span>
+          <span class="mbn-lbl">Game-Day</span>
+        </button>
+        <button type="button" class="mobile-bottom-item" data-tab="matchups">
+          <span class="mbn-ic" aria-hidden="true">⚔️</span>
+          <span class="mbn-lbl">Matchups</span>
+        </button>
+        <button type="button" class="mobile-bottom-item" data-tab="waivers">
+          <span class="mbn-ic" aria-hidden="true">🌊</span>
+          <span class="mbn-lbl">Waivers</span>
+        </button>
+        <button type="button" class="mobile-bottom-item" data-tab="trade">
+          <span class="mbn-ic" aria-hidden="true">🔁</span>
+          <span class="mbn-lbl">Trade</span>
+        </button>
+        <button type="button" id="mobile-more-btn" class="mobile-bottom-item" aria-haspopup="dialog" aria-expanded="false">
+          <span class="mbn-ic" aria-hidden="true">⋯</span>
+          <span class="mbn-lbl">More</span>
+        </button>
+      </nav>
     </div>
   </div>
+
+  <!-- Mobile Secondary Tools Bottom Sheet -->
+  <dialog id="mobile-more-sheet" class="more-sheet-dialog" closedby="any" aria-labelledby="more-sheet-title">
+    <div class="more-sheet-head">
+      <div>
+        <h2 id="more-sheet-title" class="more-sheet-title">More Tools &amp; League</h2>
+        <p class="more-sheet-sub">Full suite views and quick controls</p>
+      </div>
+      <button type="button" id="more-sheet-close-btn" class="icon-btn" aria-label="Close menu">✕</button>
+    </div>
+    <div class="more-sheet-grid">
+      <button type="button" class="more-sheet-tab" data-tab="guide">
+        <span class="mst-ic" aria-hidden="true">📖</span>
+        <span>Weekly Guide &amp; Slate</span>
+      </button>
+      <button type="button" class="more-sheet-tab" data-tab="rankings">
+        <span class="mst-ic" aria-hidden="true">🏆</span>
+        <span>Power Rankings</span>
+      </button>
+      <button type="button" class="more-sheet-tab" data-tab="history">
+        <span class="mst-ic" aria-hidden="true">📈</span>
+        <span>Manager History</span>
+      </button>
+      <button type="button" class="more-sheet-tab" data-tab="draft">
+        <span class="mst-ic" aria-hidden="true">📋</span>
+        <span>Draft &amp; ADP</span>
+      </button>
+      <button type="button" class="more-sheet-tab" data-tab="backtest">
+        <span class="mst-ic" aria-hidden="true">🧪</span>
+        <span>Model Lab (v6.2)</span>
+      </button>
+    </div>
+    <div class="more-sheet-actions">
+      <button type="button" id="more-sheet-settings-btn" class="btn btn-ghost btn-sm">⚙️ Settings / Switch League</button>
+      <button type="button" id="more-sheet-refresh-btn" class="btn btn-primary btn-sm">🔄 Refresh Data</button>
+    </div>
+  </dialog>
+
+  <!-- Suite Settings Dialog -->
+  <dialog id="settings-dialog" class="onboarding-dialog" closedby="any" aria-labelledby="settings-dialog-title">
+    <div class="onb-head">
+      <div>
+        <h2 id="settings-dialog-title" class="onb-title">Suite Settings</h2>
+        <p class="onb-sub">Switch Sleeper league or adjust Monte Carlo simulation precision.</p>
+      </div>
+      <button type="button" id="settings-close-btn" class="icon-btn" aria-label="Close settings">✕</button>
+    </div>
+    <div class="onb-body">
+      <label class="field-lbl" for="settings-sleeper-user">Find Leagues by Sleeper Username</label>
+      <div class="sleeper-lookup-row">
+        <input id="settings-sleeper-user" class="field-input" type="text" maxlength="64" placeholder="e.g. your_sleeper_handle" />
+        <button id="settings-find-leagues-btn" type="button" class="btn btn-ghost btn-sm">Find</button>
+      </div>
+      <div id="settings-leagues-status" class="field-hint hidden" role="status" aria-live="polite"></div>
+      <div id="settings-leagues-list" class="sleeper-league-list hidden"></div>
+      <label class="field-lbl" for="league-id-input">Sleeper League ID</label>
+      <input id="league-id-input" class="field-input mono" type="text" placeholder="e.g. 1411447269626003456" />
+      <label class="field-lbl" for="sim-worlds-select">Simulation Precision (Worlds)</label>
+      <select id="sim-worlds-select" class="field-input">
+        <option value="600">Fast · 600 worlds (~2s · ±2.0% SE)</option>
+        <option value="1500" selected>Balanced · 1,500 worlds (~5s · ±1.3% SE)</option>
+        <option value="3000">High · 3,000 worlds (~10s · ±0.9% SE)</option>
+        <option value="5000">Ultra · 5,000 worlds (~16s · ±0.7% SE)</option>
+        <option value="10000">Max · 10,000 worlds (~32s · ±0.5% SE)</option>
+      </select>
+      <div id="sim-worlds-est" class="field-hint"></div>
+    </div>
+    <form method="dialog" class="onb-foot">
+      <button type="submit" value="cancel" class="btn btn-ghost btn-sm">Cancel</button>
+      <button type="button" id="apply-league-btn" class="btn btn-primary btn-sm">Apply Settings</button>
+    </form>
+  </dialog>
 
   <!-- First-Sign-In / League Switcher Modal -->
   <dialog id="onboarding-dialog" class="onboarding-dialog" closedby="any" aria-labelledby="onboarding-title">
@@ -232,9 +290,9 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script>window.LOCKIN_STATIC_MODE = true;</script>
-  <script src="./static/tables.js?v=0.7.17" defer></script>
-  <script src="./static/charts.js?v=0.7.17" defer></script>
-  <script src="./static/auth.js?v=0.7.17" defer></script>
-  <script src="./static/app.js?v=0.7.17" defer></script>
+  <script src="./static/tables.js?v=0.10.0" defer></script>
+  <script src="./static/charts.js?v=0.10.0" defer></script>
+  <script src="./static/auth.js?v=0.10.0" defer></script>
+  <script src="./static/app.js?v=0.10.0" defer></script>
 </body>
 </html>

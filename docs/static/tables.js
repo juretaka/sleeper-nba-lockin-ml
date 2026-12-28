@@ -89,10 +89,139 @@
     return String(val);
   }
 
+  const NBA_TEAM_COLORS = {
+    ATL: ["#C8102E", "#FFFFFF"],
+    BOS: ["#007A33", "#FFFFFF"],
+    BKN: ["#111827", "#FFFFFF"],
+    BRK: ["#111827", "#FFFFFF"],
+    CHA: ["#00788C", "#FFFFFF"],
+    CHO: ["#00788C", "#FFFFFF"],
+    CHI: ["#CE1141", "#FFFFFF"],
+    CLE: ["#860038", "#FFFFFF"],
+    DAL: ["#00538C", "#FFFFFF"],
+    DEN: ["#FEC524", "#0E2240"],
+    DET: ["#C8102E", "#FFFFFF"],
+    GS:  ["#1D428A", "#FFFFFF"],
+    GSW: ["#1D428A", "#FFFFFF"],
+    HOU: ["#CE1141", "#FFFFFF"],
+    IND: ["#FDBB30", "#002D62"],
+    LAC: ["#C8102E", "#FFFFFF"],
+    LAL: ["#FDB927", "#111827"],
+    MEM: ["#5D76A9", "#FFFFFF"],
+    MIA: ["#98002E", "#FFFFFF"],
+    MIL: ["#00471B", "#FFFFFF"],
+    MIN: ["#0C2340", "#FFFFFF"],
+    NO:  ["#0C2340", "#FFFFFF"],
+    NOP: ["#0C2340", "#FFFFFF"],
+    NY:  ["#006BB6", "#FFFFFF"],
+    NYK: ["#006BB6", "#FFFFFF"],
+    OKC: ["#007AC1", "#FFFFFF"],
+    ORL: ["#0077C0", "#FFFFFF"],
+    PHI: ["#006BB6", "#FFFFFF"],
+    PHO: ["#C2410C", "#FFFFFF"],
+    PHX: ["#C2410C", "#FFFFFF"],
+    POR: ["#C81E2B", "#FFFFFF"],
+    SA:  ["#1F2937", "#FFFFFF"],
+    SAS: ["#1F2937", "#FFFFFF"],
+    SAC: ["#5A2D81", "#FFFFFF"],
+    TOR: ["#CE1141", "#FFFFFF"],
+    UTA: ["#002B5C", "#FFFFFF"],
+    UTAH:["#002B5C", "#FFFFFF"],
+    WAS: ["#002B5C", "#FFFFFF"],
+    WSH: ["#002B5C", "#FFFFFF"],
+  };
+
+  const NBA_TEAM_ALIAS = {
+    GS: "GSW",
+    NO: "NOP",
+    NY: "NYK",
+    SA: "SAS",
+    UTAH: "UTA",
+    WSH: "WAS",
+    PHO: "PHX",
+    BRK: "BKN",
+    CHO: "CHA",
+  };
+
+  function normalizeNbaTeamCode(team) {
+    const raw = String(team || "").trim().toUpperCase();
+    if (!raw) return "";
+    const canon = NBA_TEAM_ALIAS[raw] || raw;
+    return NBA_TEAM_COLORS[canon] ? canon : "";
+  }
+
+  function getNbaTeamStyle(team) {
+    const raw = String(team || "").trim().toUpperCase();
+    const canon = NBA_TEAM_ALIAS[raw] || raw;
+    const pair = NBA_TEAM_COLORS[canon] || NBA_TEAM_COLORS[raw];
+    if (pair) return { code: canon, bg: pair[0], fg: pair[1] };
+    return { code: raw.slice(0, 3) || "NBA", bg: "#253445", fg: "#F4F7FA" };
+  }
+
+  function getTeamLogoUrl(team) {
+    const canon = normalizeNbaTeamCode(team);
+    return canon ? `https://sleepercdn.com/images/team_logos/nba/${canon.toLowerCase()}.png` : "";
+  }
+
+  function getPlayerPhotoUrl(playerId) {
+    const id = String(playerId ?? "").trim();
+    if (!/^[A-Za-z0-9_-]{1,24}$/.test(id)) return "";
+    return `https://sleepercdn.com/content/nba/players/thumb/${encodeURIComponent(id)}.jpg`;
+  }
+
+  function playerInitials(name) {
+    const parts = String(name || "")
+      .trim()
+      .split(/\s+/)
+      .filter((p) => p && !/^(jr\.?|sr\.?|ii|iii|iv|v)$/i.test(p));
+    if (!parts.length) return "?";
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
+
+  function renderTeamLogoBadge(team, extraClass = "") {
+    if (!team) return "";
+    const st = getNbaTeamStyle(team);
+    const logoUrl = getTeamLogoUrl(team);
+    const cls = extraClass ? `nba-logo-badge ${extraClass}` : "nba-logo-badge";
+    if (!logoUrl) {
+      return `<span class="${cls} img-fallback" style="background:${st.bg};color:${st.fg}" title="${escapeHtml(st.code)}"><span class="nba-logo-code">${escapeHtml(st.code)}</span></span>`;
+    }
+    return `<span class="${cls}" style="--team-accent:${st.bg};--team-ink:${st.fg}" title="${escapeHtml(st.code)}"><img class="nba-logo-img" src="${logoUrl}" alt="" width="15" height="15" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.parentElement.classList.add('img-fallback')" /><span class="nba-logo-code">${escapeHtml(st.code)}</span></span>`;
+  }
+
+  function renderNbaBadge(team, extraClass = "") {
+    return renderTeamLogoBadge(team, extraClass);
+  }
+
+  function renderPlayerAvatar(playerId, playerName, team, opts = {}) {
+    const size = [22, 28, 36].includes(Number(opts.size)) ? Number(opts.size) : 28;
+    const eager = Boolean(opts.eager);
+    const showTeamCorner = Boolean(opts.showTeamCorner);
+    const extraClass = opts.extraClass ? ` ${opts.extraClass}` : "";
+    const st = getNbaTeamStyle(team);
+    const photoUrl = getPlayerPhotoUrl(playerId);
+    const initials = playerInitials(playerName);
+    const loadAttrs = eager ? "" : ' loading="lazy"';
+    const imgHtml = photoUrl
+      ? `<img class="pa-img" src="${photoUrl}" alt="${escapeHtml(playerName || "")}" width="${size}" height="${size}"${loadAttrs} decoding="async" referrerpolicy="no-referrer" onload="this.parentElement.classList.add('img-loaded')" onerror="this.parentElement.classList.add('img-fallback')" />`
+      : "";
+    let cornerHtml = "";
+    if (showTeamCorner && team) {
+      const logoUrl = getTeamLogoUrl(team);
+      const cornerImg = logoUrl
+        ? `<img class="pa-team-logo" src="${logoUrl}" alt="${escapeHtml(st.code)}" width="13" height="13"${loadAttrs} decoding="async" referrerpolicy="no-referrer" onerror="this.parentElement.classList.add('img-fallback')" />`
+        : "";
+      cornerHtml = `<span class="pa-team-corner${logoUrl ? "" : " img-fallback"}" style="--team-accent:${st.bg};--team-ink:${st.fg}" title="${escapeHtml(st.code)}">${cornerImg}<span class="pa-team-txt">${escapeHtml(st.code)}</span></span>`;
+    }
+    const wrapCls = `player-avatar pa-${size}${photoUrl ? "" : " img-fallback"}${extraClass}`;
+    return `<span class="${wrapCls}" style="--team-accent:${st.bg};--team-ink:${st.fg}"><span class="pa-initials" aria-hidden="true">${escapeHtml(initials)}</span>${imgHtml}${cornerHtml}</span>`;
+  }
+
   function badgeClassFor(raw) {
     const t = String(raw || "").trim().toUpperCase();
     if (!t || t === "—" || t === "-") return "badge-slate";
-    if (t === "SIM" || t === "SIM UNLOCK" || t.startsWith("SIM ")) return "badge-violet";
+    if (t === "SIM" || t === "SIM UNLOCK" || t.startsWith("SIM ")) return "badge-sim";
     if (
       t.includes("LOCK") && !t.includes("PASS") ||
       t === "SAVED" ||
@@ -130,10 +259,10 @@
       const maxAbs = stats.maxAbs || 0;
       if (maxAbs <= 1e-9 || Math.abs(n) <= 1e-9) return "";
       const t = Math.min(1, Math.abs(n) / maxAbs);
-      const alpha = 0.08 + 0.28 * Math.pow(t, 0.85);
+      const alpha = 0.10 + 0.28 * Math.pow(t, 0.85);
       return n > 0
-        ? `background: rgba(16, 185, 129, ${alpha.toFixed(3)}); color: #ECFDF5;`
-        : `background: rgba(244, 63, 94, ${alpha.toFixed(3)}); color: #FFF1F2;`;
+        ? `background: rgba(49, 207, 142, ${alpha.toFixed(3)}); color: #F4FBF8;`
+        : `background: rgba(251, 113, 133, ${alpha.toFixed(3)}); color: #FFF1F2;`;
     }
     if (mode === "seq" || mode === "rev") {
       const span = (stats.max - stats.min);
@@ -144,25 +273,25 @@
       if (t < 0.08) return "";
       if (t < 0.5) {
         const u = t / 0.5;
-        const alpha = 0.06 + 0.14 * u;
-        return `background: rgba(56, 189, 248, ${alpha.toFixed(3)}); color: #F1F5F9;`;
+        const alpha = 0.08 + 0.14 * u;
+        return `background: rgba(56, 189, 248, ${alpha.toFixed(3)}); color: #F4F7FA;`;
       }
       const u = (t - 0.5) / 0.5;
-      const alpha = 0.20 + 0.16 * u;
-      const r = Math.round(56 * (1 - u) + 16 * u);
-      const g = Math.round(189 * (1 - u) + 185 * u);
-      const b = Math.round(248 * (1 - u) + 129 * u);
+      const alpha = 0.20 + 0.18 * u;
+      const r = Math.round(56 * (1 - u) + 49 * u);
+      const g = Math.round(189 * (1 - u) + 207 * u);
+      const b = Math.round(248 * (1 - u) + 142 * u);
       return `background: rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)}); color: #F8FAFC;`;
     }
     return "";
   }
 
   function computeSmartWidths(cols, rows, availPx) {
-    const headerFont = "700 11px Inter, sans-serif";
-    const numFont = "500 12.2px 'JetBrains Mono', monospace";
-    const subFont = "500 10.5px 'JetBrains Mono', monospace";
-    const textFont = "500 12.5px Inter, sans-serif";
-    const badgeFont = "700 11px Inter, sans-serif";
+    const headerFont = "700 12px 'DM Sans', system-ui, sans-serif";
+    const numFont = "500 12.5px 'JetBrains Mono', monospace";
+    const subFont = "500 11.5px 'JetBrains Mono', monospace";
+    const textFont = "500 13px 'DM Sans', system-ui, sans-serif";
+    const badgeFont = "700 11.5px 'DM Sans', system-ui, sans-serif";
     const sampleRows = rows.slice(0, 45);
 
     const specs = cols.map((col) => {
@@ -258,16 +387,20 @@
         };
       }
       if (col.type === "player" || col.pinned) {
+        const hasAvatars = sampleRows.some((r) => r && r.player_id);
         if (availPx > 0 && availPx < 560) {
-          return { min: 110, ideal: 122, max: 138, flex: 0.3 };
+          return hasAvatars
+            ? { min: 158, ideal: 172, max: 190, flex: 0.4 }
+            : { min: 110, ideal: 122, max: 138, flex: 0.3 };
         }
-        const measured = Math.ceil(Math.max(hdrW, maxValW + 26));
-        const min = col.minWidth || 148;
-        const max = col.maxWidth || 300;
+        const pad = hasAvatars ? 112 : 26;
+        const measured = Math.ceil(Math.max(hdrW, maxValW + pad));
+        const min = col.minWidth || (hasAvatars ? 218 : 148);
+        const max = col.maxWidth || (hasAvatars ? 340 : 300);
         const ideal = col.idealWidth
           ? Math.max(min, Math.min(col.idealWidth, Math.max(min, measured)))
-          : Math.max(min, Math.min(230, measured));
-        return { min, ideal, max, flex: col.flex ?? 0.9 };
+          : Math.max(min, Math.min(hasAvatars ? 280 : 230, measured));
+        return { min, ideal, max, flex: col.flex ?? 1.05 };
       }
       if (col.type === "schedule") {
         return {
@@ -754,7 +887,9 @@
       const showInj = injRaw && injRaw.toLowerCase() !== "healthy";
       const injCls = /out|ir|sus/i.test(injRaw) ? "inj-pill out" : "inj-pill";
       const injHtml = showInj ? `<span class="${injCls}">${escapeHtml(injRaw)}</span>` : "";
-      const mainHtml = `${escapeHtml(nameTxt)}${teamTxt ? `<span class="team-tag">${escapeHtml(teamTxt)}</span>` : ""}${injHtml}`;
+      const avatarHtml = row.player_id ? renderPlayerAvatar(row.player_id, nameTxt, teamTxt, { size: 28 }) : "";
+      const teamBadgeHtml = teamTxt ? renderTeamLogoBadge(teamTxt) : "";
+      const mainHtml = `${avatarHtml}<span class="st-player-name">${escapeHtml(nameTxt)}</span>${teamBadgeHtml}${injHtml}`;
       if (!includeSub || (!col.slotTagKey && !col.subBadgeKey)) {
         return mainHtml;
       }
@@ -764,6 +899,30 @@
       if (slotTxt) subParts.push(`<span class="st-slot-pill">${escapeHtml(slotTxt)}</span>`);
       if (subBadgeTxt) subParts.push(`<span class="badge st-badge-xs ${badgeClassFor(subBadgeTxt)}">${escapeHtml(subBadgeTxt)}</span>`);
       return `<div class="st-player-main">${mainHtml}</div>${subParts.length ? `<div class="st-player-sub">${subParts.join("")}</div>` : ""}`;
+    }
+
+    function _buildActionBtn(row, col) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const lbl = typeof col.actionLabel === "function" ? col.actionLabel(row) : (col.actionLabel || col.label || "Action");
+      const disabled = typeof col.actionDisabledFn === "function" ? Boolean(col.actionDisabledFn(row)) : Boolean(col.disabledAll);
+      if (lbl === "" || lbl == null) {
+        const blank = document.createElement("span");
+        blank.className = "muted";
+        blank.textContent = "—";
+        return blank;
+      }
+      const cls = typeof col.actionClass === "function" ? (col.actionClass(row) || "") : (col.actionClass || "btn-ghost");
+      btn.className = `btn btn-xs st-action-btn ${cls}`.trim();
+      btn.textContent = String(lbl);
+      btn.disabled = disabled;
+      if (typeof col.onAction === "function") {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          col.onAction(row, btn);
+        });
+      }
+      return btn;
     }
 
     function _resolveViewMode() {
@@ -811,6 +970,7 @@
         }
         if (state.search) {
           const hay = activeCols
+            .filter((c) => c.type !== "action")
             .map((c) => `${r[c.key] ?? ""} ${c.teamKey ? (r[c.teamKey] ?? "") : ""} ${c.subBadgeKey ? (r[c.subBadgeKey] ?? "") : ""} ${c.slotTagKey ? (r[c.slotTagKey] ?? "") : ""}`)
             .join(" ")
             .toLowerCase();
@@ -939,6 +1099,8 @@
                 val.appendChild(_buildBadge(row, col));
               } else if (col.type === "schedule") {
                 val.appendChild(_buildSchedule(row, col));
+              } else if (col.type === "action") {
+                val.appendChild(_buildActionBtn(row, col));
               } else {
                 val.textContent = formatCellValue(row[col.key], col, row);
               }
@@ -979,7 +1141,7 @@
       activeCols.forEach((col, colIdx) => {
         const th = document.createElement("th");
         const isNum = col.type === "num" || col.type === "pct" || col.type === "bar" || col.type === "rank";
-        th.className = `st-th${isNum ? " align-right" : (col.type === "checkbox" || col.type === "badge" || col.type === "select" ? " align-center" : "")}${col.type === "checkbox" ? " check-cell" : ""}${col.type === "lock_controls" ? " lock-ctrls-cell" : ""}${col.pinned ? " st-pinned" : ""}`;
+        th.className = `st-th${isNum ? " align-right" : (col.type === "checkbox" || col.type === "badge" || col.type === "select" || col.type === "action" ? " align-center" : "")}${col.type === "checkbox" ? " check-cell" : ""}${col.type === "lock_controls" ? " lock-ctrls-cell" : ""}${col.pinned ? " st-pinned" : ""}`;
         const inner = document.createElement("span");
         inner.className = "st-th-inner";
         const lbl = document.createElement("span");
@@ -987,7 +1149,7 @@
         lbl.textContent = col.label;
         inner.appendChild(lbl);
 
-        if (col.sortable !== false && col.type !== "checkbox" && col.type !== "lock_controls") {
+        if (col.sortable !== false && col.type !== "checkbox" && col.type !== "lock_controls" && col.type !== "action") {
           const arrow = document.createElement("span");
           arrow.className = "st-sort-arrow";
           if (state.sortKey === col.key) arrow.textContent = state.sortAsc ? "▲" : "▼";
@@ -1065,7 +1227,7 @@
             const td = document.createElement("td");
             const raw = row[col.key];
             const isNum = col.type === "num" || col.type === "pct" || col.type === "bar" || col.type === "rank";
-            td.className = `st-td${isNum ? " num" : ""}${col.type === "checkbox" || col.type === "badge" || col.type === "select" ? " center" : ""}${col.type === "checkbox" ? " check-cell" : ""}${col.type === "badge" ? " badge-cell" : ""}${col.type === "lock_controls" ? " lock-ctrls-cell" : ""}${col.type === "code" ? " code" : ""}${col.type === "player" ? " player-cell" : ""}${col.type === "schedule" ? " sched-cell" : ""}${col.pinned ? " st-pinned" : ""}`;
+            td.className = `st-td${isNum ? " num" : ""}${col.type === "checkbox" || col.type === "badge" || col.type === "select" || col.type === "action" ? " center" : ""}${col.type === "checkbox" ? " check-cell" : ""}${col.type === "badge" ? " badge-cell" : ""}${col.type === "action" ? " action-cell" : ""}${col.type === "lock_controls" ? " lock-ctrls-cell" : ""}${col.type === "code" ? " code" : ""}${col.type === "player" ? " player-cell" : ""}${col.type === "schedule" ? " sched-cell" : ""}${col.pinned ? " st-pinned" : ""}`;
 
             if (col.grad && raw !== null && raw !== undefined) {
               const css = computeGradientCss(raw, statsMap[col.key] || {}, col.grad);
@@ -1080,6 +1242,8 @@
               td.appendChild(_buildLockControls(row, col));
             } else if (col.type === "badge") {
               td.appendChild(_buildBadge(row, col));
+            } else if (col.type === "action") {
+              td.appendChild(_buildActionBtn(row, col));
             } else if (col.type === "bar") {
               const n = Number(raw);
               const stMax = col.barMax || Math.max(1, statsMap[col.key]?.max || 100);
@@ -1152,5 +1316,12 @@
     render: renderSmartTable,
     escapeHtml,
     badgeClassFor,
+    renderNbaBadge,
+    renderTeamLogoBadge,
+    renderPlayerAvatar,
+    getNbaTeamStyle,
+    normalizeNbaTeamCode,
+    getTeamLogoUrl,
+    getPlayerPhotoUrl,
   };
 })(window);
