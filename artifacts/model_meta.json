@@ -1,14 +1,14 @@
 {
   "version": "v6.2",
-  "trained_at_utc": "2026-12-25T00:24:52.631614+00:00",
-  "n_training_rows": 34439,
+  "trained_at_utc": "2026-12-28T21:52:37.303561+00:00",
+  "n_training_rows": 34984,
   "n_features": 41,
   "seasons": [
     2025,
     2026
   ],
   "date_min": "2025-10-24",
-  "date_max": "2026-12-23",
+  "date_max": "2026-12-27",
   "features": [
     "season_avg_fpts",
     "star_hinge_24",
@@ -53,108 +53,108 @@
     "stocks_pm_10g"
   ],
   "tier_scales": {
-    "0": 1.0464,
-    "1": 1.0138,
-    "2": 1.0406,
-    "3": 1.1152
+    "0": 1.0453,
+    "1": 1.0218,
+    "2": 1.0605,
+    "3": 1.1539
   },
   "feature_importance": [
     {
       "feature": "games_played_prior",
-      "ridge_abs_beta": 0.4139,
-      "ridge_beta": 0.4139
-    },
-    {
-      "feature": "opp_def_x_base",
-      "ridge_abs_beta": 0.3366,
-      "ridge_beta": 0.3366
+      "ridge_abs_beta": 0.3904,
+      "ridge_beta": 0.3904
     },
     {
       "feature": "team_min_vacuum",
-      "ridge_abs_beta": 0.3232,
-      "ridge_beta": 0.3232
+      "ridge_abs_beta": 0.3646,
+      "ridge_beta": 0.3646
     },
     {
-      "feature": "years_exp",
-      "ridge_abs_beta": 0.2822,
-      "ridge_beta": 0.2822
-    },
-    {
-      "feature": "player_age",
-      "ridge_abs_beta": 0.2807,
-      "ridge_beta": -0.2807
-    },
-    {
-      "feature": "fpts_cv_10g",
-      "ridge_abs_beta": 0.2723,
-      "ridge_beta": 0.2723
-    },
-    {
-      "feature": "player_height_in",
-      "ridge_abs_beta": 0.2672,
-      "ridge_beta": 0.2672
-    },
-    {
-      "feature": "teammate_fpts_vacuum",
-      "ridge_abs_beta": 0.2637,
-      "ridge_beta": 0.2637
-    },
-    {
-      "feature": "opp_def_mult",
-      "ridge_abs_beta": 0.2447,
-      "ridge_beta": 0.2447
-    },
-    {
-      "feature": "usage_rate_ewma_5g",
-      "ridge_abs_beta": 0.2388,
-      "ridge_beta": 0.2388
-    },
-    {
-      "feature": "opp_pace_ewma",
-      "ridge_abs_beta": 0.2121,
-      "ridge_beta": 0.2121
+      "feature": "opp_def_x_base",
+      "ridge_abs_beta": 0.3415,
+      "ridge_beta": 0.3415
     },
     {
       "feature": "three_pt_rate_10g",
-      "ridge_abs_beta": 0.2034,
-      "ridge_beta": -0.2034
+      "ridge_abs_beta": 0.3036,
+      "ridge_beta": -0.3036
     },
     {
-      "feature": "rolling_std_10g",
-      "ridge_abs_beta": 0.187,
-      "ridge_beta": -0.187
+      "feature": "teammate_fpts_vacuum",
+      "ridge_abs_beta": 0.2652,
+      "ridge_beta": 0.2652
     },
     {
-      "feature": "fpm_ewma_5g",
-      "ridge_abs_beta": 0.1586,
-      "ridge_beta": -0.1586
+      "feature": "opp_def_mult",
+      "ridge_abs_beta": 0.2461,
+      "ridge_beta": 0.2461
+    },
+    {
+      "feature": "fpts_cv_10g",
+      "ridge_abs_beta": 0.2226,
+      "ridge_beta": 0.2226
+    },
+    {
+      "feature": "opp_pace_ewma",
+      "ridge_abs_beta": 0.2158,
+      "ridge_beta": 0.2158
     },
     {
       "feature": "starter_rate_5g",
-      "ridge_abs_beta": 0.1567,
-      "ridge_beta": 0.1567
+      "ridge_abs_beta": 0.1883,
+      "ridge_beta": 0.1883
+    },
+    {
+      "feature": "minutes_trend",
+      "ridge_abs_beta": 0.1614,
+      "ridge_beta": 0.1614
+    },
+    {
+      "feature": "usage_rate_ewma_5g",
+      "ridge_abs_beta": 0.1578,
+      "ridge_beta": 0.1578
+    },
+    {
+      "feature": "rolling_std_10g",
+      "ridge_abs_beta": 0.1332,
+      "ridge_beta": -0.1332
+    },
+    {
+      "feature": "opp_rim_protector_out",
+      "ridge_abs_beta": 0.116,
+      "ridge_beta": 0.116
+    },
+    {
+      "feature": "ewma_5g_fpts",
+      "ridge_abs_beta": 0.1062,
+      "ridge_beta": 0.1062
+    },
+    {
+      "feature": "is_home",
+      "ridge_abs_beta": 0.0922,
+      "ridge_beta": 0.0922
     }
   ],
   "minutes_feature_importance": [
     {
       "feature": "minutes_ewma_10g",
-      "ridge_abs_beta": 2.9202,
-      "ridge_beta": 2.9202
+      "ridge_abs_beta": 2.927,
+      "ridge_beta": 2.927
     },
     {
       "feature": "minutes_ewma_3g",
-      "ridge_abs_beta": 2.8073,
-      "ridge_beta": 2.8073
+      "ridge_abs_beta": 2.812,
+      "ridge_beta": 2.812
     },
     {
       "feature": "minutes_season_avg",
-      "ridge_abs_beta": 1.3821,
-      "ridge_beta": 1.3821
+      "ridge_abs_beta": 1.3808,
+      "ridge_beta": 1.3808
     },
     {
       "feature": "team_min_vacuum",
-      "ridge_abs_beta": 1.0633,
-      "ridge_beta": 1.0633
+      "ridge_abs_beta": 1.0679,
+      "ridge_beta": 1.0679
     },
     {
       "feature": "season_avg_fpts",
@@ -163,38 +163,38 @@
     },
     {
       "feature": "starter_rate_5g",
-      "ridge_abs_beta": 0.6267,
-      "ridge_beta": 0.6267
+      "ridge_abs_beta": 0.6247,
+      "ridge_beta": 0.6247
     },
     {
       "feature": "same_pos_min_vacuum",
-      "ridge_abs_beta": 0.5612,
-      "ridge_beta": 0.5612
+      "ridge_abs_beta": 0.5537,
+      "ridge_beta": 0.5537
     },
     {
       "feature": "teammate_fpts_vacuum",
-      "ridge_abs_beta": 0.3068,
-      "ridge_beta": 0.3068
+      "ridge_abs_beta": 0.3087,
+      "ridge_beta": 0.3087
     },
     {
       "feature": "player_games_missed_prior",
-      "ridge_abs_beta": 0.3019,
-      "ridge_beta": -0.3019
-    },
-    {
-      "feature": "is_injury_return",
-      "ridge_abs_beta": 0.2438,
-      "ridge_beta": -0.2438
+      "ridge_abs_beta": 0.3051,
+      "ridge_beta": -0.3051
     },
     {
       "feature": "games_played_prior",
-      "ridge_abs_beta": 0.2421,
-      "ridge_beta": -0.2421
+      "ridge_abs_beta": 0.2432,
+      "ridge_beta": -0.2432
+    },
+    {
+      "feature": "is_injury_return",
+      "ridge_abs_beta": 0.2396,
+      "ridge_beta": -0.2396
     },
     {
       "feature": "minutes_trend",
-      "ridge_abs_beta": 0.1525,
-      "ridge_beta": 0.1525
+      "ridge_abs_beta": 0.1427,
+      "ridge_beta": 0.1427
     }
   ]
 }
