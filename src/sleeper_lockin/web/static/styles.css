@@ -6734,3 +6734,298 @@ button.gd-court-cell:focus-visible {
   .ck-chart-toolbar-hint { display: none; }
   .ck-zoom-btn { padding: 5px 10px; font-size: 11.5px; }
 }
+
+/* =====================================================================
+   Scroll-Compacting Sticky Scoreboard Dock (v0.11.2)
+   ===================================================================== */
+html {
+  scroll-padding-top: calc(var(--sb-sticky-top, 54px) + 64px);
+}
+
+body.tab-gameday #top-win-pill {
+  display: none;
+}
+
+.gd-scoreboard-band {
+  position: relative;
+  transition: background-color 160ms ease-out, opacity 150ms ease-out;
+}
+
+.gd-sb-trigger {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 52px;
+  height: 1px;
+  pointer-events: none;
+}
+
+#view-gameday.sb-docked .gd-scoreboard-band {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@supports ((animation-timeline: view()) and (animation-range: 0% 100%)) {
+  @media (prefers-reduced-motion: no-preference) {
+    .gd-scoreboard-band {
+      view-timeline-name: --gd-sb-exit;
+      view-timeline-axis: block;
+    }
+    @keyframes gdSbScrollFade {
+      from {
+        opacity: 1;
+        transform: translateY(0);
+      }
+      to {
+        opacity: 0.28;
+        transform: translateY(-6px);
+      }
+    }
+    .gd-scoreboard-band .gd-sb-top,
+    .gd-scoreboard-band .gd-sb-scores {
+      animation: gdSbScrollFade linear both;
+      animation-timeline: --gd-sb-exit;
+      animation-range: exit 0% exit 65%;
+    }
+  }
+}
+
+.gd-sb-dock-anchor {
+  position: sticky;
+  top: var(--sb-sticky-top, 54px);
+  z-index: 26;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.gd-sb-compact-bar {
+  background: rgba(12, 59, 84, 0.94);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-top: none;
+  border-radius: 0 0 10px 10px;
+  padding: 7px 14px 8px;
+  box-shadow: 0 10px 26px rgba(3, 8, 16, 0.52);
+  color: #FFFFFF;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-10px) scaleY(0.96);
+  transform-origin: top center;
+  pointer-events: none;
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 180ms;
+}
+
+.gd-sb-compact-bar.is-sim {
+  background: rgba(28, 72, 153, 0.94);
+  border-color: rgba(96, 165, 250, 0.42);
+}
+
+#view-gameday.sb-docked .gd-sb-compact-bar {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0) scaleY(1);
+  pointer-events: auto;
+  cursor: pointer;
+  transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
+}
+
+.gd-sbc-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+
+.gd-sbc-team {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.gd-sbc-team.right {
+  justify-content: flex-end;
+}
+
+.gd-sbc-pts-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.gd-sbc-name {
+  font-size: 12px;
+  font-weight: 700;
+  color: #DCEEF8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 150px;
+}
+
+.gd-sbc-pts {
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 800;
+  line-height: 1;
+  color: #FFFFFF;
+  flex-shrink: 0;
+}
+
+.gd-sbc-center {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.gd-sbc-mode {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.2);
+  color: #FFFFFF;
+  align-self: center;
+}
+
+.gd-sbc-win {
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 800;
+  line-height: 0.98;
+  color: #FFFFFF;
+  letter-spacing: -0.01em;
+}
+
+.gd-sbc-margin {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #BAE6FD;
+}
+
+.gd-sbc-range {
+  font-size: 11px;
+  color: rgba(220, 238, 248, 0.8);
+}
+
+.gd-sbc-top-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin-left: 2px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  background: rgba(0, 0, 0, 0.22);
+  color: #DCEEF8;
+  cursor: pointer;
+  flex-shrink: 0;
+  align-self: center;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.gd-sbc-top-btn:hover {
+  background: rgba(0, 0, 0, 0.42);
+  color: #FFFFFF;
+}
+
+.gd-sbc-top-btn:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+
+.gd-sbc-bar {
+  height: 7px;
+  margin-top: 5px;
+}
+
+.gd-sbc-bar .gd-sb-bar-needle {
+  top: -2px;
+  bottom: -2px;
+}
+
+.ck-inspector-col {
+  transition: top 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+#view-gameday.sb-docked .ck-inspector-col {
+  top: calc(var(--sb-sticky-top, 54px) + var(--sb-compact-h, 56px) + 12px);
+}
+
+@media (max-width: 768px) {
+  .gd-sb-dock-anchor {
+    top: 0;
+    margin: 0 -12px;
+  }
+  .gd-sb-compact-bar {
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+    padding: max(6px, env(safe-area-inset-top, 6px)) 12px 7px;
+  }
+}
+
+@media (max-width: 600px) {
+  .gd-sbc-range {
+    display: none;
+  }
+  .gd-sbc-row {
+    gap: 6px;
+  }
+  .gd-sbc-team {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 1px;
+  }
+  .gd-sbc-team.right {
+    flex-direction: column-reverse;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 1px;
+  }
+  .gd-sbc-name {
+    max-width: 100%;
+    font-size: 10.5px;
+    line-height: 1.1;
+  }
+  .gd-sbc-pts {
+    font-size: 17px;
+    line-height: 1.02;
+  }
+  .gd-sbc-win {
+    font-size: 21px;
+  }
+  .gd-sbc-margin {
+    font-size: 11px;
+  }
+  .gd-sbc-top-btn {
+    width: 22px;
+    height: 22px;
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gd-sb-compact-bar,
+  .gd-scoreboard-band,
+  .ck-inspector-col {
+    transition: none;
+  }
+  .gd-sb-compact-bar,
+  #view-gameday.sb-docked .gd-sb-compact-bar {
+    transform: none;
+  }
+}
+

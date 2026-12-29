@@ -4344,6 +4344,84 @@
       </div>`;
   }
 
+  function _syncStickyTopbarVar() {
+    const tb = document.querySelector(".topbar");
+    let stickyTop = 0;
+    if (tb && getComputedStyle(tb).position === "sticky") {
+      stickyTop = Math.round(tb.getBoundingClientRect().height);
+    }
+    document.documentElement.style.setProperty("--sb-sticky-top", `${stickyTop}px`);
+    if (state._lastStickyTop !== stickyTop) {
+      state._lastStickyTop = stickyTop;
+      const view = document.getElementById("view-gameday");
+      if (view && view.querySelector(".gd-sb-trigger")) {
+        _wireScoreboardScrollDock();
+      }
+    }
+  }
+
+  function _wireScoreboardScrollDock() {
+    if (state._gdSbObserver) {
+      try { state._gdSbObserver.disconnect(); } catch (_) {}
+      state._gdSbObserver = null;
+    }
+    const view = document.getElementById("view-gameday");
+    const trigger = view && view.querySelector(".gd-sb-trigger");
+    const compactBar = document.getElementById("gd-sb-compact-bar");
+    const topBtn = document.getElementById("gd-sbc-top-btn");
+    if (!view || !trigger || !compactBar) {
+      if (view) view.classList.remove("sb-docked");
+      return;
+    }
+
+    const scrollToTop = () => {
+      const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      window.scrollTo({ top: 0, behavior: reduced ? "auto" : "smooth" });
+    };
+    compactBar.onclick = (e) => {
+      if (!view.classList.contains("sb-docked")) return;
+      if (e.target && e.target.closest && e.target.closest("#gd-sbc-top-btn")) return;
+      scrollToTop();
+    };
+    if (topBtn) {
+      topBtn.onclick = (e) => {
+        e.stopPropagation();
+        scrollToTop();
+      };
+    }
+
+    const stickyTop = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--sb-sticky-top"), 10) || 0;
+    const applyDocked = (docked) => {
+      view.classList.toggle("sb-docked", docked);
+      compactBar.setAttribute("aria-hidden", docked ? "false" : "true");
+      if (topBtn) topBtn.tabIndex = docked ? 0 : -1;
+      if (docked) {
+        const h = Math.round(compactBar.getBoundingClientRect().height);
+        if (h > 0) view.style.setProperty("--sb-compact-h", `${h}px`);
+      }
+    };
+
+    const obs = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        const docked = !entry.isIntersecting && entry.boundingClientRect.top <= stickyTop + 2;
+        applyDocked(docked);
+      },
+      {
+        root: null,
+        threshold: [0],
+        rootMargin: `-${stickyTop}px 0px 0px 0px`,
+      }
+    );
+    obs.observe(trigger);
+    state._gdSbObserver = obs;
+
+    // Sync initial state immediately (e.g., after re-render while scrolled)
+    const rect = trigger.getBoundingClientRect();
+    applyDocked(rect.top <= stickyTop + 2 && window.scrollY > 24);
+  }
+
   function renderGameDay(data) {
     state.lastRenderedGameDayData = data;
     state.myRosterId = data.my_roster_id;
@@ -4401,11 +4479,53 @@
     const sdTxt = data.margin_sd != null ? `SD ±${Number(data.margin_sd).toFixed(1)}` : "";
     const marginTxt = margin !== null ? `${margin >= 0 ? "+" : ""}${margin.toFixed(1)}` : "";
 
+    const barLo = winPctVal != null ? (loPct != null ? Math.max(0, Math.min(winPctVal, loPct)) : Math.max(0, winPctVal - 5)) : 0;
+    const barHi = winPctVal != null ? (hiPct != null ? Math.min(100, Math.max(winPctVal, hiPct)) : Math.min(100, winPctVal + 5)) : 0;
+    const bandW = winPctVal != null ? Math.max(1.5, barHi - barLo) : 0;
+    const sdLabel = data.margin_sd != null ? ` · ±${Number(data.margin_sd).toFixed(1)} SD` : "";
+
     const myEvDeltaHtml = isSimActive ? _deltaPillHtml(simDelta.my_ev_delta, 1) : "";
     const oppEvDeltaHtml = (isSimActive && hasOpp) ? _deltaPillHtml(simDelta.opp_ev_delta, 1, "", { invert: true }) : "";
     const simBandDeltaTxt = (isSimActive && simDelta.win_prob_before != null && simDelta.win_prob_after != null)
       ? `Base ${(simDelta.win_prob_before * 100).toFixed(1)}% → ${(simDelta.win_prob_after * 100).toFixed(1)}% (${_fmtSigned(simDelta.win_prob_delta_pct, 1, "%")})`
       : "";
+
+    const winBarAria = winPctVal != null
+      ? `Win probability ${winPctVal.toFixed(1)} percent, plausible range ${Math.round(barLo)} to ${Math.round(barHi)} percent${sdLabel}`
+      : "";
+
+    const compactScoreboardHtml = `
+      <div class="gd-sb-dock-anchor">
+        <div class="gd-sb-compact-bar${isSimMode ? " is-sim" : ""}" id="gd-sb-compact-bar" role="region" aria-label="Compact matchup scoreboard" aria-hidden="true">
+          <div class="gd-sbc-row">
+            <div class="gd-sbc-team">
+              <span class="gd-sbc-name">${escapeHtml(data.my.display_name)}</span>
+              <span class="gd-sbc-pts-wrap"><span class="gd-sbc-pts mono">${data.my.mean.toFixed(1)}</span>${myEvDeltaHtml}</span>
+            </div>
+            <div class="gd-sbc-center">
+              ${isSimMode ? `<span class="gd-sbc-mode">SIM</span>` : ""}
+              <span class="gd-sbc-win mono">${winPctTxt}</span>
+              ${hasOpp && marginTxt ? `<span class="gd-sbc-margin mono">${marginTxt}</span>` : ""}
+              ${hasOpp && loPct != null && hiPct != null ? `<span class="gd-sbc-range mono">${loPct}–${hiPct}%</span>` : ""}
+            </div>
+            <div class="gd-sbc-team right">
+              ${hasOpp ? `<span class="gd-sbc-pts-wrap">${oppEvDeltaHtml}<span class="gd-sbc-pts mono">${data.opp.mean.toFixed(1)}</span></span><span class="gd-sbc-name">${escapeHtml(data.opp.display_name)}</span>` : `<span class="gd-sbc-name">Bye</span>`}
+            </div>
+            <button type="button" class="gd-sbc-top-btn" id="gd-sbc-top-btn" tabindex="-1" aria-label="Back to full scoreboard" title="Back to full scoreboard">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg>
+            </button>
+          </div>
+          ${winPctVal != null ? `
+            <div class="gd-sb-bar gd-sbc-bar" role="img" aria-label="${winBarAria}">
+              <div class="gd-sb-bar-track">
+                <div class="gd-sb-bar-floor" style="width:${barLo.toFixed(1)}%"></div>
+                <div class="gd-sb-bar-sd" style="left:${barLo.toFixed(1)}%;width:${bandW.toFixed(1)}%" title="Plausible SD variance band: ${Math.round(barLo)}%–${Math.round(barHi)}%${sdLabel}"></div>
+              </div>
+              <span class="gd-sb-bar-mid" aria-hidden="true"></span>
+              <span class="gd-sb-bar-needle" style="left:${winPctVal.toFixed(1)}%" aria-hidden="true"></span>
+            </div>` : ""}
+        </div>
+      </div>`;
 
     const scoreboardBandHtml = `
       <section class="gd-scoreboard-band${isSimMode ? " is-sim" : ""}" aria-label="Matchup scoreboard">
@@ -4440,14 +4560,9 @@
             <div class="gd-sb-team-sub">${hasOpp ? `P10–90 ${data.opp.p10.toFixed(0)}–${data.opp.p90.toFixed(0)}` : "No opponent"}</div>
           </div>
         </div>
-        ${winPctVal != null ? (() => {
-          const barLo = loPct != null ? Math.max(0, Math.min(winPctVal, loPct)) : Math.max(0, winPctVal - 5);
-          const barHi = hiPct != null ? Math.min(100, Math.max(winPctVal, hiPct)) : Math.min(100, winPctVal + 5);
-          const bandW = Math.max(1.5, barHi - barLo);
-          const sdLabel = data.margin_sd != null ? ` · ±${Number(data.margin_sd).toFixed(1)} SD` : "";
-          return `
+        ${winPctVal != null ? `
             <div class="gd-sb-bar-wrap">
-              <div class="gd-sb-bar" role="img" aria-label="Win probability ${winPctVal.toFixed(1)} percent, plausible range ${Math.round(barLo)} to ${Math.round(barHi)} percent${sdLabel}">
+              <div class="gd-sb-bar" role="img" aria-label="${winBarAria}">
                 <div class="gd-sb-bar-track">
                   <div class="gd-sb-bar-floor" style="width:${barLo.toFixed(1)}%"></div>
                   <div class="gd-sb-bar-sd" style="left:${barLo.toFixed(1)}%;width:${bandW.toFixed(1)}%" title="Plausible SD variance band: ${Math.round(barLo)}%–${Math.round(barHi)}%${sdLabel}"></div>
@@ -4460,8 +4575,8 @@
                 <span class="mid">50% toss-up</span>
                 <span class="sd-hi">Ceil ${Math.round(barHi)}%${sdLabel}</span>
               </div>
-            </div>`;
-        })() : ""}
+            </div>` : ""}
+        <span class="gd-sb-trigger" aria-hidden="true"></span>
       </section>`;
 
     const simBannerHtml = isSimActive ? _renderSimWorkbenchBanner(simDelta, data) : "";
@@ -4793,6 +4908,7 @@
     const planCount = planModel.freeFlyers.length + lockNowCount;
 
     view.innerHTML = `
+      ${compactScoreboardHtml}
       ${scoreboardBandHtml}
       ${simBannerHtml}
 
@@ -5855,6 +5971,8 @@
       ],
       colorKey: "Blue → Emerald gradient marks higher Sleeper Pts, Slot EV & remaining game volume.",
     });
+
+    _wireScoreboardScrollDock();
   }
 
   // ------------------------------------------------------------------ TAB 1B: LEAGUE MATCHUPS & COMPARE
@@ -8231,6 +8349,15 @@
   // ------------------------------------------------------------------ EVENT WIRING
   async function boot() {
     _wirePlayerInspectorDialog();
+    _syncStickyTopbarVar();
+    const _tbEl = document.querySelector(".topbar");
+    if (_tbEl && typeof ResizeObserver === "function") {
+      try {
+        const _tbRo = new ResizeObserver(() => _syncStickyTopbarVar());
+        _tbRo.observe(_tbEl);
+      } catch (_) {}
+    }
+    window.addEventListener("resize", _syncStickyTopbarVar);
     document.body.classList.toggle("tab-gameday", (state.activeTab || "gameday") === "gameday");
     document.getElementById("error-dismiss-btn").addEventListener("click", clearErrorBanner);
     document.getElementById("error-retry-btn").addEventListener("click", () => {
