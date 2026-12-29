@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=0.11.0" />
+  <link rel="stylesheet" href="/static/styles.css?v=0.11.1" />
   <script src="/static/plotly.min.js" defer></script>
 </head>
 <body>
@@ -132,19 +132,23 @@
       <div id="scout-mode-banner" class="scout-banner hidden" role="status" aria-live="polite"></div>
 
       <div id="global-progress-bar" class="action-progress hidden" role="status" aria-live="polite">
-        <div class="ap-top">
-          <div class="ap-left">
-            <span class="ap-spinner" aria-hidden="true"></span>
-            <span class="ap-title" id="ap-title">Working...</span>
-            <span class="ap-stage" id="ap-stage"></span>
+        <div class="ap-card">
+          <div class="ap-top">
+            <div class="ap-left">
+              <span class="ap-spinner" aria-hidden="true"></span>
+              <span class="ap-title" id="ap-title">Working...</span>
+            </div>
+            <div class="ap-right">
+              <span class="ap-pct mono" id="ap-pct">0%</span>
+              <span class="ap-eta mono" id="ap-eta"></span>
+            </div>
           </div>
-          <div class="ap-right">
+          <div class="ap-track"><div class="ap-fill" id="ap-fill" style="width:0%"></div></div>
+          <div class="ap-foot">
+            <span class="ap-stage" id="ap-stage"></span>
             <span class="ap-sims mono hidden" id="ap-sims"></span>
-            <span class="ap-pct mono" id="ap-pct">0%</span>
-            <span class="ap-eta mono" id="ap-eta"></span>
           </div>
         </div>
-        <div class="ap-track"><div class="ap-fill" id="ap-fill" style="width:0%"></div></div>
       </div>
 
       <div id="global-error-banner" class="error-banner hidden" role="alert">
@@ -303,9 +307,9 @@
   <div id="floating-tooltip" class="floating-tooltip" role="tooltip" aria-hidden="true"></div>
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="/static/tables.js?v=0.11.0" defer></script>
-  <script src="/static/charts.js?v=0.11.0" defer></script>
-  <script src="/static/auth.js?v=0.11.0" defer></script>
-  <script src="/static/app.js?v=0.11.0" defer></script>
+  <script src="/static/tables.js?v=0.11.1" defer></script>
+  <script src="/static/charts.js?v=0.11.1" defer></script>
+  <script src="/static/auth.js?v=0.11.1" defer></script>
+  <script src="/static/app.js?v=0.11.1" defer></script>
 </body>
 </html>

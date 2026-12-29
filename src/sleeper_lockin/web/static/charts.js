@@ -2,29 +2,115 @@
 (function (global) {
   "use strict";
 
-  const PLOTLY_CFG = { responsive: true, displayModeBar: false };
+  const PLOTLY_CFG = { responsive: true, displayModeBar: false, doubleClick: "reset", scrollZoom: false };
 
   function makeLayout(overrides) {
     const ov = overrides || {};
     return {
       paper_bgcolor: "rgba(0,0,0,0)",
-      plot_bgcolor: "#101923",
+      plot_bgcolor: "#0E1621",
       font: { family: "'DM Sans', system-ui, sans-serif", color: "#C5D2E0", size: 12 },
+      dragmode: "zoom",
+      hoverlabel: {
+        bgcolor: "#0D141C",
+        bordercolor: "#364B63",
+        font: { family: "'JetBrains Mono', monospace", size: 11.5, color: "#F4F7FA" },
+      },
       margin: { t: 48, b: 40, l: 52, r: 18, ...(ov.margin || {}) },
       ...ov,
       xaxis: {
-        gridcolor: "rgba(148, 163, 184, 0.12)",
-        zerolinecolor: "rgba(148, 163, 184, 0.22)",
+        gridcolor: "rgba(148, 163, 184, 0.09)",
+        zerolinecolor: "rgba(148, 163, 184, 0.18)",
+        showspikes: true,
+        spikemode: "across",
+        spikethickness: 1,
+        spikedash: "dot",
+        spikecolor: "rgba(56, 189, 248, 0.42)",
         automargin: true,
         ...(ov.xaxis || {}),
       },
       yaxis: {
-        gridcolor: "rgba(148, 163, 184, 0.12)",
-        zerolinecolor: "rgba(148, 163, 184, 0.22)",
+        gridcolor: "rgba(148, 163, 184, 0.09)",
+        zerolinecolor: "rgba(148, 163, 184, 0.18)",
         automargin: true,
         ...(ov.yaxis || {}),
       },
     };
+  }
+
+  function _attachChartToolbar(elId) {
+    const el = typeof elId === "string" ? document.getElementById(elId) : elId;
+    if (!el || !el.parentElement || !global.Plotly) return;
+    const parent = el.parentElement;
+    const key = el.id || "plot";
+    let bar = parent.querySelector(`.ck-chart-toolbar[data-for="${key}"]`);
+    if (bar) {
+      // Sync Pan button state on re-render
+      const panBtn = bar.querySelector('[data-zoom-act="pan"]');
+      if (panBtn) {
+        const isPan = Boolean(el._fullLayout && el._fullLayout.dragmode === "pan");
+        panBtn.classList.toggle("active", isPan);
+        panBtn.setAttribute("aria-pressed", isPan ? "true" : "false");
+      }
+      return;
+    }
+    bar = document.createElement("div");
+    bar.className = "ck-chart-toolbar";
+    bar.dataset.for = key;
+    bar.innerHTML = `
+      <span class="ck-chart-toolbar-hint">Drag to zoom · Double-click to reset</span>
+      <div class="ck-chart-toolbar-btns" role="group" aria-label="Chart zoom controls">
+        <button type="button" class="ck-zoom-btn" data-zoom-act="in" title="Zoom in">Zoom +</button>
+        <button type="button" class="ck-zoom-btn" data-zoom-act="out" title="Zoom out">Zoom −</button>
+        <button type="button" class="ck-zoom-btn" data-zoom-act="pan" aria-pressed="false" title="Toggle pan mode">Pan</button>
+        <button type="button" class="ck-zoom-btn" data-zoom-act="reset" title="Reset view">Reset</button>
+      </div>`;
+    parent.insertBefore(bar, el);
+
+    const applyScale = (factor) => {
+      const fl = el._fullLayout;
+      if (!fl) return;
+      const update = {};
+      ["xaxis", "yaxis", "yaxis2", "yaxis3"].forEach((axName) => {
+        const ax = fl[axName];
+        if (!ax || !Array.isArray(ax.range) || ax.range.length !== 2) return;
+        const a0 = Number(ax.range[0]);
+        const a1 = Number(ax.range[1]);
+        if (!Number.isFinite(a0) || !Number.isFinite(a1) || a0 === a1) return;
+        const mid = (a0 + a1) / 2;
+        const half = ((a1 - a0) / 2) * factor;
+        update[`${axName}.range`] = [mid - half, mid + half];
+        update[`${axName}.autorange`] = false;
+      });
+      if (Object.keys(update).length) global.Plotly.relayout(el, update);
+    };
+
+    bar.querySelectorAll("[data-zoom-act]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const act = btn.dataset.zoomAct;
+        if (act === "in") applyScale(0.75);
+        else if (act === "out") applyScale(1.33);
+        else if (act === "pan") {
+          const isPan = Boolean(el._fullLayout && el._fullLayout.dragmode === "pan");
+          const nextMode = isPan ? "zoom" : "pan";
+          global.Plotly.relayout(el, { dragmode: nextMode });
+          btn.classList.toggle("active", nextMode === "pan");
+          btn.setAttribute("aria-pressed", nextMode === "pan" ? "true" : "false");
+        } else if (act === "reset") {
+          const update = { dragmode: "zoom" };
+          const fl = el._fullLayout || {};
+          ["xaxis", "yaxis", "yaxis2", "yaxis3"].forEach((axName) => {
+            if (fl[axName]) update[`${axName}.autorange`] = true;
+          });
+          global.Plotly.relayout(el, update);
+          const panBtn = bar.querySelector('[data-zoom-act="pan"]');
+          if (panBtn) {
+            panBtn.classList.remove("active");
+            panBtn.setAttribute("aria-pressed", "false");
+          }
+        }
+      });
+    });
   }
 
   function isCompactPlot(elId) {
@@ -290,6 +376,7 @@
       });
       _reservePlotHeight(elId, compact ? 420 : 390);
       global.Plotly.newPlot(elId, traces, layout, PLOTLY_CFG);
+      _attachChartToolbar(elId);
       return;
     }
 
@@ -362,6 +449,7 @@
     });
     _reservePlotHeight(elId, compact ? 345 : 335);
     global.Plotly.newPlot(elId, traces, layout, PLOTLY_CFG);
+    _attachChartToolbar(elId);
   }
 
   function plotPosComparison(elId, teamName, posRows) {
@@ -442,6 +530,7 @@
         margin: compact ? { t: 42, b: 108, l: 42, r: 10 } : { t: 46, b: 84, l: 56, r: 18 },
         legend: { orientation: "h", y: compact ? -0.26 : -0.22, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } },
       }), PLOTLY_CFG);
+    _attachChartToolbar(elId);
       return;
     }
 
@@ -685,6 +774,7 @@
         { type: "line", x0: 0, x1: 1, xref: "paper", y0: 0, y1: 0, line: { color: "#64748B", dash: "dash", width: 1 } },
       ],
     }), PLOTLY_CFG);
+    _attachChartToolbar(elId);
   }
 
   function plotDraftCurve(elId, picks, lensMode, xAxisMode) {
@@ -734,6 +824,7 @@
       margin: compact ? { t: 42, b: 104, l: 44, r: 10 } : { t: 46, b: 78, l: 58, r: 18 },
       legend: { orientation: "h", y: compact ? -0.26 : -0.22, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } },
     }), PLOTLY_CFG);
+    _attachChartToolbar(elId);
   }
 
   function plotFeatureImportance(elId, featImp, opts = {}) {
@@ -1071,7 +1162,7 @@
         {
           x, y: projB, yaxis: "y3", type: "scatter", mode: "lines+markers",
           name: `${traj.team_b} Proj`,
-          line: { color: "#FB7185", width: 2.2, dash: "dot" },
+          line: { color: "#FB7185", width: 2.2, dash: "dot", shape: "spline", smoothing: 0.72 },
           marker: { size: 5.5, color: "#FB7185", line: { color: "#0D141C", width: 1 } },
           text: hoverProjB,
           hoverinfo: "text",
@@ -1209,6 +1300,7 @@
 
     _reservePlotHeight(elId, h);
     global.Plotly.newPlot(elId, traces, makeLayout(layoutCfg), PLOTLY_CFG);
+    _attachChartToolbar(elId);
   }
 
 
@@ -1350,7 +1442,10 @@
       const isFinalStep = g.cut == null;
       const yStep = isFinalStep ? (baseLineY - plotH * 0.20) : yOf(g.cut);
       const insideBar = bh >= 24;
-      const scoreY = insideBar ? (by + 14) : (Math.abs(by - yStep) < 15 ? baseLineY - 5 : by - 5);
+      let scoreY = insideBar ? (by + 14) : (Math.abs(by - yStep) < 15 ? baseLineY - 5 : by - 5);
+      if (insideBar && !isFinalStep && Math.abs(scoreY - yStep) < 11) {
+        scoreY = Math.min(baseLineY - 5, yStep + 14);
+      }
       const scoreFill = insideBar
         ? (isDone ? "#07130E" : "#E6EEF7")
         : "#C5D2E0";
@@ -1378,6 +1473,20 @@
       </svg>`;
   }
 
+  function _smoothSvgPath(coords) {
+    if (!coords || !coords.length) return "";
+    if (coords.length === 1) return `M ${coords[0][0].toFixed(1)} ${coords[0][1].toFixed(1)}`;
+    let d = `M ${coords[0][0].toFixed(1)} ${coords[0][1].toFixed(1)}`;
+    for (let i = 0; i < coords.length - 1; i++) {
+      const p0 = coords[i];
+      const p1 = coords[i + 1];
+      const cx = (p0[0] + p1[0]) / 2;
+      d += ` C ${cx.toFixed(1)} ${p0[1].toFixed(1)}, ${cx.toFixed(1)} ${p1[1].toFixed(1)}, ${p1[0].toFixed(1)} ${p1[1].toFixed(1)}`;
+    }
+    return d;
+  }
+
+  let _ckSvgUid = 0;
   function renderCompactTrajectorySvg(container, data, isSimMode = false) {
     const el = typeof container === "string" ? document.querySelector(container) : container;
     if (!el) return;
@@ -1388,7 +1497,8 @@
       el.innerHTML = `<div class="muted" style="font-size:11.5px;padding:18px 6px;text-align:center;">Weekly trajectory unavailable for this matchup.</div>`;
       return;
     }
-    const W = 360, H = 140, pL = 34, pR = 14, pT = 18, pB = 22;
+    const uid = ++_ckSvgUid;
+    const W = 360, H = 148, pL = 34, pR = 14, pT = 18, pB = 22;
     const xOf = (i) => pL + (i / (pts.length - 1)) * (W - pL - pR);
     const wpPct = (p) => Math.max(0, Math.min(100, Number(p.win_prob ?? 0.5) * 100));
     const loPct = (p) => Math.max(0, Math.min(100, Number(p.win_prob_p10 ?? p.win_prob ?? 0.5) * 100));
@@ -1401,41 +1511,81 @@
     const yMax = maxRaw <= 52 ? 55 : 100;
     const yOf = (v) => pT + (1 - (Math.max(yMin, Math.min(yMax, v)) - yMin) / Math.max(10, yMax - yMin)) * (H - pT - pB);
 
-    const upper = pts.map((p, i) => `${xOf(i).toFixed(1)},${yOf(hiPct(p)).toFixed(1)}`);
-    const lower = [...pts].reverse().map((p, j) => {
+    const lineCoords = pts.map((p, i) => [xOf(i), yOf(wpPct(p))]);
+    const smoothLine = _smoothSvgPath(lineCoords);
+    const upperCoords = pts.map((p, i) => [xOf(i), yOf(hiPct(p))]);
+    const lowerCoords = [...pts].reverse().map((p, j) => {
       const i = pts.length - 1 - j;
-      return `${xOf(i).toFixed(1)},${yOf(loPct(p)).toFixed(1)}`;
+      return [xOf(i), yOf(loPct(p))];
     });
-    const linePath = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${xOf(i).toFixed(1)} ${yOf(wpPct(p)).toFixed(1)}`).join(" ");
+    const bandPath = `${_smoothSvgPath(upperCoords)} L ${lowerCoords[0][0].toFixed(1)},${lowerCoords[0][1].toFixed(1)} ${_smoothSvgPath(lowerCoords).replace(/^M [^ ]+ [^ ]+/, "")} Z`;
+    const areaPath = `${smoothLine} L ${xOf(pts.length - 1).toFixed(1)},${(H - pB).toFixed(1)} L ${xOf(0).toFixed(1)},${(H - pB).toFixed(1)} Z`;
+
     const nowIdx = Math.max(0, pts.findIndex((p) => p.phase === "now"));
     const col = isSimMode ? "#3B82F6" : "#31CF8E";
-    const fill = isSimMode ? "rgba(59,130,246,0.18)" : "rgba(49,207,142,0.16)";
+    const bandFill = isSimMode ? "rgba(59,130,246,0.16)" : "rgba(56,189,248,0.13)";
     const gridVals = [yMin, Math.round((yMin + yMax) / 2), yMax];
     if (yMin < 50 && yMax > 50 && !gridVals.includes(50)) gridVals.push(50);
     const labelStep = pts.length > 7 ? 2 : 1;
-    const nowWp = wpPct(pts[nowIdx]);
     const nowX = xOf(nowIdx);
+    const nowWp = wpPct(pts[nowIdx]);
     const tagX = nowX + 76 > W - pR ? nowX - 78 : nowX + 6;
+    const colW = (W - pL - pR) / Math.max(1, pts.length - 1);
+
+    const fmtReadout = (idx) => {
+      const p = pts[idx];
+      const lbl = String(p.label || "").replace(/\s+\d+\/\d+$/, "");
+      const sdVal = p.remaining_sd != null ? ` · ±${Number(p.remaining_sd).toFixed(1)} SD` : "";
+      return `${lbl} · <b>${wpPct(p).toFixed(1)}%</b> (${loPct(p).toFixed(0)}–${hiPct(p).toFixed(0)}%)${sdVal}`;
+    };
 
     el.innerHTML = `
-      <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;" role="img" aria-label="Win probability trajectory and narrowing uncertainty band">
+      <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;" role="img" aria-label="Smooth win probability trajectory with uncertainty ribbon">
+        <defs>
+          <linearGradient id="ckTrajGrad_${uid}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${col}" stop-opacity="0.28" />
+            <stop offset="100%" stop-color="${col}" stop-opacity="0.01" />
+          </linearGradient>
+        </defs>
         ${gridVals.sort((a, b) => a - b).map((v) => `
-          <line x1="${pL}" x2="${W - pR}" y1="${yOf(v).toFixed(1)}" y2="${yOf(v).toFixed(1)}" stroke="#253445" stroke-dasharray="${v === 50 ? "4 3" : "none"}" />
+          <line x1="${pL}" x2="${W - pR}" y1="${yOf(v).toFixed(1)}" y2="${yOf(v).toFixed(1)}" stroke="rgba(148,163,184,0.12)" stroke-dasharray="${v === 50 ? "4 3" : "none"}" />
           <text x="${pL - 5}" y="${(yOf(v) + 3.5).toFixed(1)}" text-anchor="end" fill="#8FA3B8" font-size="9.5" class="mono">${v}%</text>
         `).join("")}
-        <path d="M ${upper.join(" L ")} L ${lower.join(" L ")} Z" fill="${fill}" />
-        <path d="${linePath}" fill="none" stroke="${col}" stroke-width="2.2" stroke-linejoin="round" />
-        <line x1="${nowX.toFixed(1)}" x2="${nowX.toFixed(1)}" y1="${pT}" y2="${H - pB}" stroke="#38BDF8" stroke-dasharray="3 3" stroke-width="1.2" />
+        <path d="${bandPath}" fill="${bandFill}" />
+        <path d="${areaPath}" fill="url(#ckTrajGrad_${uid})" />
+        <path d="${smoothLine}" fill="none" stroke="${col}" stroke-width="2.4" stroke-linecap="round" />
+        <line id="ckTrajGuide_${uid}" x1="${nowX.toFixed(1)}" x2="${nowX.toFixed(1)}" y1="${pT}" y2="${H - pB}" stroke="#38BDF8" stroke-dasharray="3 3" stroke-width="1.2" />
         ${pts.map((p, i) => {
           const isNow = i === nowIdx;
           const showLbl = isNow || i === 0 || i === pts.length - 1 || i % labelStep === 0;
           const lblTxt = String(p.label || "").replace(/\s+\d+\/\d+$/, "").slice(0, 5);
-          return `<rect x="${(xOf(i) - 2.3).toFixed(1)}" y="${(yOf(wpPct(p)) - 2.3).toFixed(1)}" width="4.6" height="4.6" fill="${isNow ? "#38BDF8" : col}" />`
-            + (showLbl ? `<text x="${xOf(i).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="${isNow ? "#38BDF8" : "#8FA3B8"}" font-size="9.5" font-weight="${isNow ? "800" : "500"}">${_escapeSvgText(lblTxt)}</text>` : "");
+          return `<circle class="ck-traj-pt" data-pt-idx="${i}" cx="${xOf(i).toFixed(1)}" cy="${yOf(wpPct(p)).toFixed(1)}" r="${isNow ? "4" : "2.5"}" fill="${isNow ? "#38BDF8" : col}" stroke="#0D141C" stroke-width="1.2" />`
+            + (showLbl ? `<text x="${xOf(i).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="${isNow ? "#38BDF8" : "#8FA3B8"}" font-size="9.5" font-weight="${isNow ? "800" : "500"}">${_escapeSvgText(lblTxt)}</text>` : "")
+            + `<rect class="ck-traj-hit" data-hit-idx="${i}" x="${(xOf(i) - colW / 2).toFixed(1)}" y="${pT}" width="${Math.max(12, colW).toFixed(1)}" height="${H - pT - pB}" fill="transparent" />`;
         }).join("")}
-        <rect x="${tagX.toFixed(1)}" y="${(pT - 2).toFixed(1)}" width="72" height="14" rx="3" fill="#0D141C" stroke="rgba(56,189,248,0.52)" stroke-width="0.7" />
-        <text x="${(tagX + 36).toFixed(1)}" y="${(pT + 8).toFixed(1)}" text-anchor="middle" fill="#38BDF8" font-size="9.5" font-weight="800" class="mono">NOW ${nowWp.toFixed(1)}%</text>
-      </svg>`;
+        <rect id="ckTrajTag_${uid}" x="${tagX.toFixed(1)}" y="${(pT - 2).toFixed(1)}" width="72" height="14" rx="3" fill="#0D141C" stroke="rgba(56,189,248,0.52)" stroke-width="0.7" />
+        <text id="ckTrajTagTxt_${uid}" x="${(tagX + 36).toFixed(1)}" y="${(pT + 8).toFixed(1)}" text-anchor="middle" fill="#38BDF8" font-size="9.5" font-weight="800" class="mono">NOW ${nowWp.toFixed(1)}%</text>
+      </svg>
+      <div class="ck-traj-readout" id="ckTrajRead_${uid}">${fmtReadout(nowIdx)}</div>`;
+
+    const guide = el.querySelector(`#ckTrajGuide_${uid}`);
+    const readout = el.querySelector(`#ckTrajRead_${uid}`);
+    const ptNodes = [...el.querySelectorAll(".ck-traj-pt")];
+    const focusIdx = (idx) => {
+      const gx = xOf(idx).toFixed(1);
+      if (guide) { guide.setAttribute("x1", gx); guide.setAttribute("x2", gx); }
+      if (readout) readout.innerHTML = fmtReadout(idx);
+      ptNodes.forEach((c) => {
+        const on = Number(c.dataset.ptIdx) === idx;
+        c.setAttribute("r", on ? "4.5" : "2.5");
+        c.setAttribute("fill", on ? "#38BDF8" : col);
+      });
+    };
+    el.querySelectorAll("[data-hit-idx]").forEach((rect) => {
+      const idx = Number(rect.dataset.hitIdx);
+      rect.addEventListener("pointerenter", () => focusIdx(idx));
+      rect.addEventListener("click", () => focusIdx(idx));
+    });
   }
 
   function renderCompactDistSvg(container, data, isSimMode = false) {
@@ -1450,25 +1600,26 @@
       el.innerHTML = `<div class="muted" style="font-size:11.5px;padding:18px 6px;text-align:center;">Insufficient simulation samples.</div>`;
       return;
     }
+    const uid = ++_ckSvgUid;
     const minX = Math.floor(Math.min(...allSamples) / 10) * 10 - 5;
     const maxX = Math.ceil(Math.max(...allSamples) / 10) * 10 + 5;
-    const cMy = computeDensityCurve(data.my.draws, minX, maxX, 76);
-    const cOpp = computeDensityCurve(data.opp.draws, minX, maxX, 76);
-    const maxY = Math.max(0.5, ...cMy.y, ...cOpp.y) * 1.12;
-    const W = 360, H = 132, pL = 14, pR = 14, pT = 18, pB = 22;
+    const cMy = computeDensityCurve(data.my.draws, minX, maxX, 80);
+    const cOpp = computeDensityCurve(data.opp.draws, minX, maxX, 80);
+    const maxY = Math.max(0.5, ...cMy.y, ...cOpp.y) * 1.14;
+    const W = 360, H = 138, pL = 14, pR = 14, pT = 18, pB = 22;
     const sx = (v) => pL + ((v - minX) / Math.max(1, maxX - minX)) * (W - pL - pR);
     const sy = (v) => pT + (H - pT - pB) - (v / maxY) * (H - pT - pB);
     const makePath = (c) => {
-      const pts = c.x.map((xv, i) => `${sx(xv).toFixed(1)},${sy(c.y[i]).toFixed(1)}`);
+      const coords = c.x.map((xv, i) => [sx(xv), sy(c.y[i])]);
+      const line = _smoothSvgPath(coords);
       return {
-        line: `M ${pts.join(" L ")}`,
-        area: `M ${sx(c.x[0]).toFixed(1)},${H - pB} L ${pts.join(" L ")} L ${sx(c.x[c.x.length - 1]).toFixed(1)},${H - pB} Z`,
+        line,
+        area: `${line} L ${sx(c.x[c.x.length - 1]).toFixed(1)},${H - pB} L ${sx(c.x[0]).toFixed(1)},${H - pB} Z`,
       };
     };
     const pMy = makePath(cMy);
     const pOpp = makePath(cOpp);
     const myCol = isSimMode ? "#3B82F6" : "#31CF8E";
-    const myFill = isSimMode ? "rgba(59,130,246,0.22)" : "rgba(49,207,142,0.20)";
     const myMean = Number(data.my.mean || 0);
     const oppMean = Number(data.opp.mean || 0);
     const tickCount = 4;
@@ -1476,11 +1627,21 @@
 
     el.innerHTML = `
       <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;" role="img" aria-label="Score distribution overlap between your team and opponent">
-        <line x1="${pL}" x2="${W - pR}" y1="${H - pB}" y2="${H - pB}" stroke="#253445" />
-        <path d="${pOpp.area}" fill="rgba(251,113,133,0.18)" />
-        <path d="${pOpp.line}" fill="none" stroke="#FB7185" stroke-width="2" />
-        <path d="${pMy.area}" fill="${myFill}" />
-        <path d="${pMy.line}" fill="none" stroke="${myCol}" stroke-width="2.2" />
+        <defs>
+          <linearGradient id="ckDistMy_${uid}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${myCol}" stop-opacity="0.34" />
+            <stop offset="100%" stop-color="${myCol}" stop-opacity="0.02" />
+          </linearGradient>
+          <linearGradient id="ckDistOpp_${uid}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#FB7185" stop-opacity="0.28" />
+            <stop offset="100%" stop-color="#FB7185" stop-opacity="0.02" />
+          </linearGradient>
+        </defs>
+        <line x1="${pL}" x2="${W - pR}" y1="${H - pB}" y2="${H - pB}" stroke="rgba(148,163,184,0.18)" />
+        <path d="${pOpp.area}" fill="url(#ckDistOpp_${uid})" />
+        <path d="${pOpp.line}" fill="none" stroke="#FB7185" stroke-width="2.1" />
+        <path d="${pMy.area}" fill="url(#ckDistMy_${uid})" />
+        <path d="${pMy.line}" fill="none" stroke="${myCol}" stroke-width="2.3" />
         <line x1="${sx(oppMean).toFixed(1)}" x2="${sx(oppMean).toFixed(1)}" y1="${pT}" y2="${H - pB}" stroke="#FB7185" stroke-dasharray="3 3" stroke-width="1.2" />
         <line x1="${sx(myMean).toFixed(1)}" x2="${sx(myMean).toFixed(1)}" y1="${pT}" y2="${H - pB}" stroke="${myCol}" stroke-dasharray="3 3" stroke-width="1.2" />
         <text x="${Math.max(pL + 28, Math.min(W - pR - 28, sx(oppMean))).toFixed(1)}" y="${pT - 5}" text-anchor="middle" fill="#FB7185" font-size="9.5" font-weight="800" class="mono">OPP ${oppMean.toFixed(0)}</text>

@@ -3082,7 +3082,7 @@ body {
   .chart-card { padding: 10px 8px; overflow-x: auto; }
   .chart-box { min-height: 260px; }
 
-  .action-progress, .error-banner { margin: 8px 12px 0; }
+  .error-banner { margin: 8px 12px 0; }
   .pending-locks-bar {
     width: calc(100% - 20px);
     max-width: 620px;
@@ -4262,7 +4262,7 @@ dialog::backdrop {
   .gd-sb-team-pts { font-size: 24px; }
   .gd-sb-scores { gap: 6px; }
   .gd-subtabs {
-    grid-template-columns: minmax(0, 1.32fr) minmax(0, 1.24fr) minmax(0, 0.74fr) minmax(0, 0.70fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   .gd-subtab {
     font-size: 12px;
@@ -6211,4 +6211,526 @@ button.gd-court-cell:focus-visible {
   .gd-subtab .gd-tab-cnt.muted {
     display: none;
   }
+}
+
+/* =====================================================================
+ * WAVE A.2 — Floating Overlay, SD Bar, Equal Subtabs, Week & Tiles
+ * ===================================================================== */
+
+/* 1. Floating Non-Layout-Shifting Loading Overlay */
+@keyframes apSheen {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(220%); }
+}
+@keyframes apFadeIn {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.action-progress {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  margin: 0;
+  padding: 68px 14px 14px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  pointer-events: none;
+}
+.action-progress.is-blocking {
+  background: rgba(7, 12, 18, 0.48);
+  pointer-events: auto;
+}
+.ap-card {
+  width: min(460px, 100%);
+  background: #0F1823;
+  border: 1px solid rgba(56, 189, 248, 0.46);
+  border-radius: 12px;
+  padding: 13px 15px 12px;
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.62);
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  animation: apFadeIn 0.16s ease-out;
+}
+.ap-card .ap-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: nowrap;
+}
+.ap-card .ap-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.ap-card .ap-spinner {
+  width: 15px;
+  height: 15px;
+  border-width: 2px;
+  border-color: rgba(56, 189, 248, 0.22);
+  border-top-color: var(--cyan);
+  border-right-color: var(--emerald);
+  flex-shrink: 0;
+}
+.ap-card .ap-title {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ap-card .ap-right {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-shrink: 0;
+}
+.ap-card .ap-pct {
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--cyan);
+}
+.ap-card .ap-eta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.ap-card .ap-track {
+  position: relative;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+}
+.ap-card .ap-fill {
+  position: relative;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #38BDF8, #31CF8E);
+  overflow: hidden;
+  transition: width 140ms ease-out;
+}
+.ap-card .ap-fill::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
+  animation: apSheen 1.15s ease-in-out infinite;
+}
+.ap-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.ap-card .ap-stage {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.ap-card .ap-sims {
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  color: #BAE6FD;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+@media (max-width: 600px) {
+  .action-progress { padding: 56px 12px 12px; }
+  .ap-card { padding: 11px 12px; }
+  .ap-foot { flex-direction: column; align-items: flex-start; gap: 5px; }
+}
+
+/* 2. Equal-Width Segmented Game-Day Subtabs */
+.gd-subtabs {
+  display: grid !important;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+  gap: 4px;
+  padding: 4px;
+  background: var(--bg-rail);
+  border-bottom: 1px solid var(--border);
+}
+.gd-subtab {
+  min-width: 0;
+  width: 100%;
+  border-radius: 7px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  padding: 9px 6px;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-muted);
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.gd-subtab:hover {
+  background: rgba(26, 38, 53, 0.65);
+  color: var(--text-primary);
+}
+.gd-subtab[aria-selected="true"] {
+  background: var(--bg-card);
+  color: var(--cyan);
+  border-bottom: 2px solid var(--cyan);
+}
+@media (max-width: 600px) {
+  .gd-subtab {
+    font-size: 12px;
+    padding: 9px 4px;
+  }
+  .gd-subtab .gd-tab-cnt {
+    display: none;
+  }
+}
+
+/* 3. Uncramped Week Chooser */
+.week-ctrl {
+  overflow: hidden;
+  min-width: 0;
+  max-width: 290px;
+  gap: 4px;
+  padding: 3px 6px;
+}
+.week-select {
+  min-width: 146px;
+  width: auto;
+  flex: 1 1 auto;
+  max-width: 215px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.week-step-btn {
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+}
+@media (max-width: 1024px) {
+  .week-ctrl { max-width: 210px; }
+  .week-select { max-width: 136px; }
+}
+@media (max-width: 600px) {
+  .topbar-controls { gap: 5px; }
+  .topbar-controls .ctrl-group {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .topbar-controls .week-ctrl {
+    flex: 1.65 1 0 !important;
+    max-width: none;
+    min-width: 0;
+    padding: 3px 4px;
+    gap: 2px;
+  }
+  .topbar-controls .week-select {
+    min-width: 0;
+    max-width: none;
+    width: 0;
+    flex: 1 1 0;
+    font-size: 11.5px;
+    padding-inline: 2px;
+  }
+  .topbar-controls .week-step-btn {
+    width: 22px;
+    height: 26px;
+  }
+}
+
+/* 4. Win% Scoreboard Bar with SD / Variance Band */
+.gd-sb-bar-wrap {
+  margin-top: 12px;
+}
+.gd-sb-bar {
+  position: relative;
+  height: 11px;
+  border-radius: 999px;
+  background: transparent;
+  overflow: visible;
+  margin-top: 0;
+}
+.gd-sb-bar-track {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: rgba(251, 113, 133, 0.36);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.gd-sb-bar-floor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: linear-gradient(90deg, rgba(49, 207, 142, 0.72), var(--emerald));
+  transition: width 220ms ease-out;
+}
+.gd-scoreboard-band.is-sim .gd-sb-bar-floor {
+  background: linear-gradient(90deg, rgba(59, 130, 246, 0.72), #3B82F6);
+}
+.gd-sb-bar-sd {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(56, 189, 248, 0.50) 0,
+    rgba(56, 189, 248, 0.50) 4px,
+    rgba(49, 207, 142, 0.22) 4px,
+    rgba(49, 207, 142, 0.22) 8px
+  );
+  border-inline: 1.5px solid rgba(244, 247, 250, 0.78);
+  transition: left 220ms ease-out, width 220ms ease-out;
+}
+.gd-sb-bar-mid {
+  position: absolute;
+  left: 50%;
+  top: -1px;
+  bottom: -1px;
+  width: 1.5px;
+  background: rgba(255, 255, 255, 0.65);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.gd-sb-bar-needle {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 3px;
+  border-radius: 2px;
+  background: #F4F7FA;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.85);
+  transform: translateX(-50%);
+  transition: left 220ms ease-out;
+  pointer-events: none;
+}
+.gd-sb-bar-scale {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: rgba(220, 238, 248, 0.78);
+  letter-spacing: 0.01em;
+}
+.gd-sb-bar-scale .mid { color: rgba(220, 238, 248, 0.45); }
+.gd-sb-bar-scale .sd-hi { color: #BAE6FD; font-weight: 700; }
+@media (max-width: 600px) {
+  .gd-sb-bar-scale { font-size: 10px; }
+  .gd-sb-bar-scale .mid { display: none; }
+}
+
+/* 5. Spacious, High-Readability Player Tiles */
+.ck-tile.is-starter {
+  padding: 8px 11px 0 6px;
+  min-height: 114px;
+  gap: 4px;
+}
+.ck-starter-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 5px;
+  gap: 6px;
+}
+.ck-starter-body {
+  gap: 9px;
+}
+.ck-starter-info {
+  padding-bottom: 11px;
+  gap: 2px;
+}
+.ck-starter-name {
+  font-size: 16px;
+  line-height: 1.04;
+}
+.ck-starter-sub {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-bottom: 3px;
+}
+.ck-starter-score-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: 4px;
+}
+.ck-starter-score {
+  font-size: 24px;
+}
+.ck-score-unit {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  text-transform: uppercase;
+}
+@media (min-width: 1025px) {
+  .ck-portrait.ck-portrait-starter { width: 76px; height: 58px; }
+  .ck-portrait.ck-portrait-bench { width: 54px; height: 42px; }
+  .ck-bench-name { font-size: 14.5px; }
+}
+.ck-tile.is-bench {
+  padding: 7px 11px 0 5px;
+  min-height: 66px;
+}
+.ck-bench-info {
+  padding-bottom: 11px;
+  gap: 3px;
+}
+.ck-bench-val-wrap {
+  padding-bottom: 11px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  flex-shrink: 0;
+}
+.ck-bench-val {
+  padding-bottom: 0;
+  font-size: 21px;
+}
+@media (max-width: 600px) {
+  .ck-tile.is-starter {
+    padding: 7px 6px 0;
+    min-height: 116px;
+    gap: 2px;
+  }
+  .ck-starter-top {
+    padding-left: 1px;
+    padding-right: 1px;
+    gap: 3px;
+  }
+  .ck-starter-top .ck-pill {
+    font-size: 8px;
+    padding: 1.5px 4px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ck-portrait.ck-portrait-starter {
+    width: 64px;
+    height: 46px;
+  }
+  .ck-starter-name {
+    font-size: 13.5px;
+  }
+  .ck-starter-sub {
+    display: none;
+  }
+  .ck-starter-score-row {
+    justify-content: center;
+    margin-top: 1px;
+  }
+  .ck-starter-score {
+    font-size: 19.5px;
+  }
+  .ck-tile.is-bench {
+    padding: 5px 8px 0 3px;
+    min-height: 58px;
+  }
+  .ck-portrait.ck-portrait-bench {
+    width: 46px;
+    height: 36px;
+  }
+  .ck-bench-val-wrap { padding-bottom: 9px; }
+}
+
+/* 6. Elegant Chart Zoom Toolbar & Interactive Compact Trajectory Readout */
+.ck-chart-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 6px;
+  flex-wrap: wrap;
+}
+.ck-chart-toolbar-hint {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+.ck-chart-toolbar-btns {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: hidden;
+  background: var(--bg-rail);
+  margin-left: auto;
+}
+.ck-zoom-btn {
+  border: none;
+  border-right: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 9px;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.ck-zoom-btn:last-child { border-right: none; }
+.ck-zoom-btn:hover {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+.ck-zoom-btn.active {
+  background: rgba(56, 189, 248, 0.16);
+  color: var(--cyan);
+}
+.ck-expand-link {
+  border: none;
+  background: transparent;
+  color: var(--cyan);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ck-expand-link:hover { text-decoration: underline; }
+.ck-traj-readout {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  padding: 4px 2px 0;
+  min-height: 18px;
+}
+.ck-traj-hit { cursor: crosshair; }
+@media (max-width: 600px) {
+  .ck-chart-toolbar-hint { display: none; }
+  .ck-zoom-btn { padding: 5px 10px; font-size: 11.5px; }
 }

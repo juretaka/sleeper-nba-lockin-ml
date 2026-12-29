@@ -536,6 +536,7 @@
 
     const isGlobal = GLOBAL_PROGRESS_PROFILES.has(profileKey);
     const shouldShow = isGlobal || !_progressTabId || state.activeTab === _progressTabId;
+    bar.classList.toggle("is-blocking", isGlobal);
     bar.classList.toggle("hidden", !shouldShow);
     if (titleEl) titleEl.textContent = prof.title;
 
@@ -1308,7 +1309,13 @@
         const wn = Number(w.week);
         const o = document.createElement("option");
         o.value = String(wn);
-        const range = formatShortDateRange(w.start, w.end);
+        const fmtMd = (s) => {
+          const m = String(s || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
+          return m ? `${Number(m[2])}/${Number(m[3])}` : "";
+        };
+        const rStart = fmtMd(w.start);
+        const rEnd = fmtMd(w.end);
+        const range = (rStart && rEnd) ? `${rStart}–${rEnd}` : formatShortDateRange(w.start, w.end);
         const tag = w.is_live ? " · Live" : (w.is_playoff ? " · PO" : "");
         o.textContent = `Wk ${wn}${tag}${range ? ` (${range})` : ""}`;
         if (wn === Number(boot.week)) o.selected = true;
@@ -3811,6 +3818,24 @@
     return { cls: "", pillCls: "", pillTxt: rg > 0 ? `${rg}G LEFT` : "IDLE" };
   }
 
+  function _tileSubLine(row, todayDate) {
+    const st = String(row.status || "").toUpperCase();
+    const cutVal = row.win_opt_cutoff != null ? Number(row.win_opt_cutoff) : (row.ev_cutoff != null ? Number(row.ev_cutoff) : null);
+    if (row.locked && row.locked_game_label) {
+      return String(row.locked_game_label).replace(/^\d{2}\/\d{2}\s+/, "").replace(/\s*\[Cup\]/i, "");
+    }
+    if (st === "PLAYED_OPEN" && cutVal != null) {
+      return `CUT ${cutVal.toFixed(1)}`;
+    }
+    if (Array.isArray(row.rem_games_detail) && row.rem_games_detail[0]) {
+      const g0 = row.rem_games_detail[0];
+      const opp = String(g0.label || "").replace(/^\d{2}\/\d{2}\s+/, "").replace(/\s*\[Cup\]/i, "").trim();
+      const tc = getNbaTeamStyle(row.team || "");
+      return `${tc.code || ""}${opp ? ` · ${opp}` : ""}`.trim();
+    }
+    return getNbaTeamStyle(row.team || "").code || "";
+  }
+
   function _renderCourtTileHtml(row, side, isSelected, flyerSlot, todayDate, isBench = false) {
     const pid = String(row.player_id || "");
     const meta = _tileStateMeta(row, side, flyerSlot, todayDate);
@@ -3821,13 +3846,14 @@
     const valTxt = showCur
       ? Number(row.current_score).toFixed(1)
       : (row.ev_total != null && Number(row.ev_total) > 0 ? Number(row.ev_total).toFixed(1) : "—");
+    const unitTxt = showCur ? "PTS" : (row.ev_total != null && Number(row.ev_total) > 0 ? "EV" : "");
     const isIrRow = Boolean(row.is_ir || String(row.status || "").toUpperCase() === "OUT");
 
     if (isBench) {
       const portrait = renderPlayerPortrait(pid, row.player_name, row.team, { variant: "bench", eager: false });
       const badgeHtml = flyerSlot
         ? `<span class="ck-pill amber">SWAP ${escapeHtml(flyerSlot)}</span>`
-        : (row.locked ? `<span class="ck-pill emerald">LCK</span>` : "");
+        : (row.locked ? `<span class="ck-pill emerald">LCK</span>` : (Number(row.rem_games || 0) > 0 && !isIrRow ? `<span>· ${Number(row.rem_games)}G</span>` : ""));
       return `
         <button type="button" class="ck-tile is-bench ${meta.cls}${isSelected ? " is-selected" : ""}" data-ck-pid="${escapeHtml(pid)}" data-ck-side="${escapeHtml(side)}" aria-pressed="${isSelected ? "true" : "false"}">
           <div class="ck-bench-left">
@@ -3837,25 +3863,30 @@
               <div class="ck-bench-meta"><span>${escapeHtml(tc.code || "")}</span>${badgeHtml}</div>
             </div>
           </div>
-          <div class="ck-bench-val${isIrRow ? " is-ir" : ""}">${escapeHtml(isIrRow ? "IR" : valTxt)}</div>
+          <div class="ck-bench-val-wrap">
+            <div class="ck-bench-val${isIrRow ? " is-ir" : ""}">${escapeHtml(isIrRow ? "IR" : valTxt)}</div>
+            ${!isIrRow && unitTxt ? `<span class="ck-score-unit">${unitTxt}</span>` : ""}
+          </div>
           <span class="ck-team-pip" style="background:${escapeHtml(tc.bg)};" aria-hidden="true"></span>
         </button>`;
     }
 
     const portrait = renderPlayerPortrait(pid, row.player_name, row.team, { variant: "starter", eager: true });
+    const subLine = _tileSubLine(row, todayDate);
     return `
       <button type="button" class="ck-tile is-starter ${meta.cls}${isSelected ? " is-selected" : ""}" data-ck-pid="${escapeHtml(pid)}" data-ck-side="${escapeHtml(side)}" aria-pressed="${isSelected ? "true" : "false"}">
         <div class="ck-starter-top">
           <span class="ck-slot-lbl mono">${escapeHtml(slotDisp)}</span>
+          <span class="ck-pill ${meta.pillCls}">${escapeHtml(meta.pillTxt)}</span>
         </div>
         <div class="ck-starter-body">
           ${portrait}
           <div class="ck-starter-info">
             <div class="ck-starter-name">${escapeHtml(shortInitialSurname(row.player_name))}</div>
-            <div class="ck-starter-team">${escapeHtml(tc.code || "")}</div>
+            <div class="ck-starter-sub">${escapeHtml(subLine)}</div>
             <div class="ck-starter-score-row">
               <span class="ck-starter-score${showCur ? "" : " is-ev"}">${escapeHtml(valTxt)}</span>
-              <span class="ck-pill ${meta.pillCls}">${escapeHtml(meta.pillTxt)}</span>
+              ${unitTxt ? `<span class="ck-score-unit">${unitTxt}</span>` : ""}
             </div>
           </div>
         </div>
@@ -3878,7 +3909,10 @@
     containerEl.innerHTML = `
       <div class="ck-analysis-card">
         <div class="ck-analysis-hdr">
-          <span class="ck-bcast-lbl" style="color:var(--text-primary);">Win% Trajectory &amp; Variability</span>
+          <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+            <span class="ck-bcast-lbl" style="color:var(--text-primary);white-space:nowrap;">Win% Trajectory</span>
+            <button type="button" class="ck-expand-link" data-ck-expand-analysis title="Open full interactive Analysis tab">Expand ↗</button>
+          </div>
           <div class="ck-mini-tabs" role="tablist" aria-label="Compact analysis view">
             <button type="button" class="ck-mini-tab${tab === "traj" ? " active" : ""}" data-ck-ctab="traj" aria-selected="${tab === "traj"}">Trend</button>
             <button type="button" class="ck-mini-tab${tab === "dist" ? " active" : ""}" data-ck-ctab="dist" aria-selected="${tab === "dist"}">Overlap</button>
@@ -3925,6 +3959,13 @@
         _renderCockpitAnalysisCard(containerEl, data, isSimMode);
       });
     });
+    const expBtn = containerEl.querySelector("[data-ck-expand-analysis]");
+    if (expBtn) {
+      expBtn.addEventListener("click", () => {
+        const analysisTab = document.querySelector('#view-gameday [data-gd-subtab="analysis"]');
+        if (analysisTab) analysisTab.click();
+      });
+    }
   }
 
   function _renderEditorialInspector(containerEl, data, row, side, opts = {}) {
@@ -4399,11 +4440,28 @@
             <div class="gd-sb-team-sub">${hasOpp ? `P10–90 ${data.opp.p10.toFixed(0)}–${data.opp.p90.toFixed(0)}` : "No opponent"}</div>
           </div>
         </div>
-        ${winPctVal != null ? `
-          <div class="gd-sb-bar" role="img" aria-label="Win probability ${winPctVal.toFixed(1)} percent">
-            <div class="gd-sb-bar-fill" style="width:${winPctVal.toFixed(1)}%"></div>
-            <span class="gd-sb-bar-mid" aria-hidden="true"></span>
-          </div>` : ""}
+        ${winPctVal != null ? (() => {
+          const barLo = loPct != null ? Math.max(0, Math.min(winPctVal, loPct)) : Math.max(0, winPctVal - 5);
+          const barHi = hiPct != null ? Math.min(100, Math.max(winPctVal, hiPct)) : Math.min(100, winPctVal + 5);
+          const bandW = Math.max(1.5, barHi - barLo);
+          const sdLabel = data.margin_sd != null ? ` · ±${Number(data.margin_sd).toFixed(1)} SD` : "";
+          return `
+            <div class="gd-sb-bar-wrap">
+              <div class="gd-sb-bar" role="img" aria-label="Win probability ${winPctVal.toFixed(1)} percent, plausible range ${Math.round(barLo)} to ${Math.round(barHi)} percent${sdLabel}">
+                <div class="gd-sb-bar-track">
+                  <div class="gd-sb-bar-floor" style="width:${barLo.toFixed(1)}%"></div>
+                  <div class="gd-sb-bar-sd" style="left:${barLo.toFixed(1)}%;width:${bandW.toFixed(1)}%" title="Plausible SD variance band: ${Math.round(barLo)}%–${Math.round(barHi)}%${sdLabel}"></div>
+                </div>
+                <span class="gd-sb-bar-mid" aria-hidden="true"></span>
+                <span class="gd-sb-bar-needle" style="left:${winPctVal.toFixed(1)}%" aria-hidden="true"></span>
+              </div>
+              <div class="gd-sb-bar-scale">
+                <span>Floor <b>${Math.round(barLo)}%</b></span>
+                <span class="mid">50% toss-up</span>
+                <span class="sd-hi">Ceil ${Math.round(barHi)}%${sdLabel}</span>
+              </div>
+            </div>`;
+        })() : ""}
       </section>`;
 
     const simBannerHtml = isSimActive ? _renderSimWorkbenchBanner(simDelta, data) : "";
