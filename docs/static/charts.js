@@ -2,35 +2,129 @@
 (function (global) {
   "use strict";
 
-  const PLOTLY_CFG = { responsive: true, displayModeBar: false };
+  const PLOTLY_CFG = { responsive: true, displayModeBar: false, doubleClick: "reset", scrollZoom: false };
 
   function makeLayout(overrides) {
     const ov = overrides || {};
     return {
       paper_bgcolor: "rgba(0,0,0,0)",
-      plot_bgcolor: "#101923",
+      plot_bgcolor: "#0E1621",
       font: { family: "'DM Sans', system-ui, sans-serif", color: "#C5D2E0", size: 12 },
+      dragmode: "zoom",
+      hoverlabel: {
+        bgcolor: "#0D141C",
+        bordercolor: "#364B63",
+        font: { family: "'JetBrains Mono', monospace", size: 11.5, color: "#F4F7FA" },
+      },
       margin: { t: 48, b: 40, l: 52, r: 18, ...(ov.margin || {}) },
       ...ov,
       xaxis: {
-        gridcolor: "rgba(148, 163, 184, 0.12)",
-        zerolinecolor: "rgba(148, 163, 184, 0.22)",
+        gridcolor: "rgba(148, 163, 184, 0.09)",
+        zerolinecolor: "rgba(148, 163, 184, 0.18)",
+        showspikes: true,
+        spikemode: "across",
+        spikethickness: 1,
+        spikedash: "dot",
+        spikecolor: "rgba(56, 189, 248, 0.42)",
         automargin: true,
         ...(ov.xaxis || {}),
       },
       yaxis: {
-        gridcolor: "rgba(148, 163, 184, 0.12)",
-        zerolinecolor: "rgba(148, 163, 184, 0.22)",
+        gridcolor: "rgba(148, 163, 184, 0.09)",
+        zerolinecolor: "rgba(148, 163, 184, 0.18)",
         automargin: true,
         ...(ov.yaxis || {}),
       },
     };
   }
 
+  function _attachChartToolbar(elId) {
+    const el = typeof elId === "string" ? document.getElementById(elId) : elId;
+    if (!el || !el.parentElement || !global.Plotly) return;
+    const parent = el.parentElement;
+    const key = el.id || "plot";
+    let bar = parent.querySelector(`.ck-chart-toolbar[data-for="${key}"]`);
+    if (bar) {
+      // Sync Pan button state on re-render
+      const panBtn = bar.querySelector('[data-zoom-act="pan"]');
+      if (panBtn) {
+        const isPan = Boolean(el._fullLayout && el._fullLayout.dragmode === "pan");
+        panBtn.classList.toggle("active", isPan);
+        panBtn.setAttribute("aria-pressed", isPan ? "true" : "false");
+      }
+      return;
+    }
+    bar = document.createElement("div");
+    bar.className = "ck-chart-toolbar";
+    bar.dataset.for = key;
+    bar.innerHTML = `
+      <span class="ck-chart-toolbar-hint">Drag to zoom · Double-click to reset</span>
+      <div class="ck-chart-toolbar-btns" role="group" aria-label="Chart zoom controls">
+        <button type="button" class="ck-zoom-btn" data-zoom-act="in" title="Zoom in">Zoom +</button>
+        <button type="button" class="ck-zoom-btn" data-zoom-act="out" title="Zoom out">Zoom −</button>
+        <button type="button" class="ck-zoom-btn" data-zoom-act="pan" aria-pressed="false" title="Toggle pan mode">Pan</button>
+        <button type="button" class="ck-zoom-btn" data-zoom-act="reset" title="Reset view">Reset</button>
+      </div>`;
+    parent.insertBefore(bar, el);
+
+    const applyScale = (factor) => {
+      const fl = el._fullLayout;
+      if (!fl) return;
+      const update = {};
+      ["xaxis", "yaxis", "yaxis2", "yaxis3"].forEach((axName) => {
+        const ax = fl[axName];
+        if (!ax || !Array.isArray(ax.range) || ax.range.length !== 2) return;
+        const a0 = Number(ax.range[0]);
+        const a1 = Number(ax.range[1]);
+        if (!Number.isFinite(a0) || !Number.isFinite(a1) || a0 === a1) return;
+        const mid = (a0 + a1) / 2;
+        const half = ((a1 - a0) / 2) * factor;
+        update[`${axName}.range`] = [mid - half, mid + half];
+        update[`${axName}.autorange`] = false;
+      });
+      if (Object.keys(update).length) global.Plotly.relayout(el, update);
+    };
+
+    bar.querySelectorAll("[data-zoom-act]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const act = btn.dataset.zoomAct;
+        if (act === "in") applyScale(0.75);
+        else if (act === "out") applyScale(1.33);
+        else if (act === "pan") {
+          const isPan = Boolean(el._fullLayout && el._fullLayout.dragmode === "pan");
+          const nextMode = isPan ? "zoom" : "pan";
+          global.Plotly.relayout(el, { dragmode: nextMode });
+          btn.classList.toggle("active", nextMode === "pan");
+          btn.setAttribute("aria-pressed", nextMode === "pan" ? "true" : "false");
+        } else if (act === "reset") {
+          const update = { dragmode: "zoom" };
+          const fl = el._fullLayout || {};
+          ["xaxis", "yaxis", "yaxis2", "yaxis3"].forEach((axName) => {
+            if (fl[axName]) update[`${axName}.autorange`] = true;
+          });
+          global.Plotly.relayout(el, update);
+          const panBtn = bar.querySelector('[data-zoom-act="pan"]');
+          if (panBtn) {
+            panBtn.classList.remove("active");
+            panBtn.setAttribute("aria-pressed", "false");
+          }
+        }
+      });
+    });
+  }
+
   function isCompactPlot(elId) {
     const el = typeof elId === "string" ? document.getElementById(elId) : elId;
     const w = (el && el.clientWidth) || global.innerWidth || 900;
     return w < 620;
+  }
+
+  function _reservePlotHeight(elId, heightPx) {
+    const el = typeof elId === "string" ? document.getElementById(elId) : elId;
+    if (el && Number.isFinite(heightPx) && heightPx > 0) {
+      el.style.minHeight = `${heightPx}px`;
+      el.style.height = `${heightPx}px`;
+    }
   }
 
   let _gaugeUid = 0;
@@ -280,7 +374,9 @@
           : { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11.5 } },
         shapes,
       });
+      _reservePlotHeight(elId, compact ? 420 : 390);
       global.Plotly.newPlot(elId, traces, layout, PLOTLY_CFG);
+      _attachChartToolbar(elId);
       return;
     }
 
@@ -351,7 +447,9 @@
         { type: "line", x0: matchup.opp.mean, x1: matchup.opp.mean, y0: 0, y1: 1, yref: "paper", line: { color: "#F97316", width: 1.8, dash: "dash" } },
       ],
     });
+    _reservePlotHeight(elId, compact ? 345 : 335);
     global.Plotly.newPlot(elId, traces, layout, PLOTLY_CFG);
+    _attachChartToolbar(elId);
   }
 
   function plotPosComparison(elId, teamName, posRows) {
@@ -362,16 +460,16 @@
       { y: groups, x: posRows.map((r) => Number(r.team_ev) || 0), name: teamName || "Your Team", type: "bar", orientation: "h", marker: { color: "#38BDF8" } },
       { y: groups, x: posRows.map((r) => Number(r.league_avg_ev) || 0), name: "League Avg", type: "bar", orientation: "h", marker: { color: "#475569" } },
     ];
+    const h = compact ? 315 : 295;
+    _reservePlotHeight(elId, h);
     global.Plotly.newPlot(elId, traces, makeLayout({
       barmode: "group",
-      title: { text: compact ? "Positional Strength vs Avg" : "Positional Strength vs. League Average (Weekly EV)", font: { size: compact ? 12.5 : 14, color: "#F1F5F9" }, x: 0.02 },
+      title: { text: compact ? "Positional Strength vs Avg" : "Positional Strength vs. League Average (Weekly EV)", font: { size: compact ? 12.5 : 14, color: "#F1F5F9" }, x: 0.02, y: 0.96, yref: "container", yanchor: "top" },
       xaxis: { type: "linear", title: "Weekly EV" },
       yaxis: { type: "category", automargin: true },
-      height: compact ? 315 : 275,
-      margin: compact ? { t: 40, b: 88, l: 16, r: 10 } : { t: 52, b: 36, l: 16, r: 16 },
-      legend: compact
-        ? { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
-        : { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
+      height: h,
+      margin: compact ? { t: 42, b: 104, l: 16, r: 10 } : { t: 46, b: 76, l: 16, r: 16 },
+      legend: { orientation: "h", y: compact ? -0.26 : -0.22, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } },
     }), PLOTLY_CFG);
   }
 
@@ -384,16 +482,16 @@
       { x: teams, y: rows.map((r) => Number(r.bye_pct) || 0), name: "Top-2 Bye %", type: "bar", marker: { color: "#60A5FA" } },
       { x: teams, y: rows.map((r) => Number(r.champ_pct) || 0), name: "Championship %", type: "bar", marker: { color: "#31CF8E" } },
     ];
+    const h = compact ? 375 : 350;
+    _reservePlotHeight(elId, h);
     global.Plotly.newPlot(elId, traces, makeLayout({
       barmode: "group",
-      title: { text: compact ? "Playoff, Bye & Champ Odds" : "Playoff, First-Round Bye & Championship Probabilities", font: { size: compact ? 12.5 : 14, color: "#F4F7FA" }, x: 0.02 },
+      title: { text: compact ? "Playoff, Bye & Champ Odds" : "Playoff, First-Round Bye & Championship Probabilities", font: { size: compact ? 12.5 : 14, color: "#F4F7FA" }, x: 0.02, y: 0.96, yref: "container", yanchor: "top" },
       xaxis: { type: "category", automargin: true },
       yaxis: { type: "linear", title: "Probability %", range: [0, 105] },
-      height: compact ? 370 : 330,
-      margin: compact ? { t: 40, b: 108, l: 42, r: 10 } : { t: 56, b: 56, l: 54, r: 18 },
-      legend: compact
-        ? { orientation: "h", y: -0.28, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
-        : { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
+      height: h,
+      margin: compact ? { t: 42, b: 108, l: 42, r: 10 } : { t: 46, b: 84, l: 54, r: 18 },
+      legend: { orientation: "h", y: compact ? -0.26 : -0.24, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } },
     }), PLOTLY_CFG);
   }
 
@@ -422,16 +520,17 @@
         { x, y: sel.map((r) => Number(r.points)), name: compact ? "Actual Score" : "Actual Lock-In Score", mode: "lines+markers", fill: "tonexty", fillcolor: "rgba(56,189,248,0.12)", line: { color: "#10B981", width: 3.2 } },
         { x, y: sel.map((r) => Number(r.passive_pts)), name: compact ? "Passive Baseline" : "Passive Final-Game Baseline", mode: "lines+markers", line: { color: "#94A3B8", width: 2, dash: "dot" } }
       );
+      const h = compact ? 405 : 375;
+      _reservePlotHeight(elId, h);
       global.Plotly.newPlot(elId, traces, makeLayout({
-        title: { text: compact ? `${myTeamName}: Actual vs Max` : `${myTeamName}: Actual vs Starter Max, Full-Roster Slot Max & Passive`, font: { size: compact ? 12.5 : 14, color: "#F1F5F9" }, x: 0.02 },
+        title: { text: compact ? `${myTeamName}: Actual vs Max` : `${myTeamName}: Actual vs Starter Max, Full-Roster Slot Max & Passive`, font: { size: compact ? 12.5 : 14, color: "#F1F5F9" }, x: 0.02, y: 0.96, yref: "container", yanchor: "top" },
         xaxis: { type: "category", automargin: true },
         yaxis: { type: "linear", title: "Weekly FPTS" },
-        height: compact ? 400 : 360,
-        margin: compact ? { t: 40, b: 108, l: 42, r: 10 } : { t: 58, b: 44, l: 56, r: 18 },
-        legend: compact
-          ? { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
-          : { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
+        height: h,
+        margin: compact ? { t: 42, b: 108, l: 42, r: 10 } : { t: 46, b: 84, l: 56, r: 18 },
+        legend: { orientation: "h", y: compact ? -0.26 : -0.22, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } },
       }), PLOTLY_CFG);
+    _attachChartToolbar(elId);
       return;
     }
 
@@ -464,56 +563,96 @@
     });
     const yaxis = { type: "linear", title: yTitle };
     if (revY) yaxis.autorange = "reversed";
+    const h = compact ? 430 : 400;
+    _reservePlotHeight(elId, h);
     global.Plotly.newPlot(elId, traces, makeLayout({
-      title: { text: `Trajectory — ${title}`, font: { size: compact ? 12.5 : 14, color: "#F1F5F9" }, x: 0.02 },
+      title: { text: `Trajectory — ${title}`, font: { size: compact ? 12.5 : 14, color: "#F1F5F9" }, x: 0.02, y: 0.96, yref: "container", yanchor: "top" },
       xaxis: { type: "category", automargin: true },
       yaxis,
-      height: compact ? 430 : 390,
-      margin: compact ? { t: 40, b: 108, l: 42, r: 10 } : { t: 62, b: 64, l: 56, r: 18 },
-      legend: compact
-        ? { orientation: "h", y: -0.22, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
-        : { orientation: "h", y: -0.18, x: 0.5, xanchor: "center" },
+      height: h,
+      margin: compact ? { t: 42, b: 108, l: 42, r: 10 } : { t: 46, b: 84, l: 56, r: 18 },
+      legend: { orientation: "h", y: compact ? -0.26 : -0.22, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } },
     }), PLOTLY_CFG);
+  }
+
+  function _smartScatterTextPositions(xs, ys, xRange, yRange, compact) {
+    const xSpan = Math.max(1e-6, xRange[1] - xRange[0]);
+    const ySpan = Math.max(1e-6, yRange[1] - yRange[0]);
+    const pts = xs.map((x, i) => ({
+      i,
+      nx: (Number(x) - xRange[0]) / xSpan,
+      ny: (Number(ys[i]) - yRange[0]) / ySpan,
+    }));
+    return pts.map((p) => {
+      let h = "center";
+      if (p.nx < (compact ? 0.36 : 0.22)) h = "right";
+      else if (p.nx > (compact ? 0.64 : 0.78)) h = "left";
+      let v = p.ny > 0.78 ? "bottom" : "top";
+      if (v === "top") {
+        const closeAbove = pts.some(
+          (q) => q.i !== p.i && q.ny > p.ny && (q.ny - p.ny) < 0.16 && Math.abs(q.nx - p.nx) < 0.28
+        );
+        if (closeAbove && p.ny > 0.22) v = "bottom";
+      }
+      return `${v} ${h}`;
+    });
   }
 
   function plotHistoryQuadrant(elId, sumRows, mode) {
     if (!global.Plotly || !sumRows || !sumRows.length) return;
+    const compact = isCompactPlot(elId);
     let rows = sumRows, xKey, yKey, title, xTitle, yTitle;
     const hasLi = sumRows.some((r) => r.lockin_skill_pct !== null && r.lockin_skill_pct !== undefined);
     if (mode === "skill" && hasLi) {
       rows = sumRows.filter((r) => r.lockin_skill_pct !== null && r.avg_oracle_max !== null);
       xKey = "avg_oracle_max"; yKey = "lockin_skill_pct";
-      title = "Lock-In Skill % vs Theoretical Roster Ceiling";
+      title = compact ? "Skill % vs Roster Ceiling" : "Lock-In Skill % vs Theoretical Roster Ceiling";
       xTitle = "Avg Theoretical Max (Roster Ceiling)";
       yTitle = "Lock-In Skill % Above Passive";
     } else {
       xKey = "std_fpts"; yKey = "norm_weekly_fpts";
-      title = "Slot-Normalized Scoring vs Volatility (SD)";
+      title = compact ? "Scoring vs Volatility (SD)" : "Slot-Normalized Scoring vs Volatility (SD)";
       xTitle = "Weekly Std Dev";
       yTitle = "Normalized 9-Slot Weekly FPTS";
     }
-    const xs = rows.map((r) => Number(r[xKey]));
-    const ys = rows.map((r) => Number(r[yKey]));
+    const xs = rows.map((r) => Number(r[xKey])).filter(Number.isFinite);
+    const ys = rows.map((r) => Number(r[yKey])).filter(Number.isFinite);
     const meanX = xs.reduce((a, b) => a + b, 0) / Math.max(1, xs.length);
     const meanY = ys.reduce((a, b) => a + b, 0) / Math.max(1, ys.length);
+    const minX = xs.length ? Math.min(...xs) : 0;
+    const maxX = xs.length ? Math.max(...xs) : 100;
+    const minY = ys.length ? Math.min(...ys) : 0;
+    const maxY = ys.length ? Math.max(...ys) : 100;
+    const padX = Math.max(2, (maxX - minX) * (compact ? 0.18 : 0.16));
+    const padY = Math.max(1.5, (maxY - minY) * 0.18);
+    const xRange = [minX - padX, maxX + padX];
+    const yRange = [minY - padY * 0.8, maxY + padY];
+    const rawX = rows.map((r) => Number(r[xKey]));
+    const rawY = rows.map((r) => Number(r[yKey]));
+    const textPositions = _smartScatterTextPositions(rawX, rawY, xRange, yRange, compact);
+    const h = compact ? 340 : 360;
+    _reservePlotHeight(elId, h);
     global.Plotly.newPlot(elId, [{
-      x: xs,
-      y: ys,
+      x: rawX,
+      y: rawY,
       text: rows.map((r) => r.manager),
       mode: "markers+text",
-      textposition: "top center",
+      textposition: textPositions,
+      textfont: { size: 11, color: "#E2E8F0" },
+      cliponaxis: true,
       marker: {
         size: 11,
         color: rows.map((r) => Number(r.allplay_win_pct)),
         colorscale: "Viridis",
         showscale: true,
-        colorbar: { title: "AP%", thickness: 12 },
+        colorbar: { title: "AP%", thickness: compact ? 8 : 12 },
       },
     }], makeLayout({
-      title: { text: title, font: { size: 13.5, color: "#F1F5F9" }, x: 0.02 },
-      xaxis: { type: "linear", title: xTitle },
-      yaxis: { type: "linear", title: yTitle },
-      height: 360,
+      title: { text: title, font: { size: compact ? 12.5 : 13.5, color: "#F1F5F9" }, x: 0.02, y: 0.96, yref: "container", yanchor: "top" },
+      xaxis: { type: "linear", title: xTitle, range: xRange },
+      yaxis: { type: "linear", title: yTitle, range: yRange },
+      height: h,
+      margin: compact ? { t: 42, b: 54, l: 46, r: 10 } : { t: 46, b: 54, l: 58, r: 18 },
       shapes: [
         { type: "line", x0: meanX, x1: meanX, y0: 0, y1: 1, yref: "paper", line: { color: "#64748B", dash: "dash", width: 1 } },
         { type: "line", x0: 0, x1: 1, xref: "paper", y0: meanY, y1: meanY, line: { color: "#64748B", dash: "dash", width: 1 } },
@@ -523,36 +662,58 @@
 
   function plotHistoryLuck(elId, sumRows) {
     if (!global.Plotly || !sumRows || !sumRows.length) return;
+    const compact = isCompactPlot(elId);
+    const xs = sumRows.map((r) => Number(r.allplay_win_pct)).filter(Number.isFinite);
+    const ys = sumRows.map((r) => Number(r.h2h_win_pct)).filter(Number.isFinite);
+    const minX = xs.length ? Math.min(...xs) : 0;
+    const maxX = xs.length ? Math.max(...xs) : 100;
+    const minY = ys.length ? Math.min(...ys) : 0;
+    const maxY = ys.length ? Math.max(...ys) : 100;
+    const padX = Math.max(4, (maxX - minX) * (compact ? 0.18 : 0.16));
+    const padY = Math.max(4, (maxY - minY) * 0.18);
+    const xRange = [Math.max(-8, minX - padX), Math.min(108, maxX + padX)];
+    const yRange = [Math.max(-8, minY - padY * 0.8), Math.min(108, maxY + padY)];
+    const rawX = sumRows.map((r) => Number(r.allplay_win_pct));
+    const rawY = sumRows.map((r) => Number(r.h2h_win_pct));
+    const textPositions = _smartScatterTextPositions(rawX, rawY, xRange, yRange, compact);
+    const h = compact ? 340 : 360;
+    _reservePlotHeight(elId, h);
     global.Plotly.newPlot(elId, [{
-      x: sumRows.map((r) => Number(r.allplay_win_pct)),
-      y: sumRows.map((r) => Number(r.h2h_win_pct)),
+      x: rawX,
+      y: rawY,
       text: sumRows.map((r) => r.manager),
       customdata: sumRows.map((r) => Number(r.schedule_luck_wins)),
       hovertemplate: "<b>%{text}</b><br>All-Play: %{x:.1f}%<br>H2H: %{y:.1f}%<br>Luck: %{customdata:+.2f} W<extra></extra>",
       mode: "markers+text",
-      textposition: "top center",
+      textposition: textPositions,
+      textfont: { size: 11, color: "#E2E8F0" },
+      cliponaxis: true,
       marker: {
         size: 11,
         color: sumRows.map((r) => Number(r.schedule_luck_wins)),
         colorscale: [[0, "#F43F5E"], [0.5, "#94A3B8"], [1, "#10B981"]],
         cmid: 0,
         showscale: true,
-        colorbar: { title: "Luck W", thickness: 12 },
+        colorbar: { title: "Luck W", thickness: compact ? 8 : 12 },
       },
     }], makeLayout({
-      title: { text: "Schedule Luck: Actual H2H Win% vs All-Play Win%", font: { size: 13.5, color: "#F1F5F9" }, x: 0.02 },
-      xaxis: { type: "linear", title: "Round-Robin All-Play Win %" },
-      yaxis: { type: "linear", title: "Actual H2H Win %" },
-      height: 360,
+      title: { text: compact ? "Luck: H2H vs All-Play %" : "Schedule Luck: Actual H2H Win% vs All-Play Win%", font: { size: compact ? 12.5 : 13.5, color: "#F1F5F9" }, x: 0.02, y: 0.96, yref: "container", yanchor: "top" },
+      xaxis: { type: "linear", title: "Round-Robin All-Play Win %", range: xRange },
+      yaxis: { type: "linear", title: "Actual H2H Win %", range: yRange },
+      height: h,
+      margin: compact ? { t: 42, b: 54, l: 46, r: 10 } : { t: 46, b: 54, l: 58, r: 18 },
       shapes: [{ type: "line", x0: 0, y0: 0, x1: 100, y1: 100, line: { color: "#64748B", dash: "dash", width: 1 } }],
     }), PLOTLY_CFG);
   }
 
   function plotHistoryHeatmap(elId, matrix) {
     if (!global.Plotly || !matrix || !matrix.managers || !matrix.managers.length) return;
+    const compact = isCompactPlot(elId);
     const textVals = (matrix.values || []).map((row) =>
       row.map((v) => (v === null || v === undefined ? "—" : `${Number(v).toFixed(0)}%`))
     );
+    const h = compact ? 380 : 430;
+    _reservePlotHeight(elId, h);
     global.Plotly.newPlot(elId, [{
       z: matrix.values,
       x: matrix.managers,
@@ -567,16 +728,17 @@
       ygap: 2,
       hovertemplate: "%{y} vs %{x}: %{text}<extra></extra>",
     }], makeLayout({
-      title: { text: "Pairwise Round-Robin Win% (Row Manager vs Column Manager)", font: { size: 13.5, color: "#F1F5F9" }, x: 0.02 },
+      title: { text: compact ? "Pairwise Round-Robin Win%" : "Pairwise Round-Robin Win% (Row Manager vs Column Manager)", font: { size: compact ? 12.5 : 13.5, color: "#F1F5F9" }, x: 0.02, y: 0.96, yref: "container", yanchor: "top" },
       xaxis: { type: "category", side: "bottom", automargin: true },
       yaxis: { type: "category", autorange: "reversed", automargin: true },
-      height: 430,
-      margin: { t: 48, b: 64, l: 20, r: 20 },
+      height: h,
+      margin: compact ? { t: 42, b: 64, l: 16, r: 10 } : { t: 46, b: 64, l: 20, r: 20 },
     }), PLOTLY_CFG);
   }
 
   function plotDraftQuadrant(elId, picks) {
     if (!global.Plotly || !picks || !picks.length) return;
+    const compact = isCompactPlot(elId);
     const rows = picks.filter((r) => r.healthy_surplus_wk !== null && r.healthy_surplus_wk !== undefined);
     const verdicts = [...new Set(rows.map((r) => r.verdict))];
     const palette = {
@@ -598,18 +760,21 @@
         marker: { size: 9, color: palette[v] || "#38BDF8", opacity: 0.88 },
       };
     });
+    const h = compact ? 405 : 390;
+    _reservePlotHeight(elId, h);
     global.Plotly.newPlot(elId, traces, makeLayout({
-      title: { text: "Injury vs Talent Quadrant (Availability vs Healthy Surplus/wk)", font: { size: 13.5, color: "#F1F5F9" }, x: 0.02 },
+      title: { text: compact ? "Availability vs Surplus/wk" : "Injury vs Talent Quadrant (Availability vs Healthy Surplus/wk)", font: { size: compact ? 12.5 : 13.5, color: "#F1F5F9" }, x: 0.02, y: 0.96, yref: "container", yanchor: "top" },
       xaxis: { type: "linear", title: "Availability (% Weeks Played)" },
       yaxis: { type: "linear", title: "Healthy Surplus (FPTS/wk)" },
-      height: 390,
-      margin: { t: 48, b: 84, l: 56, r: 18 },
-      legend: { orientation: "h", y: -0.24, x: 0.5, xanchor: "center" },
+      height: h,
+      margin: compact ? { t: 42, b: 108, l: 44, r: 10 } : { t: 46, b: 84, l: 56, r: 18 },
+      legend: { orientation: "h", y: compact ? -0.26 : -0.22, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } },
       shapes: [
         { type: "line", x0: 60, x1: 60, y0: 0, y1: 1, yref: "paper", line: { color: "#64748B", dash: "dash", width: 1 } },
         { type: "line", x0: 0, x1: 1, xref: "paper", y0: 0, y1: 0, line: { color: "#64748B", dash: "dash", width: 1 } },
       ],
     }), PLOTLY_CFG);
+    _attachChartToolbar(elId);
   }
 
   function plotDraftCurve(elId, picks, lensMode, xAxisMode) {
@@ -649,20 +814,22 @@
         line: { color: "#38BDF8", width: 2.5, dash: "dash" },
       });
     }
+    const h = compact ? 420 : 395;
+    _reservePlotHeight(elId, h);
     global.Plotly.newPlot(elId, traces, makeLayout({
-      title: { text: `${yLbl} vs ${xLbl}`, font: { size: compact ? 12.5 : 13.5, color: "#F1F5F9" }, x: 0.02 },
+      title: { text: `${yLbl} vs ${xLbl}`, font: { size: compact ? 12.5 : 13.5, color: "#F1F5F9" }, x: 0.02, y: 0.96, yref: "container", yanchor: "top" },
       xaxis: { type: "linear", title: xLbl },
       yaxis: { type: "linear", title: yLbl },
-      height: compact ? 430 : 390,
-      margin: compact ? { t: 40, b: 98, l: 44, r: 10 } : { t: 48, b: 56, l: 58, r: 18 },
-      legend: compact
-        ? { orientation: "h", y: -0.24, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
-        : { orientation: "h", y: 1.03, yanchor: "bottom", x: 0.78, xanchor: "right" },
+      height: h,
+      margin: compact ? { t: 42, b: 104, l: 44, r: 10 } : { t: 46, b: 78, l: 58, r: 18 },
+      legend: { orientation: "h", y: compact ? -0.26 : -0.22, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } },
     }), PLOTLY_CFG);
+    _attachChartToolbar(elId);
   }
 
   function plotFeatureImportance(elId, featImp, opts = {}) {
     if (!global.Plotly || !featImp || !featImp.length) return;
+    const compact = isCompactPlot(elId);
     const sorted = [...featImp].sort((a, b) => Number(a.ridge_abs_beta) - Number(b.ridge_abs_beta));
     const labelsMap = {
       same_pos_min_vacuum: "Same-Pos Min Vacuum",
@@ -709,6 +876,8 @@
       const nm = labelsMap[r.feature] || r.feature;
       return `<b>${nm}</b> (${r.feature})<br>Effect per +1 SD: <b>${sgn}${b.toFixed(2)} ${unit}</b>`;
     });
+    const h = opts.height || 360;
+    _reservePlotHeight(elId, h);
     global.Plotly.newPlot(elId, [{
       x: sorted.map((r) => Number(r.ridge_abs_beta)),
       y: sorted.map((r) => labelsMap[r.feature] || r.feature),
@@ -718,11 +887,11 @@
       customdata: hoverTxt,
       hovertemplate: "%{customdata}<extra></extra>",
     }], makeLayout({
-      title: { text: title, font: { size: 13.5, color: "#F1F5F9" }, x: 0.02 },
+      title: { text: title, font: { size: compact ? 12.5 : 13.5, color: "#F1F5F9" }, x: 0.02, y: 0.96, yref: "container", yanchor: "top" },
       xaxis: { type: "linear", title: xTitle },
       yaxis: { type: "category", automargin: true },
-      height: opts.height || 360,
-      margin: { t: 48, b: 42, l: 16, r: 18 },
+      height: h,
+      margin: compact ? { t: 42, b: 44, l: 12, r: 10 } : { t: 46, b: 42, l: 16, r: 18 },
     }), PLOTLY_CFG);
   }
 
@@ -731,7 +900,7 @@
     const compact = isCompactPlot(elId);
     const palette = [
       "#38BDF8", "#F97316", "#31CF8E", "#60A5FA", "#FB7185",
-      "#FBBF24", "#2DD4BF", "#E879F9", "#34D399", "#F59E0B",
+      "#FBBF24", "#2DD4BF", "#06B6D4", "#34D399", "#F59E0B",
     ];
     const allPts = teamsList.flatMap((t) => t.draws_sample || []).map(Number).filter(Number.isFinite);
     const minX = allPts.length ? Math.min(...allPts) - 10 : 120;
@@ -769,16 +938,16 @@
       : (teamsList.length === 2
         ? `${teamsList[0].display_name} vs ${teamsList[1].display_name} — Correlated Density Curves`
         : `Multi-Team Comparison (${teamsList.length} Teams) — Correlated Density Curves`);
+    const h = compact ? 385 : 350;
+    _reservePlotHeight(elId, h);
     global.Plotly.newPlot(elId, traces, makeLayout({
-      title: { text: titleStr, font: { size: compact ? 12.5 : 14, color: "#F1F5F9" }, x: 0.02 },
+      title: { text: titleStr, font: { size: compact ? 12.5 : 14, color: "#F1F5F9" }, x: 0.02, y: 0.96, yref: "container", yanchor: "top" },
       xaxis: { type: "linear", title: compact ? "Weekly FPTS" : "Projected Weekly Fantasy Points" },
       yaxis: { type: "linear", title: compact ? "Density (%)" : "Probability Density (%)" },
       shapes,
-      height: compact ? 375 : 320,
-      margin: compact ? { t: 40, b: 108, l: 42, r: 10 } : { t: 60, b: 42, l: 54, r: 18 },
-      legend: compact
-        ? { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
-        : { orientation: "h", y: 1.03, yanchor: "bottom", x: 1, xanchor: "right" },
+      height: h,
+      margin: compact ? { t: 42, b: 108, l: 42, r: 10 } : { t: 46, b: 84, l: 54, r: 18 },
+      legend: { orientation: "h", y: compact ? -0.26 : -0.22, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } },
     }), PLOTLY_CFG);
   }
 
@@ -993,7 +1162,7 @@
         {
           x, y: projB, yaxis: "y3", type: "scatter", mode: "lines+markers",
           name: `${traj.team_b} Proj`,
-          line: { color: "#FB7185", width: 2.2, dash: "dot" },
+          line: { color: "#FB7185", width: 2.2, dash: "dot", shape: "spline", smoothing: 0.72 },
           marker: { size: 5.5, color: "#FB7185", line: { color: "#0D141C", width: 1 } },
           text: hoverProjB,
           hoverinfo: "text",
@@ -1082,6 +1251,7 @@
       });
     }
 
+    const h = compact ? (hasProj ? 560 : 440) : (hasProj ? 520 : 410);
     const layoutCfg = {
       title: {
         text: compact
@@ -1113,7 +1283,7 @@
       },
       shapes,
       annotations,
-      height: compact ? (hasProj ? 560 : 440) : (hasProj ? 520 : 410),
+      height: h,
       margin: compact ? { t: 62, b: 148, l: 42, r: 42 } : { t: 54, b: 102, l: 58, r: 60 },
       legend: compact
         ? { orientation: "h", y: -0.34, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
@@ -1128,11 +1298,363 @@
       };
     }
 
+    _reservePlotHeight(elId, h);
     global.Plotly.newPlot(elId, traces, makeLayout(layoutCfg), PLOTLY_CFG);
+    _attachChartToolbar(elId);
+  }
+
+
+  function _escapeSvgText(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function _shortGameDay(dateStr, lbl) {
+    if (dateStr && /^\d{4}-\d{2}-\d{2}/.test(String(dateStr))) {
+      const parts = String(dateStr).slice(0, 10).split("-").map(Number);
+      const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+      const names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+      return names[dt.getUTCDay()];
+    }
+    const m = String(lbl || "").match(/^(\d{2}\/\d{2})/);
+    return m ? m[1] : String(lbl || "").slice(0, 5);
+  }
+
+  function _shortGameOpp(lbl) {
+    const s = String(lbl || "").replace(/\s*\[Cup\]/i, "").trim();
+    const m = s.match(/(?:vs|@)\s+([A-Z]{2,4})/i);
+    if (!m) return s.slice(0, 7);
+    const sep = /@/i.test(s) ? "@" : "vs";
+    return `${sep} ${m[1].toUpperCase()}`;
+  }
+
+  function buildStaircaseSvg(row, activePlayedIdx = 0, todayDate = "") {
+    if (!row) return "";
+    const played = Array.isArray(row.played_games) ? row.played_games : [];
+    const rem = Array.isArray(row.rem_games_detail) ? row.rem_games_detail : [];
+    const evCut = row.ev_cutoff != null && Number.isFinite(Number(row.ev_cutoff)) ? Number(row.ev_cutoff) : null;
+    const winCut = row.win_opt_cutoff != null && Number.isFinite(Number(row.win_opt_cutoff)) ? Number(row.win_opt_cutoff) : evCut;
+    const status = String(row.status || "").toUpperCase();
+
+    const games = [];
+    played.forEach((pg, idx) => {
+      const isLastPlayed = idx === played.length - 1;
+      let cut = null;
+      if (rem.length > 0) {
+        if (isLastPlayed && status === "PLAYED_OPEN") {
+          cut = winCut != null ? winCut : evCut;
+        } else if (evCut != null) {
+          cut = evCut;
+        } else if (rem[0] && rem[0].ev_cutoff != null) {
+          cut = Number(rem[0].ev_cutoff);
+        }
+      }
+      games.push({
+        kind: "played",
+        playedIdx: idx,
+        lbl: _shortGameDay(pg.date, pg.label),
+        opp: _shortGameOpp(pg.label),
+        score: Number(pg.fpts ?? 0),
+        proj: null,
+        cut,
+        isTonight: false,
+      });
+    });
+
+    rem.forEach((rg, idx) => {
+      const cutRaw = rg.ev_cutoff != null && Number.isFinite(Number(rg.ev_cutoff)) ? Number(rg.ev_cutoff) : null;
+      games.push({
+        kind: "rem",
+        playedIdx: -1,
+        lbl: _shortGameDay(rg.date, rg.label),
+        opp: _shortGameOpp(rg.label),
+        score: null,
+        proj: Number(rg.mu ?? 0),
+        cut: idx === rem.length - 1 ? null : cutRaw,
+        isTonight: Boolean(todayDate && rg.date && String(rg.date).slice(0, 10) === String(todayDate).slice(0, 10)),
+      });
+    });
+
+    if (!games.length) {
+      return "";
+    }
+
+    // Ensure non-null cutoff sequence is non-increasing across chronological games
+    let prevNonNull = null;
+    for (let i = games.length - 1; i >= 0; i--) {
+      if (games[i].cut != null) {
+        if (prevNonNull != null && games[i].cut < prevNonNull) {
+          games[i].cut = prevNonNull;
+        }
+        prevNonNull = games[i].cut;
+      }
+    }
+
+    const n = games.length;
+    const W = 340, H = 140, pL = 10, pR = 10, pT = 24, pB = 34;
+    const plotW = W - pL - pR;
+    const plotH = H - pT - pB;
+    const colW = plotW / n;
+    const vals = games.map((g) => (g.score != null ? g.score : g.proj));
+    const cuts = games.map((g) => g.cut).filter((c) => c != null && Number.isFinite(c));
+    const maxVal = Math.max(...vals, ...cuts, 12) * 1.22;
+    const yOf = (v) => pT + plotH - (Math.max(0, v) / maxVal) * plotH;
+    const baseLineY = pT + plotH;
+
+    let stepPath = "";
+    const stepLabels = [];
+    let hasAnyCut = false;
+    games.forEach((g, i) => {
+      const x0 = pL + i * colW;
+      const x1 = x0 + colW;
+      const isFinal = g.cut == null;
+      if (!isFinal) hasAnyCut = true;
+      const yStep = isFinal ? (baseLineY - plotH * 0.20) : yOf(g.cut);
+      if (i === 0) stepPath += `M ${x0.toFixed(1)} ${yStep.toFixed(1)} L ${x1.toFixed(1)} ${yStep.toFixed(1)}`;
+      else stepPath += ` L ${x0.toFixed(1)} ${yStep.toFixed(1)} L ${x1.toFixed(1)} ${yStep.toFixed(1)}`;
+      stepLabels.push({
+        cx: x0 + colW / 2,
+        y: yStep - 5,
+        txt: isFinal ? "FINAL" : g.cut.toFixed(1),
+      });
+    });
+
+    const barWidth = Math.min(46, colW * 0.56);
+    const barsHtml = games.map((g, i) => {
+      const isDone = g.kind === "played";
+      const isPicked = isDone && g.playedIdx === activePlayedIdx;
+      const v = g.score != null ? g.score : g.proj;
+      const cx = pL + i * colW + colW / 2;
+      const bx = cx - barWidth / 2;
+      const by = yOf(v);
+      const bh = Math.max(8, baseLineY - by);
+      const beatCut = isDone && (g.cut == null || v >= g.cut);
+      const fill = isDone
+        ? (beatCut ? "#31CF8E" : "#F59E0B")
+        : (g.isTonight ? "#38BDF8" : "#223042");
+      const stroke = isPicked ? "#F4F7FA" : "none";
+      const cls = isDone ? "ck-stair-hit" : "";
+      const dataAttr = isDone ? `data-pick-game="${g.playedIdx}" role="button" tabindex="0" aria-label="Select ${_escapeSvgText(g.lbl)} ${_escapeSvgText(g.opp)} ${v.toFixed(1)} points"` : "";
+      // Place bar score cleanly inside tall bars to eliminate collisions with bare cutoff numbers above steps
+      const isFinalStep = g.cut == null;
+      const yStep = isFinalStep ? (baseLineY - plotH * 0.20) : yOf(g.cut);
+      const insideBar = bh >= 24;
+      let scoreY = insideBar ? (by + 14) : (Math.abs(by - yStep) < 15 ? baseLineY - 5 : by - 5);
+      if (insideBar && !isFinalStep && Math.abs(scoreY - yStep) < 11) {
+        scoreY = Math.min(baseLineY - 5, yStep + 14);
+      }
+      const scoreFill = insideBar
+        ? (isDone ? "#07130E" : "#E6EEF7")
+        : "#C5D2E0";
+      return `
+        <g class="${cls}" ${dataAttr}>
+          <rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${fill}" fill-opacity="${isDone ? "0.94" : "0.88"}" stroke="${stroke}" stroke-width="${isPicked ? "1.8" : "0"}" />
+          <text x="${cx.toFixed(1)}" y="${scoreY.toFixed(1)}" text-anchor="middle" fill="${scoreFill}" font-size="10.5" font-weight="800" class="mono">${v.toFixed(g.score != null ? 1 : 0)}</text>
+          <text x="${cx.toFixed(1)}" y="${(baseLineY + 13).toFixed(1)}" text-anchor="middle" fill="${isPicked ? "#38BDF8" : "#C5D2E0"}" font-size="10.5" font-weight="${isPicked ? "800" : "600"}">${_escapeSvgText(g.lbl)}${isPicked ? " ·" : ""}</text>
+          <text x="${cx.toFixed(1)}" y="${(baseLineY + 25).toFixed(1)}" text-anchor="middle" fill="#8FA3B8" font-size="9.5">${_escapeSvgText(g.opp)}</text>
+        </g>`;
+    }).join("");
+
+    const cutOverlay = (hasAnyCut || n > 0)
+      ? `<path d="${stepPath}" fill="none" stroke="#F59E0B" stroke-width="2.2" stroke-linejoin="miter" />
+         ${stepLabels.map((sl) => `
+           <text x="${sl.cx.toFixed(1)}" y="${(sl.y - 2).toFixed(1)}" text-anchor="middle" fill="${sl.txt === "FINAL" ? "#F4F7FA" : "#FDE68A"}" font-size="11" font-weight="800" class="mono">${_escapeSvgText(sl.txt)}</text>
+         `).join("")}`
+      : "";
+
+    return `
+      <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;" role="img" aria-label="Game scores against descending DP lock cutoff staircase">
+        <line x1="${pL}" x2="${W - pR}" y1="${baseLineY}" y2="${baseLineY}" stroke="#253445" stroke-width="1" />
+        ${barsHtml}
+        ${cutOverlay}
+      </svg>`;
+  }
+
+  function _smoothSvgPath(coords) {
+    if (!coords || !coords.length) return "";
+    if (coords.length === 1) return `M ${coords[0][0].toFixed(1)} ${coords[0][1].toFixed(1)}`;
+    let d = `M ${coords[0][0].toFixed(1)} ${coords[0][1].toFixed(1)}`;
+    for (let i = 0; i < coords.length - 1; i++) {
+      const p0 = coords[i];
+      const p1 = coords[i + 1];
+      const cx = (p0[0] + p1[0]) / 2;
+      d += ` C ${cx.toFixed(1)} ${p0[1].toFixed(1)}, ${cx.toFixed(1)} ${p1[1].toFixed(1)}, ${p1[0].toFixed(1)} ${p1[1].toFixed(1)}`;
+    }
+    return d;
+  }
+
+  let _ckSvgUid = 0;
+  function renderCompactTrajectorySvg(container, data, isSimMode = false) {
+    const el = typeof container === "string" ? document.querySelector(container) : container;
+    if (!el) return;
+    const pts = (data && data.win_trajectory && Array.isArray(data.win_trajectory.points))
+      ? data.win_trajectory.points
+      : [];
+    if (pts.length < 2) {
+      el.innerHTML = `<div class="muted" style="font-size:11.5px;padding:18px 6px;text-align:center;">Weekly trajectory unavailable for this matchup.</div>`;
+      return;
+    }
+    const uid = ++_ckSvgUid;
+    const W = 360, H = 148, pL = 34, pR = 14, pT = 18, pB = 22;
+    const xOf = (i) => pL + (i / (pts.length - 1)) * (W - pL - pR);
+    const wpPct = (p) => Math.max(0, Math.min(100, Number(p.win_prob ?? 0.5) * 100));
+    const loPct = (p) => Math.max(0, Math.min(100, Number(p.win_prob_p10 ?? p.win_prob ?? 0.5) * 100));
+    const hiPct = (p) => Math.max(0, Math.min(100, Number(p.win_prob_p90 ?? p.win_prob ?? 0.5) * 100));
+
+    const allVals = pts.flatMap((p) => [wpPct(p), loPct(p), hiPct(p)]);
+    const minRaw = Math.min(...allVals);
+    const maxRaw = Math.max(...allVals);
+    const yMin = minRaw >= 48 ? 45 : (minRaw >= 20 ? 15 : 0);
+    const yMax = maxRaw <= 52 ? 55 : 100;
+    const yOf = (v) => pT + (1 - (Math.max(yMin, Math.min(yMax, v)) - yMin) / Math.max(10, yMax - yMin)) * (H - pT - pB);
+
+    const lineCoords = pts.map((p, i) => [xOf(i), yOf(wpPct(p))]);
+    const smoothLine = _smoothSvgPath(lineCoords);
+    const upperCoords = pts.map((p, i) => [xOf(i), yOf(hiPct(p))]);
+    const lowerCoords = [...pts].reverse().map((p, j) => {
+      const i = pts.length - 1 - j;
+      return [xOf(i), yOf(loPct(p))];
+    });
+    const bandPath = `${_smoothSvgPath(upperCoords)} L ${lowerCoords[0][0].toFixed(1)},${lowerCoords[0][1].toFixed(1)} ${_smoothSvgPath(lowerCoords).replace(/^M [^ ]+ [^ ]+/, "")} Z`;
+    const areaPath = `${smoothLine} L ${xOf(pts.length - 1).toFixed(1)},${(H - pB).toFixed(1)} L ${xOf(0).toFixed(1)},${(H - pB).toFixed(1)} Z`;
+
+    const nowIdx = Math.max(0, pts.findIndex((p) => p.phase === "now"));
+    const col = isSimMode ? "#3B82F6" : "#31CF8E";
+    const bandFill = isSimMode ? "rgba(59,130,246,0.16)" : "rgba(56,189,248,0.13)";
+    const gridVals = [yMin, Math.round((yMin + yMax) / 2), yMax];
+    if (yMin < 50 && yMax > 50 && !gridVals.includes(50)) gridVals.push(50);
+    const labelStep = pts.length > 7 ? 2 : 1;
+    const nowX = xOf(nowIdx);
+    const nowWp = wpPct(pts[nowIdx]);
+    const tagX = nowX + 76 > W - pR ? nowX - 78 : nowX + 6;
+    const colW = (W - pL - pR) / Math.max(1, pts.length - 1);
+
+    const fmtReadout = (idx) => {
+      const p = pts[idx];
+      const lbl = String(p.label || "").replace(/\s+\d+\/\d+$/, "");
+      const sdVal = p.remaining_sd != null ? ` · ±${Number(p.remaining_sd).toFixed(1)} SD` : "";
+      return `${lbl} · <b>${wpPct(p).toFixed(1)}%</b> (${loPct(p).toFixed(0)}–${hiPct(p).toFixed(0)}%)${sdVal}`;
+    };
+
+    el.innerHTML = `
+      <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;" role="img" aria-label="Smooth win probability trajectory with uncertainty ribbon">
+        <defs>
+          <linearGradient id="ckTrajGrad_${uid}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${col}" stop-opacity="0.28" />
+            <stop offset="100%" stop-color="${col}" stop-opacity="0.01" />
+          </linearGradient>
+        </defs>
+        ${gridVals.sort((a, b) => a - b).map((v) => `
+          <line x1="${pL}" x2="${W - pR}" y1="${yOf(v).toFixed(1)}" y2="${yOf(v).toFixed(1)}" stroke="rgba(148,163,184,0.12)" stroke-dasharray="${v === 50 ? "4 3" : "none"}" />
+          <text x="${pL - 5}" y="${(yOf(v) + 3.5).toFixed(1)}" text-anchor="end" fill="#8FA3B8" font-size="9.5" class="mono">${v}%</text>
+        `).join("")}
+        <path d="${bandPath}" fill="${bandFill}" />
+        <path d="${areaPath}" fill="url(#ckTrajGrad_${uid})" />
+        <path d="${smoothLine}" fill="none" stroke="${col}" stroke-width="2.4" stroke-linecap="round" />
+        <line id="ckTrajGuide_${uid}" x1="${nowX.toFixed(1)}" x2="${nowX.toFixed(1)}" y1="${pT}" y2="${H - pB}" stroke="#38BDF8" stroke-dasharray="3 3" stroke-width="1.2" />
+        ${pts.map((p, i) => {
+          const isNow = i === nowIdx;
+          const showLbl = isNow || i === 0 || i === pts.length - 1 || i % labelStep === 0;
+          const lblTxt = String(p.label || "").replace(/\s+\d+\/\d+$/, "").slice(0, 5);
+          return `<circle class="ck-traj-pt" data-pt-idx="${i}" cx="${xOf(i).toFixed(1)}" cy="${yOf(wpPct(p)).toFixed(1)}" r="${isNow ? "4" : "2.5"}" fill="${isNow ? "#38BDF8" : col}" stroke="#0D141C" stroke-width="1.2" />`
+            + (showLbl ? `<text x="${xOf(i).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="${isNow ? "#38BDF8" : "#8FA3B8"}" font-size="9.5" font-weight="${isNow ? "800" : "500"}">${_escapeSvgText(lblTxt)}</text>` : "")
+            + `<rect class="ck-traj-hit" data-hit-idx="${i}" x="${(xOf(i) - colW / 2).toFixed(1)}" y="${pT}" width="${Math.max(12, colW).toFixed(1)}" height="${H - pT - pB}" fill="transparent" />`;
+        }).join("")}
+        <rect id="ckTrajTag_${uid}" x="${tagX.toFixed(1)}" y="${(pT - 2).toFixed(1)}" width="72" height="14" rx="3" fill="#0D141C" stroke="rgba(56,189,248,0.52)" stroke-width="0.7" />
+        <text id="ckTrajTagTxt_${uid}" x="${(tagX + 36).toFixed(1)}" y="${(pT + 8).toFixed(1)}" text-anchor="middle" fill="#38BDF8" font-size="9.5" font-weight="800" class="mono">NOW ${nowWp.toFixed(1)}%</text>
+      </svg>
+      <div class="ck-traj-readout" id="ckTrajRead_${uid}">${fmtReadout(nowIdx)}</div>`;
+
+    const guide = el.querySelector(`#ckTrajGuide_${uid}`);
+    const readout = el.querySelector(`#ckTrajRead_${uid}`);
+    const ptNodes = [...el.querySelectorAll(".ck-traj-pt")];
+    const focusIdx = (idx) => {
+      const gx = xOf(idx).toFixed(1);
+      if (guide) { guide.setAttribute("x1", gx); guide.setAttribute("x2", gx); }
+      if (readout) readout.innerHTML = fmtReadout(idx);
+      ptNodes.forEach((c) => {
+        const on = Number(c.dataset.ptIdx) === idx;
+        c.setAttribute("r", on ? "4.5" : "2.5");
+        c.setAttribute("fill", on ? "#38BDF8" : col);
+      });
+    };
+    el.querySelectorAll("[data-hit-idx]").forEach((rect) => {
+      const idx = Number(rect.dataset.hitIdx);
+      rect.addEventListener("pointerenter", () => focusIdx(idx));
+      rect.addEventListener("click", () => focusIdx(idx));
+    });
+  }
+
+  function renderCompactDistSvg(container, data, isSimMode = false) {
+    const el = typeof container === "string" ? document.querySelector(container) : container;
+    if (!el) return;
+    if (!data || !data.my || !data.opp || !Array.isArray(data.my.draws) || !Array.isArray(data.opp.draws)) {
+      el.innerHTML = `<div class="muted" style="font-size:11.5px;padding:18px 6px;text-align:center;">Distribution overlap unavailable.</div>`;
+      return;
+    }
+    const allSamples = data.my.draws.concat(data.opp.draws).map(Number).filter(Number.isFinite);
+    if (allSamples.length < 4) {
+      el.innerHTML = `<div class="muted" style="font-size:11.5px;padding:18px 6px;text-align:center;">Insufficient simulation samples.</div>`;
+      return;
+    }
+    const uid = ++_ckSvgUid;
+    const minX = Math.floor(Math.min(...allSamples) / 10) * 10 - 5;
+    const maxX = Math.ceil(Math.max(...allSamples) / 10) * 10 + 5;
+    const cMy = computeDensityCurve(data.my.draws, minX, maxX, 80);
+    const cOpp = computeDensityCurve(data.opp.draws, minX, maxX, 80);
+    const maxY = Math.max(0.5, ...cMy.y, ...cOpp.y) * 1.14;
+    const W = 360, H = 138, pL = 14, pR = 14, pT = 18, pB = 22;
+    const sx = (v) => pL + ((v - minX) / Math.max(1, maxX - minX)) * (W - pL - pR);
+    const sy = (v) => pT + (H - pT - pB) - (v / maxY) * (H - pT - pB);
+    const makePath = (c) => {
+      const coords = c.x.map((xv, i) => [sx(xv), sy(c.y[i])]);
+      const line = _smoothSvgPath(coords);
+      return {
+        line,
+        area: `${line} L ${sx(c.x[c.x.length - 1]).toFixed(1)},${H - pB} L ${sx(c.x[0]).toFixed(1)},${H - pB} Z`,
+      };
+    };
+    const pMy = makePath(cMy);
+    const pOpp = makePath(cOpp);
+    const myCol = isSimMode ? "#3B82F6" : "#31CF8E";
+    const myMean = Number(data.my.mean || 0);
+    const oppMean = Number(data.opp.mean || 0);
+    const tickCount = 4;
+    const ticks = Array.from({ length: tickCount + 1 }, (_, i) => minX + (i / tickCount) * (maxX - minX));
+
+    el.innerHTML = `
+      <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;" role="img" aria-label="Score distribution overlap between your team and opponent">
+        <defs>
+          <linearGradient id="ckDistMy_${uid}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="${myCol}" stop-opacity="0.34" />
+            <stop offset="100%" stop-color="${myCol}" stop-opacity="0.02" />
+          </linearGradient>
+          <linearGradient id="ckDistOpp_${uid}" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#FB7185" stop-opacity="0.28" />
+            <stop offset="100%" stop-color="#FB7185" stop-opacity="0.02" />
+          </linearGradient>
+        </defs>
+        <line x1="${pL}" x2="${W - pR}" y1="${H - pB}" y2="${H - pB}" stroke="rgba(148,163,184,0.18)" />
+        <path d="${pOpp.area}" fill="url(#ckDistOpp_${uid})" />
+        <path d="${pOpp.line}" fill="none" stroke="#FB7185" stroke-width="2.1" />
+        <path d="${pMy.area}" fill="url(#ckDistMy_${uid})" />
+        <path d="${pMy.line}" fill="none" stroke="${myCol}" stroke-width="2.3" />
+        <line x1="${sx(oppMean).toFixed(1)}" x2="${sx(oppMean).toFixed(1)}" y1="${pT}" y2="${H - pB}" stroke="#FB7185" stroke-dasharray="3 3" stroke-width="1.2" />
+        <line x1="${sx(myMean).toFixed(1)}" x2="${sx(myMean).toFixed(1)}" y1="${pT}" y2="${H - pB}" stroke="${myCol}" stroke-dasharray="3 3" stroke-width="1.2" />
+        <text x="${Math.max(pL + 28, Math.min(W - pR - 28, sx(oppMean))).toFixed(1)}" y="${pT - 5}" text-anchor="middle" fill="#FB7185" font-size="9.5" font-weight="800" class="mono">OPP ${oppMean.toFixed(0)}</text>
+        <text x="${Math.max(pL + 28, Math.min(W - pR - 28, sx(myMean))).toFixed(1)}" y="${pT - 5}" text-anchor="middle" fill="${myCol}" font-size="9.5" font-weight="800" class="mono">YOU ${myMean.toFixed(0)}</text>
+        ${ticks.map((t) => `<text x="${sx(t).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#8FA3B8" font-size="9.5" class="mono">${t.toFixed(0)}</text>`).join("")}
+      </svg>`;
   }
 
   global.ProCharts = {
     renderWinGauge,
+    buildStaircaseSvg,
+    renderCompactTrajectorySvg,
+    renderCompactDistSvg,
     plotMatchupDist,
     plotMultiTeamDist,
     plotWinTrajectory,

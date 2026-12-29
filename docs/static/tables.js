@@ -158,15 +158,23 @@
     return { code: raw.slice(0, 3) || "NBA", bg: "#253445", fg: "#F4F7FA" };
   }
 
+  const ASSET_BASE = global.LOCKIN_STATIC_MODE ? "./static/assets" : "/static/assets";
+
   function getTeamLogoUrl(team) {
     const canon = normalizeNbaTeamCode(team);
-    return canon ? `https://sleepercdn.com/images/team_logos/nba/${canon.toLowerCase()}.png` : "";
+    return canon ? `${ASSET_BASE}/logos/${canon.toLowerCase()}.png` : "";
   }
 
   function getPlayerPhotoUrl(playerId) {
     const id = String(playerId ?? "").trim();
     if (!/^[A-Za-z0-9_-]{1,24}$/.test(id)) return "";
-    return `https://sleepercdn.com/content/nba/players/thumb/${encodeURIComponent(id)}.jpg`;
+    return `${ASSET_BASE}/players/${encodeURIComponent(id)}.webp`;
+  }
+
+  function getPlayerPortraitUrl(playerId) {
+    const id = String(playerId ?? "").trim();
+    if (!/^[A-Za-z0-9_-]{1,24}$/.test(id)) return "";
+    return `${ASSET_BASE}/players/${encodeURIComponent(id)}.webp`;
   }
 
   function playerInitials(name) {
@@ -195,7 +203,7 @@
   }
 
   function renderPlayerAvatar(playerId, playerName, team, opts = {}) {
-    const size = [22, 28, 36].includes(Number(opts.size)) ? Number(opts.size) : 28;
+    const size = [22, 28, 36, 44, 48].includes(Number(opts.size)) ? Number(opts.size) : 28;
     const eager = Boolean(opts.eager);
     const showTeamCorner = Boolean(opts.showTeamCorner);
     const extraClass = opts.extraClass ? ` ${opts.extraClass}` : "";
@@ -216,6 +224,20 @@
     }
     const wrapCls = `player-avatar pa-${size}${photoUrl ? "" : " img-fallback"}${extraClass}`;
     return `<span class="${wrapCls}" style="--team-accent:${st.bg};--team-ink:${st.fg}"><span class="pa-initials" aria-hidden="true">${escapeHtml(initials)}</span>${imgHtml}${cornerHtml}</span>`;
+  }
+
+  function renderPlayerPortrait(playerId, playerName, team, opts = {}) {
+    const variant = ["starter", "bench", "hero"].includes(opts.variant) ? opts.variant : "starter";
+    const eager = Boolean(opts.eager);
+    const extraClass = opts.extraClass ? ` ${opts.extraClass}` : "";
+    const st = getNbaTeamStyle(team);
+    const portraitUrl = getPlayerPortraitUrl(playerId);
+    const initials = playerInitials(playerName);
+    const imgHtml = portraitUrl
+      ? `<img class="ck-portrait-img" src="${portraitUrl}" alt="${escapeHtml(playerName || "")}" loading="${eager ? "eager" : "lazy"}" decoding="async" referrerpolicy="no-referrer" onload="this.parentElement.classList.add('img-loaded')" onerror="this.parentElement.classList.add('img-fallback')" />`
+      : "";
+    const wrapCls = `ck-portrait ck-portrait-${variant}${portraitUrl ? "" : " img-fallback"}${extraClass}`;
+    return `<span class="${wrapCls}" style="--team-accent:${st.bg};--team-ink:${st.fg}"><span class="ck-portrait-fb" aria-hidden="true">${escapeHtml(initials)}</span>${imgHtml}</span>`;
   }
 
   function badgeClassFor(raw) {
@@ -544,8 +566,13 @@
       : opts.container;
     if (!container) return null;
 
+    const rawRows = Array.isArray(opts.rows) ? opts.rows : [];
+    const defaultPageSize = opts.pageSize !== undefined
+      ? Math.max(0, Number(opts.pageSize) || 0)
+      : (rawRows.length > 30 ? 25 : 0);
+
     const state = {
-      rows: Array.isArray(opts.rows) ? opts.rows : [],
+      rows: rawRows,
       allCols: opts.columns || [],
       showAllCols: Boolean(opts.initialShowAll),
       search: "",
@@ -556,6 +583,7 @@
       quickFilterId: (Array.isArray(opts.quickFilters) && opts.quickFilters[0]) ? opts.quickFilters[0].id : null,
       manualWidths: {},
       viewMode: opts.defaultViewMode || "auto",
+      visibleCount: defaultPageSize > 0 ? defaultPageSize : Infinity,
     };
 
     if (opts.presets && opts.presets[state.presetIdx]) {
@@ -583,6 +611,7 @@
       searchInput.placeholder = opts.searchPlaceholder || "Filter player, team, context...";
       searchInput.addEventListener("input", () => {
         state.search = searchInput.value.trim().toLowerCase();
+        state.visibleCount = defaultPageSize > 0 ? defaultPageSize : Infinity;
         drawTable();
       });
       tbLeft.appendChild(searchInput);
@@ -604,6 +633,7 @@
         });
         sel.addEventListener("change", () => {
           state.filters[f.key] = sel.value;
+          state.visibleCount = defaultPageSize > 0 ? defaultPageSize : Infinity;
           drawTable();
         });
         tbLeft.appendChild(sel);
@@ -625,6 +655,7 @@
         if (p) {
           state.sortKey = p.key;
           state.sortAsc = p.asc;
+          state.visibleCount = defaultPageSize > 0 ? defaultPageSize : Infinity;
           drawTable();
         }
       });
@@ -844,6 +875,8 @@
       sp.textContent = txt;
       if (tipTxt) {
         bindTooltip(sp, tipTxt);
+      } else if (txt.length > 10) {
+        sp.title = txt;
       }
       return sp;
     }
@@ -929,10 +962,11 @@
       if (opts.responsiveCards === false) return "table";
       if (state.viewMode === "cards" || state.viewMode === "table") return state.viewMode;
       const w = shell.clientWidth || window.innerWidth || 1080;
-      return (window.innerWidth <= 760 || w <= 720) ? "cards" : "table";
+      return (window.innerWidth <= 900 || w <= 860) ? "cards" : "table";
     }
 
     let _lastEffMode = _resolveViewMode();
+    let _lastAvailW = scrollBox.clientWidth || shell.clientWidth || 0;
 
     function _renderQuickFilters() {
       if (!quickFilterBar || !Array.isArray(opts.quickFilters)) return;
@@ -948,10 +982,46 @@
         btn.innerHTML = `<span>${escapeHtml(qf.label)}</span><span class="st-qf-cnt">${cnt}</span>`;
         btn.addEventListener("click", () => {
           state.quickFilterId = qf.id;
+          state.visibleCount = defaultPageSize > 0 ? defaultPageSize : Infinity;
           drawTable();
         });
         quickFilterBar.appendChild(btn);
       });
+    }
+
+    function _buildPagerBar(shownCount, totalCount) {
+      const rem = totalCount - shownCount;
+      if (rem <= 0) return null;
+      const bar = document.createElement("div");
+      bar.className = "st-pager-bar";
+      const info = document.createElement("span");
+      info.className = "st-pager-info muted";
+      info.textContent = `Showing ${shownCount} of ${totalCount}`;
+      bar.appendChild(info);
+
+      const nextStep = Math.min(defaultPageSize > 0 ? defaultPageSize : 25, rem);
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "btn btn-xs btn-ghost st-pager-more";
+      moreBtn.textContent = `Show ${nextStep} More`;
+      moreBtn.addEventListener("click", () => {
+        state.visibleCount = shownCount + nextStep;
+        drawTable();
+      });
+      bar.appendChild(moreBtn);
+
+      if (rem > nextStep) {
+        const allBtn = document.createElement("button");
+        allBtn.type = "button";
+        allBtn.className = "btn btn-xs btn-ghost st-pager-all";
+        allBtn.textContent = `Show All (${totalCount})`;
+        allBtn.addEventListener("click", () => {
+          state.visibleCount = Infinity;
+          drawTable();
+        });
+        bar.appendChild(allBtn);
+      }
+      return bar;
     }
 
     function drawTable() {
@@ -985,9 +1055,15 @@
         filtered = [...filtered].sort((ra, rb) => compareVals(ra[state.sortKey], rb[state.sortKey], state.sortAsc, sCol));
       }
 
-      rowCountSpan.textContent = `${filtered.length}/${state.rows.length} rows`;
+      const visibleRows = (defaultPageSize > 0 && filtered.length > state.visibleCount)
+        ? filtered.slice(0, state.visibleCount)
+        : filtered;
 
-      // Column statistics for gradients / bars
+      rowCountSpan.textContent = (defaultPageSize > 0 && filtered.length > visibleRows.length)
+        ? `Showing ${visibleRows.length}/${filtered.length}`
+        : `${filtered.length}/${state.rows.length} rows`;
+
+      // Column statistics for gradients / bars (always computed across ALL filtered rows)
       const statsMap = {};
       activeCols.forEach((col) => {
         if (!col.grad && col.type !== "bar") return;
@@ -1043,7 +1119,7 @@
             buildSchedule: (r, k) => _buildSchedule(r, colByKey[k]),
             buildPlayerHtml: (r, k, includeSub = false) => _buildPlayerHtml(r, colByKey[k], includeSub),
           };
-          filtered.forEach((row) => {
+          visibleRows.forEach((row) => {
             const card = opts.cardRenderer(row, helpers);
             if (card) {
               const extraCls = typeof opts.rowClassFn === "function" ? (opts.rowClassFn(row) || "") : "";
@@ -1055,7 +1131,7 @@
           });
         } else {
           const headCol = activeCols.find((c) => c.type === "player" || c.pinned) || activeCols[0];
-          filtered.forEach((row) => {
+          visibleRows.forEach((row) => {
             const extraCls = typeof opts.rowClassFn === "function" ? (opts.rowClassFn(row) || "") : "";
             const card = document.createElement("div");
             card.className = `st-mobile-card${extraCls ? ` ${extraCls}` : ""}${row.sim_modified ? " st-tr-sim" : ""}${row._dirty ? (row._dirtySim ? " st-row-sim-dirty" : " st-row-dirty") : ""}`;
@@ -1113,10 +1189,13 @@
         }
         scrollBox.innerHTML = "";
         scrollBox.appendChild(wrap);
+        const pagerCards = _buildPagerBar(visibleRows.length, filtered.length);
+        if (pagerCards) scrollBox.appendChild(pagerCards);
         return;
       }
 
       const rawAvailW = scrollBox.clientWidth || shell.clientWidth || 1080;
+      _lastAvailW = rawAvailW;
       const vScrollReserve = (rawAvailW >= 760 && filtered.length > 8) ? 17 : 0;
       const availW = Math.max(200, rawAvailW - vScrollReserve);
       const computedWidths = computeSmartWidths(activeCols, filtered.length ? filtered : state.rows, availW);
@@ -1162,6 +1241,7 @@
               state.sortKey = col.key;
               state.sortAsc = col.type === "rank" || col.ascDefault === true;
             }
+            state.visibleCount = defaultPageSize > 0 ? defaultPageSize : Infinity;
             drawTable();
           });
         }
@@ -1218,7 +1298,7 @@
         etr.appendChild(etd);
         tbody.appendChild(etr);
       } else {
-        filtered.forEach((row) => {
+        visibleRows.forEach((row) => {
           const extraCls = typeof opts.rowClassFn === "function" ? (opts.rowClassFn(row) || "") : "";
           const tr = document.createElement("tr");
           tr.className = `st-tr${extraCls ? ` ${extraCls}` : ""}${row.sim_modified ? " st-tr-sim" : ""}${row._dirty ? (row._dirtySim ? " st-row-sim-dirty" : " st-row-dirty") : ""}`;
@@ -1288,6 +1368,8 @@
       table.appendChild(tbody);
       scrollBox.innerHTML = "";
       scrollBox.appendChild(table);
+      const pagerTbl = _buildPagerBar(visibleRows.length, filtered.length);
+      if (pagerTbl) scrollBox.appendChild(pagerTbl);
     }
 
     drawTable();
@@ -1303,7 +1385,11 @@
         clearTimeout(_roTimer);
         _roTimer = setTimeout(() => {
           if (!shell.isConnected || state.viewMode !== "auto") return;
-          if (_resolveViewMode() !== _lastEffMode) drawTable();
+          const nextMode = _resolveViewMode();
+          const curW = shell.clientWidth || 0;
+          if (nextMode !== _lastEffMode || (_lastEffMode === "table" && curW > 0 && Math.abs(curW - _lastAvailW) > 40)) {
+            drawTable();
+          }
         }, 140);
       });
       ro.observe(shell);
@@ -1319,9 +1405,11 @@
     renderNbaBadge,
     renderTeamLogoBadge,
     renderPlayerAvatar,
+    renderPlayerPortrait,
     getNbaTeamStyle,
     normalizeNbaTeamCode,
     getTeamLogoUrl,
     getPlayerPhotoUrl,
+    getPlayerPortraitUrl,
   };
 })(window);
