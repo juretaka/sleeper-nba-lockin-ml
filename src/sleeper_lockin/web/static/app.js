@@ -3596,15 +3596,54 @@
   // =========================================================================
   // WAVE A — Sports Cockpit Helpers (Tunnel Nightcast Palette)
   // =========================================================================
+  let _supportsDisplayTransitionCache;
+  function _canTransitionDisplay() {
+    if (_supportsDisplayTransitionCache !== undefined) return _supportsDisplayTransitionCache;
+    if (!window.CSS || !CSS.supports || !CSS.supports("transition-behavior", "allow-discrete") || !document.body) {
+      return false;
+    }
+    const probe = document.createElement("div");
+    probe.style.cssText = "transition: display 1s allow-discrete !important; display: block;";
+    document.body.appendChild(probe);
+    getComputedStyle(probe).display;
+    probe.style.display = "none";
+    _supportsDisplayTransitionCache = getComputedStyle(probe).display === "block";
+    probe.remove();
+    return _supportsDisplayTransitionCache;
+  }
+
+  function _supportsTopLayerExit() {
+    return Boolean(window.CSS && CSS.supports && CSS.supports("overlay", "auto") && _canTransitionDisplay());
+  }
+
+  function _resetSheetDragStyles(dlg) {
+    if (!dlg) return;
+    dlg.style.transform = "";
+    dlg.style.transition = "";
+    dlg.style.removeProperty("--sheet-drag-fade");
+    dlg.classList.remove("is-dragging", "is-snap-back");
+    dlg.removeAttribute("data-closing");
+  }
+
   let _playerInspectorDialogWired = false;
   function _wirePlayerInspectorDialog() {
     if (_playerInspectorDialogWired) return;
     _playerInspectorDialogWired = true;
     const dlg = document.getElementById("player-inspector-dialog");
     if (!dlg) return;
+
     dlg.addEventListener("close", () => {
+      _resetSheetDragStyles(dlg);
       dlg.returnValue = "";
     });
+
+    dlg.addEventListener("cancel", (e) => {
+      if (!_supportsTopLayerExit()) {
+        e.preventDefault();
+        _closePlayerSheet();
+      }
+    });
+
     if (!("closedBy" in HTMLDialogElement.prototype)) {
       let pressedOutside = false;
       const outside = (e) => {
@@ -3613,14 +3652,142 @@
       };
       dlg.addEventListener("pointerdown", (e) => { pressedOutside = outside(e); });
       dlg.addEventListener("pointerup", (e) => {
-        if (pressedOutside && outside(e)) dlg.close("cancel");
+        if (pressedOutside && outside(e)) _closePlayerSheet();
       });
     }
+
+    // Swipe / drag down to dismiss (handle, hero band, or top of scrolled sheet)
+    let tracking = false;
+    let dragging = false;
+    let activePointerId = null;
+    let startX = 0;
+    let startY = 0;
+    let startTime = 0;
+    let startedOnGrip = false;
+    let lastDy = 0;
+
+    const resetGesture = () => {
+      tracking = false;
+      dragging = false;
+      activePointerId = null;
+      lastDy = 0;
+    };
+
+    dlg.addEventListener("pointerdown", (e) => {
+      if (!dlg.open || dlg.hasAttribute("data-closing")) return;
+      if (e.isPrimary === false || (e.pointerType === "mouse" && e.button !== 0)) return;
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      if (target.closest("button, a, select, input, textarea, summary, .ck-stair-hit")) return;
+      const r = dlg.getBoundingClientRect();
+      if (e.clientY < r.top || e.clientY > r.bottom) return;
+
+      startedOnGrip = Boolean(target.closest(".ck-sheet-handle-bar, .ck-hero-band"));
+      if (!startedOnGrip && dlg.scrollTop > 1) return;
+
+      tracking = true;
+      dragging = false;
+      activePointerId = e.pointerId;
+      startX = e.clientX;
+      startY = e.clientY;
+      startTime = performance.now();
+      lastDy = 0;
+    });
+
+    dlg.addEventListener("pointermove", (e) => {
+      if (!tracking || e.pointerId !== activePointerId) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      lastDy = dy;
+
+      if (!dragging) {
+        if (dy < -8 && !startedOnGrip) {
+          resetGesture();
+          return;
+        }
+        if (dy > 8 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+          if (!startedOnGrip && dlg.scrollTop > 1) {
+            resetGesture();
+            return;
+          }
+          dragging = true;
+          dlg.classList.remove("is-snap-back");
+          dlg.classList.add("is-dragging");
+          try { dlg.setPointerCapture(e.pointerId); } catch (_) {}
+        } else {
+          return;
+        }
+      }
+
+      if (dragging) {
+        if (e.cancelable) e.preventDefault();
+        const offsetY = dy >= 0 ? dy : dy * 0.18;
+        const clamped = Math.max(0, offsetY);
+        dlg.style.transform = `translateY(${clamped.toFixed(1)}px)`;
+        const fade = Math.max(0.25, 1 - clamped / 260);
+        dlg.style.setProperty("--sheet-drag-fade", fade.toFixed(3));
+      }
+    });
+
+    const finishDrag = (e) => {
+      if (!tracking || (activePointerId != null && e.pointerId !== activePointerId)) return;
+      const wasDragging = dragging;
+      const dy = lastDy;
+      const elapsed = Math.max(16, performance.now() - startTime);
+      const vy = dy / elapsed;
+      const dismissThreshold = Math.min(125, (dlg.offsetHeight || 500) * 0.24);
+      resetGesture();
+      if (!wasDragging) return;
+
+      dlg.classList.remove("is-dragging");
+      if (dy > dismissThreshold || (dy > 36 && vy > 0.45)) {
+        const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        if (reduced) {
+          _resetSheetDragStyles(dlg);
+          if (dlg.open) dlg.close("swipe");
+          return;
+        }
+        dlg.style.transition = "transform 190ms cubic-bezier(0.32, 0.72, 0, 1)";
+        dlg.style.transform = "translateY(100%)";
+        dlg.style.setProperty("--sheet-drag-fade", "0");
+        setTimeout(() => {
+          if (dlg.open) {
+            if (typeof dlg.close === "function") dlg.close("swipe");
+            else dlg.removeAttribute("open");
+          }
+          _resetSheetDragStyles(dlg);
+        }, 195);
+      } else {
+        dlg.classList.add("is-snap-back");
+        dlg.style.transform = "";
+        dlg.style.removeProperty("--sheet-drag-fade");
+        setTimeout(() => dlg.classList.remove("is-snap-back"), 220);
+      }
+    };
+
+    dlg.addEventListener("pointerup", finishDrag);
+    dlg.addEventListener("pointercancel", finishDrag);
   }
 
-  function _closePlayerSheet() {
+  async function _closePlayerSheet() {
     const dlg = document.getElementById("player-inspector-dialog");
-    if (!dlg || !dlg.open) return;
+    if (!dlg || !dlg.open || dlg.hasAttribute("data-closing")) return;
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!reduced && !_supportsTopLayerExit()) {
+      dlg.setAttribute("data-closing", "");
+      const animations = typeof dlg.getAnimations === "function" ? dlg.getAnimations({ subtree: true }) : [];
+      if (animations.length > 0) {
+        await Promise.race([
+          Promise.allSettled(animations.map((a) => a.finished)),
+          new Promise((r) => setTimeout(r, 320)),
+        ]);
+      } else {
+        await new Promise((r) => setTimeout(r, 260));
+      }
+      if (!dlg.hasAttribute("data-closing")) return;
+      dlg.removeAttribute("data-closing");
+    }
+    if (!dlg.open) return;
     if (typeof dlg.close === "function") dlg.close("dismiss");
     else dlg.removeAttribute("open");
   }
@@ -3851,21 +4018,21 @@
 
     if (isBench) {
       const portrait = renderPlayerPortrait(pid, row.player_name, row.team, { variant: "bench", eager: false });
-      const badgeHtml = flyerSlot
+      const metaRight = flyerSlot
         ? `<span class="ck-pill amber">SWAP ${escapeHtml(flyerSlot)}</span>`
         : (row.locked ? `<span class="ck-pill emerald">LCK</span>` : (Number(row.rem_games || 0) > 0 && !isIrRow ? `<span>· ${Number(row.rem_games)}G</span>` : ""));
       return `
         <button type="button" class="ck-tile is-bench ${meta.cls}${isSelected ? " is-selected" : ""}" data-ck-pid="${escapeHtml(pid)}" data-ck-side="${escapeHtml(side)}" aria-pressed="${isSelected ? "true" : "false"}">
-          <div class="ck-bench-left">
-            ${portrait}
-            <div class="ck-bench-info">
-              <div class="ck-bench-name">${escapeHtml(shortInitialSurname(row.player_name))}</div>
-              <div class="ck-bench-meta"><span>${escapeHtml(tc.code || "")}</span>${badgeHtml}</div>
+          ${portrait}
+          <div class="ck-bench-content">
+            <div class="ck-bench-name">${escapeHtml(shortInitialSurname(row.player_name))}</div>
+            <div class="ck-bench-bottom">
+              <div class="ck-bench-meta"><span>${escapeHtml(tc.code || "")}</span>${metaRight}</div>
+              <div class="ck-bench-val-inline">
+                <span class="ck-bench-val${isIrRow ? " is-ir" : ""}">${escapeHtml(isIrRow ? "IR" : valTxt)}</span>
+                ${!isIrRow && unitTxt ? `<span class="ck-score-unit">${unitTxt}</span>` : ""}
+              </div>
             </div>
-          </div>
-          <div class="ck-bench-val-wrap">
-            <div class="ck-bench-val${isIrRow ? " is-ir" : ""}">${escapeHtml(isIrRow ? "IR" : valTxt)}</div>
-            ${!isIrRow && unitTxt ? `<span class="ck-score-unit">${unitTxt}</span>` : ""}
           </div>
           <span class="ck-team-pip" style="background:${escapeHtml(tc.bg)};" aria-hidden="true"></span>
         </button>`;
@@ -4232,6 +4399,8 @@
     const dlg = document.getElementById("player-inspector-dialog");
     const body = document.getElementById("player-inspector-sheet-body");
     if (!dlg || !body || !row) return;
+    _resetSheetDragStyles(dlg);
+    dlg.scrollTop = 0;
     _renderEditorialInspector(body, data, row, side, { isMobileSheet: true, onOpenPlan });
     if (!dlg.open) {
       if (typeof dlg.showModal === "function") dlg.showModal();
@@ -4484,6 +4653,15 @@
     const bandW = winPctVal != null ? Math.max(1.5, barHi - barLo) : 0;
     const sdLabel = data.margin_sd != null ? ` · ±${Number(data.margin_sd).toFixed(1)} SD` : "";
 
+    const spread = winPctVal != null ? Math.max(3, barHi - barLo) : 0;
+    const sdNum = data.margin_sd != null ? Number(data.margin_sd) : null;
+    const feather = winPctVal != null ? Math.max(4, Math.min(18, spread * 0.42)) : 0;
+    const gSolidEnd = Math.max(0, barLo - feather * 0.55);
+    const gLoseStart = Math.min(100, barHi + feather * 0.55);
+    const certaintyTxt = (sdNum != null && sdNum >= 28) || spread >= 24
+      ? "Wide early variance"
+      : ((sdNum != null && sdNum >= 16) || spread >= 13 ? "Moderate spread" : "High certainty");
+
     const myEvDeltaHtml = isSimActive ? _deltaPillHtml(simDelta.my_ev_delta, 1) : "";
     const oppEvDeltaHtml = (isSimActive && hasOpp) ? _deltaPillHtml(simDelta.opp_ev_delta, 1, "", { invert: true }) : "";
     const simBandDeltaTxt = (isSimActive && simDelta.win_prob_before != null && simDelta.win_prob_after != null)
@@ -4491,8 +4669,19 @@
       : "";
 
     const winBarAria = winPctVal != null
-      ? `Win probability ${winPctVal.toFixed(1)} percent, plausible range ${Math.round(barLo)} to ${Math.round(barHi)} percent${sdLabel}`
+      ? `Win probability ${winPctVal.toFixed(1)} percent, plausible range ${Math.round(barLo)} to ${Math.round(barHi)} percent${sdLabel} (${certaintyTxt})`
       : "";
+
+    const renderProbBarHtml = (extraCls = "") => winPctVal != null ? `
+      <div class="gd-sb-bar gd-sb-prob-bar${extraCls ? ` ${extraCls}` : ""}" role="img" aria-label="${winBarAria}" style="--p-solid:${gSolidEnd.toFixed(1)}%;--p-lo:${barLo.toFixed(1)}%;--p-mid:${winPctVal.toFixed(1)}%;--p-hi:${barHi.toFixed(1)}%;--p-lose:${gLoseStart.toFixed(1)}%;">
+        <div class="gd-sb-bar-track gd-sb-prob-track">
+          <div class="gd-sb-prob-cloud" style="left:${Math.max(0, barLo - feather * 0.25).toFixed(1)}%;width:${Math.min(100, (barHi - barLo) + feather * 0.5).toFixed(1)}%" title="Plausible probability range: ${Math.round(barLo)}%–${Math.round(barHi)}%${sdLabel} (${certaintyTxt})"></div>
+        </div>
+        <span class="gd-sb-bar-mid" aria-hidden="true"></span>
+        <span class="gd-sb-prob-tick" style="left:${barLo.toFixed(1)}%" aria-hidden="true"></span>
+        <span class="gd-sb-prob-tick" style="left:${barHi.toFixed(1)}%" aria-hidden="true"></span>
+        <span class="gd-sb-prob-point" style="left:${winPctVal.toFixed(1)}%" title="Predicted Win%: ${winPctVal.toFixed(1)}%" aria-hidden="true"></span>
+      </div>` : "";
 
     const compactScoreboardHtml = `
       <div class="gd-sb-dock-anchor">
@@ -4515,15 +4704,7 @@
               <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg>
             </button>
           </div>
-          ${winPctVal != null ? `
-            <div class="gd-sb-bar gd-sbc-bar" role="img" aria-label="${winBarAria}">
-              <div class="gd-sb-bar-track">
-                <div class="gd-sb-bar-floor" style="width:${barLo.toFixed(1)}%"></div>
-                <div class="gd-sb-bar-sd" style="left:${barLo.toFixed(1)}%;width:${bandW.toFixed(1)}%" title="Plausible SD variance band: ${Math.round(barLo)}%–${Math.round(barHi)}%${sdLabel}"></div>
-              </div>
-              <span class="gd-sb-bar-mid" aria-hidden="true"></span>
-              <span class="gd-sb-bar-needle" style="left:${winPctVal.toFixed(1)}%" aria-hidden="true"></span>
-            </div>` : ""}
+          ${renderProbBarHtml("gd-sbc-bar")}
         </div>
       </div>`;
 
@@ -4562,17 +4743,10 @@
         </div>
         ${winPctVal != null ? `
             <div class="gd-sb-bar-wrap">
-              <div class="gd-sb-bar" role="img" aria-label="${winBarAria}">
-                <div class="gd-sb-bar-track">
-                  <div class="gd-sb-bar-floor" style="width:${barLo.toFixed(1)}%"></div>
-                  <div class="gd-sb-bar-sd" style="left:${barLo.toFixed(1)}%;width:${bandW.toFixed(1)}%" title="Plausible SD variance band: ${Math.round(barLo)}%–${Math.round(barHi)}%${sdLabel}"></div>
-                </div>
-                <span class="gd-sb-bar-mid" aria-hidden="true"></span>
-                <span class="gd-sb-bar-needle" style="left:${winPctVal.toFixed(1)}%" aria-hidden="true"></span>
-              </div>
+              ${renderProbBarHtml("")}
               <div class="gd-sb-bar-scale">
                 <span>Floor <b>${Math.round(barLo)}%</b></span>
-                <span class="mid">50% toss-up</span>
+                <span class="mid">50% · ${certaintyTxt}</span>
                 <span class="sd-hi">Ceil ${Math.round(barHi)}%${sdLabel}</span>
               </div>
             </div>` : ""}

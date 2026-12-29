@@ -7029,3 +7029,259 @@ body.tab-gameday #top-win-pill {
   }
 }
 
+/* =====================================================================
+   WAVE A.3 — Slide Sheet, Probability-Gradient Win% Bar & Bigger Portraits (v0.11.3)
+   ===================================================================== */
+
+/* 1. Slide-Up / Swipe-Down Native <dialog> Bottom Sheet */
+.ck-sheet-handle-bar {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 10px 0 6px;
+  background: var(--bg-card);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.ck-sheet-handle {
+  width: 40px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(143, 163, 184, 0.45);
+}
+.ck-sheet-dialog .ck-sheet-close {
+  top: 12px;
+}
+
+.ck-sheet-dialog {
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.26s;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  transition-behavior: allow-discrete;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ck-sheet-dialog {
+    transform: translateY(100%);
+  }
+}
+.ck-sheet-dialog[open]:not([data-closing]) {
+  opacity: 1;
+  @starting-style {
+    opacity: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    transform: translateY(0);
+    @starting-style {
+      transform: translateY(100%);
+    }
+  }
+}
+.ck-sheet-dialog::backdrop {
+  background: rgba(4, 9, 15, 0);
+  transition-property: background-color, opacity, display, overlay;
+  transition-duration: 0.26s;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+.ck-sheet-dialog[open]:not([data-closing])::backdrop {
+  background: rgba(4, 9, 15, calc(0.72 * var(--sheet-drag-fade, 1)));
+  @starting-style {
+    background: rgba(4, 9, 15, 0);
+  }
+}
+.ck-sheet-dialog.is-dragging {
+  transition: none !important;
+}
+.ck-sheet-dialog.is-dragging .ck-sheet-handle-bar {
+  cursor: grabbing;
+}
+.ck-sheet-dialog.is-snap-back {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ck-sheet-dialog {
+    transition-duration: 0.1s;
+    transform: none !important;
+  }
+}
+
+/* 2. Probability-Density Gradient Win% Bar & Predicted Point */
+.gd-sb-prob-bar {
+  height: 11px;
+}
+.gd-sb-prob-bar.gd-sbc-bar {
+  height: 7px;
+}
+.gd-sb-prob-track {
+  background: linear-gradient(
+    90deg,
+    #10B981 0%,
+    #31CF8E var(--p-solid, 40%),
+    rgba(49, 207, 142, 0.78) var(--p-lo, 45%),
+    rgba(56, 189, 248, 0.78) var(--p-mid, 50%),
+    rgba(251, 113, 133, 0.42) var(--p-hi, 55%),
+    rgba(251, 113, 133, 0.28) var(--p-lose, 65%),
+    rgba(251, 113, 133, 0.24) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.gd-scoreboard-band.is-sim .gd-sb-prob-track,
+.gd-sb-compact-bar.is-sim .gd-sb-prob-track {
+  background: linear-gradient(
+    90deg,
+    #2563EB 0%,
+    #3B82F6 var(--p-solid, 40%),
+    rgba(59, 130, 246, 0.78) var(--p-lo, 45%),
+    rgba(96, 165, 250, 0.84) var(--p-mid, 50%),
+    rgba(251, 113, 133, 0.42) var(--p-hi, 55%),
+    rgba(251, 113, 133, 0.28) var(--p-lose, 65%),
+    rgba(251, 113, 133, 0.24) 100%
+  );
+}
+.gd-sb-prob-cloud {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(224, 242, 254, 0.36) 50%,
+    transparent 100%
+  );
+  pointer-events: none;
+  transition: left 220ms ease-out, width 220ms ease-out;
+}
+.gd-sb-prob-tick {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 1.5px;
+  background: rgba(244, 247, 250, 0.55);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.gd-sb-prob-point {
+  position: absolute;
+  top: 50%;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  border: 2.5px solid #09131C;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.88), 0 0 12px rgba(56, 189, 248, 0.9);
+  transform: translate(-50%, -50%);
+  transition: left 220ms ease-out;
+  pointer-events: none;
+  z-index: 2;
+}
+.gd-sbc-bar .gd-sb-prob-point {
+  width: 10px;
+  height: 10px;
+  border-width: 2px;
+  box-shadow: 0 0 0 1.5px rgba(56, 189, 248, 0.85), 0 0 8px rgba(56, 189, 248, 0.85);
+}
+
+/* 3. Bigger Desktop Starter Portraits & Redesigned Bench Tiles */
+@media (min-width: 1025px) {
+  .ck-tile.is-starter {
+    padding: 7px 10px 0 2px;
+    min-height: 118px;
+  }
+  .ck-portrait.ck-portrait-starter {
+    width: 102px;
+    height: 78px;
+    margin-left: -4px;
+  }
+  .ck-portrait.ck-portrait-starter .ck-portrait-img {
+    transform: scale(1.10);
+    transform-origin: bottom center;
+  }
+  .ck-starter-body {
+    gap: 6px;
+  }
+  .ck-starter-info {
+    padding-bottom: 10px;
+  }
+}
+
+.ck-tile.is-bench {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-end;
+  justify-content: flex-start;
+  padding: 0 10px 0 2px;
+  min-height: 68px;
+  gap: 6px;
+}
+.ck-portrait.ck-portrait-bench {
+  width: 74px;
+  height: 58px;
+  margin-left: -3px;
+  flex-shrink: 0;
+}
+.ck-portrait.ck-portrait-bench .ck-portrait-img {
+  transform: scale(1.12);
+  transform-origin: bottom center;
+}
+.ck-bench-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px 0 10px;
+  align-self: stretch;
+}
+.ck-bench-name {
+  font-size: 15px;
+  line-height: 1.05;
+  max-width: 100%;
+}
+.ck-bench-bottom {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.ck-bench-val-inline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.ck-bench-val-inline .ck-bench-val {
+  padding-bottom: 0;
+  font-size: 20px;
+  line-height: 1;
+}
+@media (max-width: 600px) {
+  .ck-tile.is-bench {
+    padding: 0 8px 0 1px;
+    min-height: 62px;
+    gap: 4px;
+  }
+  .ck-portrait.ck-portrait-bench {
+    width: 62px;
+    height: 50px;
+    margin-left: -3px;
+  }
+  .ck-bench-content {
+    padding: 7px 0 8px;
+    gap: 4px;
+  }
+  .ck-bench-name {
+    font-size: 13.5px;
+  }
+  .ck-bench-val-inline .ck-bench-val {
+    font-size: 18px;
+  }
+}
+
+
