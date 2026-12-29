@@ -7029,3 +7029,572 @@ body.tab-gameday #top-win-pill {
   }
 }
 
+/* =====================================================================
+   WAVE A.3 — Slide Sheet, Probability-Gradient Win% Bar & Bigger Portraits (v0.11.3)
+   ===================================================================== */
+
+/* 1. Slide-Up / Swipe-Down Native <dialog> Bottom Sheet */
+.ck-sheet-handle-bar {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 10px 0 6px;
+  background: var(--bg-card);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.ck-sheet-handle {
+  width: 40px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(143, 163, 184, 0.45);
+}
+.ck-sheet-dialog .ck-sheet-close {
+  top: 12px;
+}
+
+.ck-sheet-dialog {
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.26s;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  transition-behavior: allow-discrete;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ck-sheet-dialog {
+    transform: translateY(100%);
+  }
+}
+.ck-sheet-dialog[open]:not([data-closing]) {
+  opacity: 1;
+  @starting-style {
+    opacity: 0;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    transform: translateY(0);
+    @starting-style {
+      transform: translateY(100%);
+    }
+  }
+}
+.ck-sheet-dialog::backdrop {
+  background: rgba(4, 9, 15, 0);
+  transition-property: background-color, opacity, display, overlay;
+  transition-duration: 0.26s;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+.ck-sheet-dialog[open]:not([data-closing])::backdrop {
+  background: rgba(4, 9, 15, calc(0.72 * var(--sheet-drag-fade, 1)));
+  @starting-style {
+    background: rgba(4, 9, 15, 0);
+  }
+}
+.ck-sheet-dialog.is-dragging {
+  transition: none !important;
+}
+.ck-sheet-dialog.is-dragging .ck-sheet-handle-bar {
+  cursor: grabbing;
+}
+.ck-sheet-dialog.is-snap-back {
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ck-sheet-dialog {
+    transition-duration: 0.1s;
+    transform: none !important;
+  }
+}
+
+/* 2. Probability-Density Gradient Win% Bar & Predicted Point */
+.gd-sb-prob-bar {
+  height: 11px;
+}
+.gd-sb-prob-bar.gd-sbc-bar {
+  height: 7px;
+}
+.gd-sb-prob-track {
+  background: linear-gradient(
+    90deg,
+    #10B981 0%,
+    #31CF8E var(--p-solid, 40%),
+    rgba(49, 207, 142, 0.78) var(--p-lo, 45%),
+    rgba(56, 189, 248, 0.78) var(--p-mid, 50%),
+    rgba(251, 113, 133, 0.42) var(--p-hi, 55%),
+    rgba(251, 113, 133, 0.28) var(--p-lose, 65%),
+    rgba(251, 113, 133, 0.24) 100%
+  );
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.gd-scoreboard-band.is-sim .gd-sb-prob-track,
+.gd-sb-compact-bar.is-sim .gd-sb-prob-track {
+  background: linear-gradient(
+    90deg,
+    #2563EB 0%,
+    #3B82F6 var(--p-solid, 40%),
+    rgba(59, 130, 246, 0.78) var(--p-lo, 45%),
+    rgba(96, 165, 250, 0.84) var(--p-mid, 50%),
+    rgba(251, 113, 133, 0.42) var(--p-hi, 55%),
+    rgba(251, 113, 133, 0.28) var(--p-lose, 65%),
+    rgba(251, 113, 133, 0.24) 100%
+  );
+}
+.gd-sb-prob-cloud {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(224, 242, 254, 0.36) 50%,
+    transparent 100%
+  );
+  pointer-events: none;
+  transition: left 220ms ease-out, width 220ms ease-out;
+}
+.gd-sb-prob-tick {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 1.5px;
+  background: rgba(244, 247, 250, 0.55);
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+.gd-sb-prob-point {
+  position: absolute;
+  top: 50%;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  border: 2.5px solid #09131C;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.88), 0 0 12px rgba(56, 189, 248, 0.9);
+  transform: translate(-50%, -50%);
+  transition: left 220ms ease-out;
+  pointer-events: none;
+  z-index: 2;
+}
+.gd-sbc-bar .gd-sb-prob-point {
+  width: 10px;
+  height: 10px;
+  border-width: 2px;
+  box-shadow: 0 0 0 1.5px rgba(56, 189, 248, 0.85), 0 0 8px rgba(56, 189, 248, 0.85);
+}
+
+/* 3. Bigger Desktop Starter Portraits & Redesigned Bench Tiles */
+@media (min-width: 1025px) {
+  .ck-tile.is-starter {
+    padding: 7px 10px 0 2px;
+    min-height: 118px;
+  }
+  .ck-portrait.ck-portrait-starter {
+    width: 102px;
+    height: 78px;
+    margin-left: -4px;
+  }
+  .ck-portrait.ck-portrait-starter .ck-portrait-img {
+    transform: scale(1.10);
+    transform-origin: bottom center;
+  }
+  .ck-starter-body {
+    gap: 6px;
+  }
+  .ck-starter-info {
+    padding-bottom: 10px;
+  }
+}
+
+.ck-tile.is-bench {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-end;
+  justify-content: flex-start;
+  padding: 0 10px 0 2px;
+  min-height: 68px;
+  gap: 6px;
+}
+.ck-portrait.ck-portrait-bench {
+  width: 74px;
+  height: 58px;
+  margin-left: -3px;
+  flex-shrink: 0;
+}
+.ck-portrait.ck-portrait-bench .ck-portrait-img {
+  transform: scale(1.12);
+  transform-origin: bottom center;
+}
+.ck-bench-content {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px 0 10px;
+  align-self: stretch;
+}
+.ck-bench-name {
+  font-size: 15px;
+  line-height: 1.05;
+  max-width: 100%;
+}
+.ck-bench-bottom {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.ck-bench-val-inline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  flex-shrink: 0;
+}
+.ck-bench-val-inline .ck-bench-val {
+  padding-bottom: 0;
+  font-size: 20px;
+  line-height: 1;
+}
+@media (max-width: 600px) {
+  .ck-tile.is-bench {
+    padding: 0 8px 0 1px;
+    min-height: 62px;
+    gap: 4px;
+  }
+  .ck-portrait.ck-portrait-bench {
+    width: 62px;
+    height: 50px;
+    margin-left: -3px;
+  }
+  .ck-bench-content {
+    padding: 7px 0 8px;
+    gap: 4px;
+  }
+  .ck-bench-name {
+    font-size: 13.5px;
+  }
+  .ck-bench-val-inline .ck-bench-val {
+    font-size: 18px;
+  }
+}
+
+/* === WAVE B.0 — Audit P0 & Mobile/Desktop Polish (v0.12.0) === */
+
+/* Non-blocking progress card bottom-right on desktop + unwrapped stage text */
+@media (min-width: 601px) {
+  .action-progress:not(.is-blocking) {
+    align-items: flex-end;
+    justify-content: flex-end;
+    padding: 18px 22px;
+  }
+}
+.ap-card .ap-stage {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  line-height: 1.35;
+}
+
+/* Demo League Onboarding Banner */
+.demo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 7px 14px;
+  background: rgba(12, 59, 84, 0.72);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.34);
+  color: #E0F2FE;
+  font-size: 12.5px;
+}
+.demo-banner.hidden { display: none; }
+.demo-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.demo-dismiss-btn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #BAE6FD;
+}
+
+/* Full-width desktop Analysis subtab */
+#view-gameday.subtab-analysis .ck-cockpit-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+#view-gameday.subtab-analysis .ck-inspector-col {
+  display: none;
+}
+
+/* 7-column Daily Plan day strip (Mon-Sun without orphan row) */
+.ck-day-strip {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 5px;
+}
+@media (max-width: 600px) {
+  .ck-day-strip {
+    gap: 3px;
+  }
+  .ck-day-strip .ck-day-btn {
+    padding: 6px 2px;
+    min-width: 0;
+  }
+  .ck-day-strip .ck-day-name {
+    font-size: 10.5px;
+  }
+  .ck-day-strip .ck-day-sub {
+    font-size: 9.5px;
+  }
+}
+
+/* Prevent mid-range wrapping in scoreboard P10-90 labels */
+.gd-sb-team-sub {
+  white-space: nowrap;
+}
+
+/* Long player name ellipsis safety */
+.st-player-main {
+  min-width: 0;
+  overflow: hidden;
+}
+.st-player-name,
+.roster-chip-name,
+.wp-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+/* Desktop search box minimum width */
+@media (min-width: 601px) {
+  .st-search {
+    min-width: 190px;
+  }
+}
+
+/* Trade Machine fixed-height summary box + mobile partner bar */
+#trade-verdict-box {
+  min-height: 92px;
+}
+.trade-verdict-placeholder .kpi-val {
+  color: var(--text-muted);
+}
+.trade-mobile-partner-bar {
+  display: none;
+}
+@media (max-width: 768px) {
+  .trade-mobile-partner-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .trade-mobile-partner-bar label {
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .trade-mobile-partner-bar select {
+    flex: 1;
+    min-width: 0;
+    min-height: 38px;
+  }
+}
+
+/* Waivers zero-short-term stash explanation */
+.waiver-stash-note {
+  margin-bottom: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(12, 59, 84, 0.55);
+  border: 1px solid rgba(56, 189, 248, 0.30);
+  color: #E0F2FE;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+/* Collapsible SmartTable toolbar on mobile */
+@media (min-width: 601px) {
+  .st-mobile-tb-head {
+    display: none;
+  }
+  .st-toolbar-collapsible {
+    display: contents;
+  }
+}
+@media (max-width: 600px) {
+  .st-mobile-tb-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    gap: 8px;
+  }
+  .st-mobile-filter-toggle {
+    min-height: 38px;
+    padding: 0 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-row-alt);
+    color: var(--text-primary);
+    font-family: var(--font-sans);
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .st-toolbar-collapsible {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    width: 100%;
+    padding-top: 6px;
+  }
+  .st-toolbar-collapsible.is-mobile-collapsed {
+    display: none;
+  }
+}
+
+/* Mobile header, touch targets, KPI grids, and micro-typography polish */
+@media (max-width: 480px) {
+  .topbar-sub {
+    display: none !important;
+  }
+}
+@media (max-width: 600px) {
+  .topbar-controls #refresh-btn {
+    display: inline-flex !important;
+    width: 38px;
+    height: 38px;
+    min-width: 38px;
+    padding: 0;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+  }
+  .topbar-controls #refresh-btn .btn-lbl {
+    display: none;
+  }
+  .topbar-controls .auth-signin-btn {
+    width: 38px;
+    height: 38px;
+    min-width: 38px;
+    padding: 0;
+    justify-content: center;
+  }
+  .topbar-controls .auth-signin-btn .btn-lbl {
+    display: none;
+  }
+  .topbar-controls .ctrl-group {
+    min-height: 38px;
+  }
+  .topbar-controls .ctrl-select {
+    min-height: 36px;
+  }
+  .week-step-btn {
+    min-width: 32px;
+    min-height: 36px;
+  }
+  .gd-mode-btn,
+  .gd-filter-btn,
+  .st-qf-btn,
+  .seg-btn {
+    min-height: 38px;
+  }
+  #view-draft .kpi-grid,
+  #view-guide .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  #view-draft .kpi-card,
+  #view-guide .kpi-card {
+    padding: 10px 11px;
+  }
+  .ck-starter-top .ck-pill {
+    font-size: 9.5px;
+    padding: 2px 5px;
+  }
+  .ck-score-unit {
+    font-size: 10.5px;
+  }
+  .gd-sb-bar-scale {
+    font-size: 11px;
+  }
+  /* Fix mobile scoreboard P10-90 vs Range overlap & right-edge clipping */
+  .gd-sb-scores {
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: start;
+    gap: 6px;
+  }
+  .gd-sb-win-val {
+    font-size: 30px;
+    white-space: nowrap;
+  }
+  .gd-sb-team-pts {
+    font-size: 22px;
+  }
+  .gd-sb-team-sub {
+    font-size: 9.5px;
+    white-space: nowrap;
+    letter-spacing: -0.02em;
+  }
+  .gd-sb-center {
+    padding: 0 2px;
+  }
+  .gd-sb-range {
+    font-size: 9.5px;
+    line-height: 1.25;
+    max-width: 122px;
+    margin-inline: auto;
+    white-space: normal;
+  }
+  /* Give mobile #week-select enough room for 'Wk 11 · Live' without truncating */
+  .topbar-controls .ctrl-group {
+    flex: 0.78 1 0;
+    padding: 0 4px;
+  }
+  .topbar-controls .week-ctrl {
+    flex: 1.62 1 0;
+    padding: 0 2px;
+    gap: 1px;
+  }
+  .topbar-controls .week-ctrl .week-step-btn {
+    min-width: 24px;
+    width: 24px;
+    min-height: 34px;
+    height: 34px;
+    padding: 0;
+  }
+  .topbar-controls .ctrl-select {
+    font-size: 11.5px;
+    padding-left: 2px;
+    padding-right: 1px;
+  }
+  /* Keep recommended player names legible on mobile slim bar */
+  .gd-plan-slim-info {
+    flex-wrap: wrap !important;
+  }
+  .gd-plan-slim-names {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+  /* Hide duplicate row count inside expanded mobile toolbar (shown in header) */
+  .st-toolbar-collapsible .st-row-count {
+    display: none;
+  }
+}
