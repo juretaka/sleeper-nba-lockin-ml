@@ -648,6 +648,7 @@ class SleeperClient:
                         cached_rows
                         and "starters" in cached_rows[0]
                         and "starters_points" in cached_rows[0]
+                        and "h2h_source" in cached_rows[0]
                     )
                     if has_starters:
                         if season_idx == 0:
@@ -672,11 +673,13 @@ class SleeperClient:
                 current_owner_names.update(user_map)
 
             roster_owner: dict[int, tuple[str, str]] = {}
+            roster_record_str: dict[int, str] = {}
             for r in rosters:
                 rid = int(r["roster_id"])
                 oid = str(r.get("owner_id") or f"r{rid}")
                 name = current_owner_names.get(oid) or user_map.get(oid, f"Team {rid}")
                 roster_owner[rid] = (oid, name)
+                roster_record_str[rid] = str((r.get("metadata") or {}).get("record") or "").strip().upper()
 
             if status == "in_season":
                 last_wk = int(settings.get("last_scored_leg") or max(0, int(settings.get("leg", 1) or 1) - 1))
@@ -729,6 +732,7 @@ class SleeperClient:
                         mid = m.get("matchup_id")
                         opp_pts: float | None = None
                         h2h_win: float | None = None
+                        h2h_source = "matchup_pts"
                         if mid is not None and len(by_mid.get(int(mid), [])) == 2:
                             opp_m = next(x for x in by_mid[int(mid)] if int(x["roster_id"]) != rid)
                             opp_pts = float(opp_m.get("points") or 0.0)
@@ -738,6 +742,12 @@ class SleeperClient:
                                 h2h_win = 0.5
                             else:
                                 h2h_win = 0.0
+
+                        rec_str = roster_record_str.get(rid, "")
+                        if w < po_start and 1 <= w <= len(rec_str) and rec_str[w - 1] in {"W", "L", "T"}:
+                            ch = rec_str[w - 1]
+                            h2h_win = 1.0 if ch == "W" else (0.0 if ch == "L" else 0.5)
+                            h2h_source = "official_record"
 
                         season_rows.append(
                             {
@@ -752,6 +762,7 @@ class SleeperClient:
                                 "points": round(pts, 2),
                                 "opp_points": round(opp_pts, 2) if opp_pts is not None else None,
                                 "h2h_win": h2h_win,
+                                "h2h_source": h2h_source,
                                 "active_slots": int(act_slots),
                                 "total_slots": int(tot_slots),
                                 "optimal_points": round(opt_pts, 2),

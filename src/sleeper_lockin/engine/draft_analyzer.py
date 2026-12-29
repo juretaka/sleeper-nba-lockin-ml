@@ -422,6 +422,7 @@ def analyze_draft(
             adp_val = adp_map.get(pid, {}).get("adp_std") if pid else None
             undrafted_rows.append(
                 {
+                    "player_id": pid,
                     "player_name": r.player_name_hist,
                     "team": r.team_hist,
                     "current_owner": owner_of_pid.get(pid, "Waivers") if pid else "Waivers",

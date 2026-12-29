@@ -77,14 +77,18 @@
     if (val === null || val === undefined || val === "") return "—";
     if (col.type === "pct") {
       const n = Number(val);
-      return Number.isFinite(n) ? `${col.signed && n > 0 ? "+" : ""}${n.toFixed(col.decimals ?? 1)}%` : "—";
+      if (!Number.isFinite(n)) return "—";
+      const d = col.decimals ?? 1;
+      const clean = Math.abs(n) < 0.5 / Math.pow(10, d) ? 0 : n;
+      return `${col.signed && clean > 0 ? "+" : ""}${clean.toFixed(d)}%`;
     }
     if (col.type === "num" || col.type === "rank") {
       const n = Number(val);
       if (!Number.isFinite(n)) return "—";
       const d = col.decimals ?? (col.type === "rank" ? 0 : 1);
-      const prefix = col.signed && n > 0 ? "+" : "";
-      return `${prefix}${n.toFixed(d)}`;
+      const clean = Math.abs(n) < 0.5 / Math.pow(10, d) ? 0 : n;
+      const prefix = col.signed && clean > 0 ? "+" : "";
+      return `${prefix}${clean.toFixed(d)}`;
     }
     return String(val);
   }
@@ -507,15 +511,17 @@
     document.addEventListener("click", (e) => {
       if (!_ttPinnedTarget) return;
       if (_ttPinnedTarget.contains(e.target)) return;
-      _ttPinnedTarget = null;
       hideTooltip();
     });
     window.addEventListener("scroll", () => {
-      if (_ttPinnedTarget) {
-        _ttPinnedTarget = null;
-        hideTooltip();
-      }
+      hideTooltip();
     }, true);
+    window.addEventListener("blur", () => {
+      hideTooltip();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") hideTooltip();
+    });
   }
   function showTooltip(target, text) {
     const el = getTooltipEl();
@@ -535,6 +541,7 @@
     el.style.top = `${Math.round(top)}px`;
   }
   function hideTooltip() {
+    _ttPinnedTarget = null;
     const el = getTooltipEl();
     if (!el) return;
     el.classList.remove("visible");
@@ -713,8 +720,48 @@
     rowCountSpan.className = "st-row-count";
     tbRight.appendChild(rowCountSpan);
 
-    toolbar.appendChild(tbLeft);
-    toolbar.appendChild(tbRight);
+    let nControlGroups = 0;
+    if (searchInput) nControlGroups += 1;
+    if (Array.isArray(opts.filters) && opts.filters.length > 0) nControlGroups += 1;
+    if (Array.isArray(opts.presets) && opts.presets.length > 0) nControlGroups += 1;
+    if (hasOptional) nControlGroups += 1;
+    if (opts.responsiveCards !== false) nControlGroups += 1;
+
+    if (opts.mobileCollapseControls !== false && nControlGroups >= 2) {
+      const mobHead = document.createElement("div");
+      mobHead.className = "st-mobile-tb-head";
+
+      const mobToggle = document.createElement("button");
+      mobToggle.type = "button";
+      mobToggle.className = "st-mobile-filter-toggle";
+      mobToggle.setAttribute("aria-expanded", "false");
+      mobToggle.textContent = "Filters & Sort ▾";
+
+      const mobCount = document.createElement("span");
+      mobCount.className = "st-row-count st-mobile-row-count";
+      const syncMobCount = () => { mobCount.textContent = rowCountSpan.textContent; };
+      const countObs = typeof MutationObserver === "function" ? new MutationObserver(syncMobCount) : null;
+      if (countObs) countObs.observe(rowCountSpan, { childList: true, characterData: true, subtree: true });
+
+      const collapsible = document.createElement("div");
+      collapsible.className = "st-toolbar-collapsible is-mobile-collapsed";
+      collapsible.appendChild(tbLeft);
+      collapsible.appendChild(tbRight);
+
+      mobToggle.addEventListener("click", () => {
+        const collapsed = collapsible.classList.toggle("is-mobile-collapsed");
+        mobToggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+        mobToggle.textContent = collapsed ? "Filters & Sort ▾" : "Filters & Sort ▴";
+      });
+
+      mobHead.appendChild(mobToggle);
+      mobHead.appendChild(mobCount);
+      toolbar.appendChild(mobHead);
+      toolbar.appendChild(collapsible);
+    } else {
+      toolbar.appendChild(tbLeft);
+      toolbar.appendChild(tbRight);
+    }
 
     let quickFilterBar = null;
     if (Array.isArray(opts.quickFilters) && opts.quickFilters.length > 0) {
@@ -961,8 +1008,8 @@
     function _resolveViewMode() {
       if (opts.responsiveCards === false) return "table";
       if (state.viewMode === "cards" || state.viewMode === "table") return state.viewMode;
-      const w = shell.clientWidth || window.innerWidth || 1080;
-      return (window.innerWidth <= 900 || w <= 860) ? "cards" : "table";
+      const w = shell.clientWidth || 0;
+      return (window.innerWidth <= 860 || (w > 0 && w <= 560)) ? "cards" : "table";
     }
 
     let _lastEffMode = _resolveViewMode();
@@ -1411,5 +1458,6 @@
     getTeamLogoUrl,
     getPlayerPhotoUrl,
     getPlayerPortraitUrl,
+    hideTooltip,
   };
 })(window);

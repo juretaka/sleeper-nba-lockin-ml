@@ -70,6 +70,8 @@ _CACHE_PREFIX_LIMITS: dict[str, int] = {
     "ros": 2,
     "rankings": 2,
     "draft_adp": 2,
+    "draft": 2,
+    "guide": 3,
     "manager_hist_raw": 2,
     "sleeper_user_leagues": 8,
 }
@@ -82,8 +84,11 @@ _HEAVY_CACHE_PREFIXES: frozenset[str] = frozenset(
         "rankings",
         "manager_hist_raw",
         "draft_adp",
+        "draft",
+        "guide",
     }
 )
+_INFLIGHT_LOCKS: dict[tuple[Any, ...], threading.Lock] = {}
 _LIBC_HANDLE: Any = None
 _LOCK_STORE_GUARD = threading.Lock()
 _LOCK_STORES: dict[Path, LockStateStore] = {}
@@ -180,7 +185,7 @@ def _invalidate_prefix(prefix: str) -> None:
 
 
 def _cached(key: tuple[Any, ...], ttl_sec: float, fn) -> Any:
-    """Thread-safe bounded LRU+TTL cache helper with cloud compute serialization."""
+    """Thread-safe bounded LRU+TTL cache helper with single-flight dedup and cloud compute serialization."""
     prefix = str(key[0]) if key else ""
     now = time.monotonic()
     with _CACHE_LOCK:
@@ -189,39 +194,55 @@ def _cached(key: tuple[Any, ...], ttl_sec: float, fn) -> Any:
             _CACHE_STORE.pop(key)
             _CACHE_STORE[key] = hit
             return hit[1]
+        key_lock = _INFLIGHT_LOCKS.get(key)
+        if key_lock is None:
+            key_lock = threading.Lock()
+            _INFLIGHT_LOCKS[key] = key_lock
 
     serialize = bool(os.getenv("K_SERVICE")) and prefix in _HEAVY_CACHE_PREFIXES
-    lock_ctx = _CLOUD_COMPUTE_LOCK if serialize else None
-    if lock_ctx is not None:
-        lock_ctx.acquire()
     evicted = False
-    try:
-        if serialize:
-            now2 = time.monotonic()
-            with _CACHE_LOCK:
-                hit2 = _CACHE_STORE.get(key)
-                if hit2 is not None and (now2 - hit2[0]) < ttl_sec:
-                    _CACHE_STORE.pop(key)
-                    _CACHE_STORE[key] = hit2
-                    return hit2[1]
-        val = fn()
-        now_store = time.monotonic()
-        max_items = _CACHE_PREFIX_LIMITS.get(prefix, 4)
+    with key_lock:
+        now_in = time.monotonic()
         with _CACHE_LOCK:
-            for k_old, (ts_old, _) in list(_CACHE_STORE.items()):
-                if k_old[0] == key[0] and (now_store - ts_old) >= ttl_sec:
-                    _CACHE_STORE.pop(k_old, None)
-                    evicted = True
-            _CACHE_STORE.pop(key, None)
-            _CACHE_STORE[key] = (now_store, val)
-            same_prefix = [k_old for k_old in _CACHE_STORE if k_old[0] == key[0]]
-            while len(same_prefix) > max_items:
-                drop_k = same_prefix.pop(0)
-                _CACHE_STORE.pop(drop_k, None)
-                evicted = True
-    finally:
+            hit_in = _CACHE_STORE.get(key)
+            if hit_in is not None and (now_in - hit_in[0]) < ttl_sec:
+                _CACHE_STORE.pop(key)
+                _CACHE_STORE[key] = hit_in
+                return hit_in[1]
+
+        lock_ctx = _CLOUD_COMPUTE_LOCK if serialize else None
         if lock_ctx is not None:
-            lock_ctx.release()
+            lock_ctx.acquire()
+        try:
+            if serialize:
+                now2 = time.monotonic()
+                with _CACHE_LOCK:
+                    hit2 = _CACHE_STORE.get(key)
+                    if hit2 is not None and (now2 - hit2[0]) < ttl_sec:
+                        _CACHE_STORE.pop(key)
+                        _CACHE_STORE[key] = hit2
+                        return hit2[1]
+            val = fn()
+            now_store = time.monotonic()
+            max_items = _CACHE_PREFIX_LIMITS.get(prefix, 4)
+            with _CACHE_LOCK:
+                for k_old, (ts_old, _) in list(_CACHE_STORE.items()):
+                    if k_old[0] == key[0] and (now_store - ts_old) >= ttl_sec:
+                        _CACHE_STORE.pop(k_old, None)
+                        evicted = True
+                _CACHE_STORE.pop(key, None)
+                _CACHE_STORE[key] = (now_store, val)
+                same_prefix = [k_old for k_old in _CACHE_STORE if k_old[0] == key[0]]
+                while len(same_prefix) > max_items:
+                    drop_k = same_prefix.pop(0)
+                    _CACHE_STORE.pop(drop_k, None)
+                    evicted = True
+        finally:
+            if lock_ctx is not None:
+                lock_ctx.release()
+            with _CACHE_LOCK:
+                if _INFLIGHT_LOCKS.get(key) is key_lock:
+                    _INFLIGHT_LOCKS.pop(key, None)
     if evicted or prefix in _HEAVY_CACHE_PREFIXES:
         _trim_memory()
     return val
@@ -1254,6 +1275,7 @@ def create_app(
         lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
         _invalidate_prefix("league_matchups")
         _invalidate_prefix("waivers")
+        _invalidate_prefix("guide")
         return _sanitize(
             {
                 "league_id": snap.league_id,
@@ -1293,6 +1315,7 @@ def create_app(
         lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
         _invalidate_prefix("league_matchups")
         _invalidate_prefix("waivers")
+        _invalidate_prefix("guide")
         return _sanitize(
             {
                 "league_id": snap.league_id,
@@ -1325,6 +1348,7 @@ def create_app(
         lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
         _invalidate_prefix("league_matchups")
         _invalidate_prefix("waivers")
+        _invalidate_prefix("guide")
         return _sanitize(
             {
                 "league_id": snap.league_id,
@@ -1576,9 +1600,23 @@ def create_app(
                         ]
                     )
                 )
+            pass_draws_map = res_obj.get("open_pass_draws") or {}
+            pass_ev_map = res_obj.get("open_pass_ev") or {}
             rows_out: list[dict] = []
             for pid in ordered_pids:
                 p = res_obj["plans"][pid]
+                pass_ev_val: float | None = None
+                pass_range_str: str | None = None
+                if p.status == "PLAYED_OPEN" and pid in pass_draws_map:
+                    try:
+                        pd_arr = np.asarray(pass_draws_map[pid], dtype=float)
+                        if pd_arr.size > 0:
+                            pass_ev_val = round(float(pass_ev_map.get(pid, float(np.mean(pd_arr)))), 1)
+                            pass_p10 = int(round(float(np.percentile(pd_arr, 10))))
+                            pass_p90 = int(round(float(np.percentile(pd_arr, 90))))
+                            pass_range_str = f"{pass_p10}–{pass_p90}"
+                    except Exception:
+                        pass
                 d = decisions_by_pid.get(pid) if is_mine else None
                 final_locked = p.status == "FINAL"
                 detected_earlier = p.status == "LOCKED_EARLIER"
@@ -1723,6 +1761,8 @@ def create_app(
                         "win_prob_delta_pct": d["win_prob_delta_pct"] if d else None,
                         "ev_total": round(float(p.ev_total), 1),
                         "ev_range": sched_meta["ev_range"],
+                        "pass_ev": pass_ev_val,
+                        "pass_ev_range": pass_range_str,
                         "rem_schedule": sched_meta["rem_schedule"],
                         "rem_schedule_tooltip": sched_meta["rem_schedule_tooltip"],
                         "rem_games_detail": sched_meta["rem_games_detail"],
@@ -1878,7 +1918,7 @@ def create_app(
                 locked_scores_by_roster=scores_by_roster,
                 n_sims=min(10_000, max(4_000, cfg.n_sims)),
                 seed=cfg.seed,
-                slot_sims=eff_slot_sims,
+                slot_sims=min(eff_slot_sims, 500),
             )
             team_res_map = lw["teams"]
             pw_probs = lw["pairwise_win_prob"]
@@ -2077,7 +2117,8 @@ def create_app(
     @app.post("/api/guide")
     def api_guide(req: MatchupRequest):
         cfg = _get_cfg(req.league_id, req.user)
-        snap, wk_sched, my_team, _, matchup, _, _, _, _ = _compute_matchup_object(
+        eff_slot_sims = _resolve_slot_sims(req.slot_sims)
+        snap, wk_sched, my_team, _, matchup, my_locks, opp_locks, my_slots, opp_slots = _compute_matchup_object(
             cfg,
             req.week,
             req.user,
@@ -2089,16 +2130,35 @@ def create_app(
             req.opp_locked_scores,
             req.slot_sims,
         )
-        ros_df, pr_df = _load_ros_and_rankings_cached(cfg, req.week)
-        guide = build_weekly_team_guide(
-            snapshot=snap,
-            matchup=matchup,
-            ros_df=ros_df,
-            rankings_df=pr_df,
-            week_schedule_df=wk_sched,
+        lock_fp = json.dumps(
+            {
+                "ml": my_locks,
+                "ol": opp_locks,
+                "ms": my_slots,
+                "os": opp_slots,
+                "msc": req.locked_scores,
+                "osc": req.opp_locked_scores,
+            },
+            sort_keys=True,
         )
-        md = render_weekly_gameplan_md(guide)
-        return _sanitize({**guide, "my_team": my_team.display_name, "markdown": md})
+
+        def _build_guide_payload():
+            ros_df, pr_df = _load_ros_and_rankings_cached(cfg, req.week)
+            guide = build_weekly_team_guide(
+                snapshot=snap,
+                matchup=matchup,
+                ros_df=ros_df,
+                rankings_df=pr_df,
+                week_schedule_df=wk_sched,
+            )
+            md = render_weekly_gameplan_md(guide)
+            return _sanitize({**guide, "my_team": my_team.display_name, "markdown": md})
+
+        return _cached(
+            ("guide", snap.league_id, snap.week, my_team.roster_id, eff_slot_sims, lock_fp),
+            600.0,
+            _build_guide_payload,
+        )
 
     @app.get("/api/waivers")
     def api_waivers(
@@ -2369,34 +2429,38 @@ def create_app(
     def api_draft(league_id: str | None = Query(default=None)):
         cfg = _get_cfg(league_id)
         snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, None)
-        raw_df = _load_logs_cached(cfg)
-        draft_picks, adp_map = _load_draft_and_adp_cached(cfg, snap.season, snap.scoring_settings)
-        if not draft_picks:
+
+        def _build_draft_payload():
+            raw_df = _load_logs_cached(cfg)
+            draft_picks, adp_map = _load_draft_and_adp_cached(cfg, snap.season, snap.scoring_settings)
+            if not draft_picks:
+                return _sanitize(
+                    {
+                        "summary": {"total_picks": 0},
+                        "team_grades": [],
+                        "picks": [],
+                        "undrafted": [],
+                        "round_summary": [],
+                    }
+                )
+            da = analyze_draft(
+                snapshot=snap,
+                history_df=raw_df,
+                draft_picks=draft_picks,
+                adp_map=adp_map,
+                scoring=snap.scoring_settings,
+            )
             return _sanitize(
                 {
-                    "summary": {"total_picks": 0},
-                    "team_grades": [],
-                    "picks": [],
-                    "undrafted": [],
-                    "round_summary": [],
+                    "summary": da["summary"],
+                    "team_grades": da["team_grades_df"],
+                    "picks": da["picks_df"],
+                    "undrafted": da["undrafted_df"].head(30),
+                    "round_summary": da["round_summary_df"],
                 }
             )
-        da = analyze_draft(
-            snapshot=snap,
-            history_df=raw_df,
-            draft_picks=draft_picks,
-            adp_map=adp_map,
-            scoring=snap.scoring_settings,
-        )
-        return _sanitize(
-            {
-                "summary": da["summary"],
-                "team_grades": da["team_grades_df"],
-                "picks": da["picks_df"],
-                "undrafted": da["undrafted_df"].head(30),
-                "round_summary": da["round_summary_df"],
-            }
-        )
+
+        return _cached(("draft", snap.league_id, snap.season), 900.0, _build_draft_payload)
 
     @app.get("/api/backtest")
     def api_backtest_get():

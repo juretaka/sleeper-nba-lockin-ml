@@ -365,10 +365,10 @@
           font: { size: compact ? 12.5 : 14, color: "#F1F5F9" },
           x: 0.02,
         },
-        xaxis: { type: "linear", title: "Final Weekly FPTS" },
-        yaxis: { type: "linear", title: compact ? "Density (%)" : "Probability Density (%)" },
+        xaxis: { type: "linear", title: { text: "Final Weekly FPTS", standoff: 8 }, automargin: true },
+        yaxis: { type: "linear", title: { text: compact ? "Density (%)" : "Probability Density (%)", standoff: 6 }, automargin: true },
         height: compact ? 420 : 390,
-        margin: compact ? { t: 40, b: 116, l: 42, r: 10 } : { t: 48, b: 96, l: 54, r: 18 },
+        margin: compact ? { t: 40, b: 116, l: 50, r: 10 } : { t: 48, b: 96, l: 60, r: 18 },
         legend: compact
           ? { orientation: "h", y: -0.28, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
           : { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11.5 } },
@@ -435,19 +435,19 @@
         yref: "container",
         yanchor: "top",
       },
-      xaxis: { type: "linear", title: { text: "Final Weekly FPTS", standoff: 10 } },
-      yaxis: { type: "linear", title: compact ? "Density (%)" : "Probability Density (%)" },
-      height: compact ? 345 : 335,
-      margin: compact ? { t: 42, b: 102, l: 40, r: 10 } : { t: 48, b: 84, l: 56, r: 18 },
+      xaxis: { type: "linear", title: { text: "Final Weekly FPTS", standoff: 10 }, automargin: true },
+      yaxis: { type: "linear", title: { text: compact ? "Density (%)" : "Probability Density (%)", standoff: 6 }, automargin: true },
+      height: compact ? 355 : 340,
+      margin: compact ? { t: 42, b: 104, l: 50, r: 10 } : { t: 48, b: 84, l: 60, r: 18 },
       legend: compact
-        ? { orientation: "h", y: -0.30, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
+        ? { orientation: "h", y: -0.32, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } }
         : { orientation: "h", y: -0.26, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11.5 } },
       shapes: [
         { type: "line", x0: matchup.my.mean, x1: matchup.my.mean, y0: 0, y1: 1, yref: "paper", line: { color: "#38BDF8", width: 1.8, dash: "dash" } },
         { type: "line", x0: matchup.opp.mean, x1: matchup.opp.mean, y0: 0, y1: 1, yref: "paper", line: { color: "#F97316", width: 1.8, dash: "dash" } },
       ],
     });
-    _reservePlotHeight(elId, compact ? 345 : 335);
+    _reservePlotHeight(elId, compact ? 355 : 340);
     global.Plotly.newPlot(elId, traces, layout, PLOTLY_CFG);
     _attachChartToolbar(elId);
   }
@@ -460,16 +460,16 @@
       { y: groups, x: posRows.map((r) => Number(r.team_ev) || 0), name: teamName || "Your Team", type: "bar", orientation: "h", marker: { color: "#38BDF8" } },
       { y: groups, x: posRows.map((r) => Number(r.league_avg_ev) || 0), name: "League Avg", type: "bar", orientation: "h", marker: { color: "#475569" } },
     ];
-    const h = compact ? 315 : 295;
+    const h = compact ? 330 : 310;
     _reservePlotHeight(elId, h);
     global.Plotly.newPlot(elId, traces, makeLayout({
       barmode: "group",
       title: { text: compact ? "Positional Strength vs Avg" : "Positional Strength vs. League Average (Weekly EV)", font: { size: compact ? 12.5 : 14, color: "#F1F5F9" }, x: 0.02, y: 0.96, yref: "container", yanchor: "top" },
-      xaxis: { type: "linear", title: "Weekly EV" },
+      xaxis: { type: "linear", title: { text: "Weekly EV", standoff: 8 }, automargin: true },
       yaxis: { type: "category", automargin: true },
       height: h,
-      margin: compact ? { t: 42, b: 104, l: 16, r: 10 } : { t: 46, b: 76, l: 16, r: 16 },
-      legend: { orientation: "h", y: compact ? -0.26 : -0.22, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } },
+      margin: compact ? { t: 42, b: 112, l: 16, r: 10 } : { t: 46, b: 96, l: 16, r: 16 },
+      legend: { orientation: "h", y: compact ? -0.34 : -0.30, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } },
     }), PLOTLY_CFG);
   }
 
@@ -740,14 +740,28 @@
     if (!global.Plotly || !picks || !picks.length) return;
     const compact = isCompactPlot(elId);
     const rows = picks.filter((r) => r.healthy_surplus_wk !== null && r.healthy_surplus_wk !== undefined);
-    const verdicts = [...new Set(rows.map((r) => r.verdict))];
+    const verdictOrder = [
+      "League-Winner",
+      "Steal",
+      "Fair Value",
+      "Injured (Elite When Healthy)",
+      "Injured / Missed Time",
+      "Healthy Slumper",
+      "Performance Bust",
+    ];
+    const present = [...new Set(rows.map((r) => r.verdict))];
+    const verdicts = [
+      ...verdictOrder.filter((v) => present.includes(v)),
+      ...present.filter((v) => !verdictOrder.includes(v)),
+    ];
     const palette = {
-      "Elite Steal": "#10B981",
-      "Solid Hit": "#38BDF8",
-      "Fair / Hold": "#94A3B8",
-      "Injured Talent": "#60A5FA",
-      "Talent Miss": "#F43F5E",
-      "Early Bust / IR": "#FB7185",
+      "League-Winner": "#10B981",
+      "Steal": "#34D399",
+      "Fair Value": "#94A3B8",
+      "Injured (Elite When Healthy)": "#38BDF8",
+      "Injured / Missed Time": "#818CF8",
+      "Healthy Slumper": "#F59E0B",
+      "Performance Bust": "#FB7185",
     };
     const traces = verdicts.map((v) => {
       const sub = rows.filter((r) => r.verdict === v);
@@ -757,18 +771,18 @@
         text: sub.map((r) => `${r.player_name} (#${r.pick_no}) — ${r.drafted_by}`),
         name: v,
         mode: "markers",
-        marker: { size: 9, color: palette[v] || "#38BDF8", opacity: 0.88 },
+        marker: { size: 9, color: palette[v] || "#38BDF8", opacity: 0.90 },
       };
     });
-    const h = compact ? 405 : 390;
+    const h = compact ? 420 : 400;
     _reservePlotHeight(elId, h);
     global.Plotly.newPlot(elId, traces, makeLayout({
       title: { text: compact ? "Availability vs Surplus/wk" : "Injury vs Talent Quadrant (Availability vs Healthy Surplus/wk)", font: { size: compact ? 12.5 : 13.5, color: "#F1F5F9" }, x: 0.02, y: 0.96, yref: "container", yanchor: "top" },
       xaxis: { type: "linear", title: "Availability (% Weeks Played)" },
       yaxis: { type: "linear", title: "Healthy Surplus (FPTS/wk)" },
       height: h,
-      margin: compact ? { t: 42, b: 108, l: 44, r: 10 } : { t: 46, b: 84, l: 56, r: 18 },
-      legend: { orientation: "h", y: compact ? -0.26 : -0.22, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } },
+      margin: compact ? { t: 42, b: 122, l: 48, r: 10 } : { t: 46, b: 96, l: 58, r: 18 },
+      legend: { orientation: "h", y: compact ? -0.28 : -0.24, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 10.5 } },
       shapes: [
         { type: "line", x0: 60, x1: 60, y0: 0, y1: 1, yref: "paper", line: { color: "#64748B", dash: "dash", width: 1 } },
         { type: "line", x0: 0, x1: 1, xref: "paper", y0: 0, y1: 0, line: { color: "#64748B", dash: "dash", width: 1 } },
@@ -795,6 +809,7 @@
       text: pts.map((r) => `${r.player_name} (${r.drafted_by})`),
       mode: "markers",
       name: "Picks",
+      showlegend: false,
       marker: {
         size: 8.5,
         color: pts.map((r) => Number(r[cCol]) || 0),
@@ -814,14 +829,14 @@
         line: { color: "#38BDF8", width: 2.5, dash: "dash" },
       });
     }
-    const h = compact ? 420 : 395;
+    const h = compact ? 420 : 400;
     _reservePlotHeight(elId, h);
     global.Plotly.newPlot(elId, traces, makeLayout({
       title: { text: `${yLbl} vs ${xLbl}`, font: { size: compact ? 12.5 : 13.5, color: "#F1F5F9" }, x: 0.02, y: 0.96, yref: "container", yanchor: "top" },
       xaxis: { type: "linear", title: xLbl },
       yaxis: { type: "linear", title: yLbl },
       height: h,
-      margin: compact ? { t: 42, b: 104, l: 44, r: 10 } : { t: 46, b: 78, l: 58, r: 18 },
+      margin: compact ? { t: 42, b: 104, l: 48, r: 10 } : { t: 46, b: 78, l: 58, r: 18 },
       legend: { orientation: "h", y: compact ? -0.26 : -0.22, yanchor: "top", x: 0.5, xanchor: "center", font: { size: 11 } },
     }), PLOTLY_CFG);
     _attachChartToolbar(elId);
@@ -832,6 +847,14 @@
     const compact = isCompactPlot(elId);
     const sorted = [...featImp].sort((a, b) => Number(a.ridge_abs_beta) - Number(b.ridge_abs_beta));
     const labelsMap = {
+      season_avg_fpts: "Season Avg FPTS",
+      star_hinge_24: "Star Upside Hinge (24+)",
+      ewma_5g_fpts: "FPTS EWMA (5g)",
+      ewma_10g_fpts: "FPTS EWMA (10g)",
+      rolling_std_10g: "FPTS Volatility SD (10g)",
+      regressed_fpm: "Regressed FPTS/Min",
+      games_last_7d: "Games Last 7 Days",
+      team_spread: "Team Point Spread",
       same_pos_min_vacuum: "Same-Pos Min Vacuum",
       team_min_vacuum: "Team Min Vacuum",
       teammate_fpts_vacuum: "Teammate FPTS Vacuum",
@@ -866,6 +889,14 @@
       three_pt_rate_10g: "3PT Make Rate (10g)",
       stocks_pm_10g: "Stocks/Min (10g)",
     };
+    const _humanFeat = (k) => labelsMap[k] || String(k || "")
+      .replace(/_/g, " ")
+      .replace(/\bfpts\b/gi, "FPTS")
+      .replace(/\bewma\b/gi, "EWMA")
+      .replace(/\bstd\b/gi, "SD")
+      .replace(/\bavg\b/gi, "Avg")
+      .replace(/\bdvp\b/gi, "DvP")
+      .replace(/\b([a-z])/g, (m) => m.toUpperCase());
     const title = opts.title || "Stage 2 · Context FPTS Drivers (per 1-SD shift)";
     const xTitle = opts.xTitle || "|Beta| (FPTS per 1-SD shift)";
     const unit = opts.unit || "FPTS";
@@ -873,14 +904,14 @@
     const hoverTxt = sorted.map((r) => {
       const b = Number(r.ridge_beta ?? r.ridge_abs_beta);
       const sgn = b >= 0 ? "+" : "";
-      const nm = labelsMap[r.feature] || r.feature;
+      const nm = _humanFeat(r.feature);
       return `<b>${nm}</b> (${r.feature})<br>Effect per +1 SD: <b>${sgn}${b.toFixed(2)} ${unit}</b>`;
     });
     const h = opts.height || 360;
     _reservePlotHeight(elId, h);
     global.Plotly.newPlot(elId, [{
       x: sorted.map((r) => Number(r.ridge_abs_beta)),
-      y: sorted.map((r) => labelsMap[r.feature] || r.feature),
+      y: sorted.map((r) => _humanFeat(r.feature)),
       type: "bar",
       orientation: "h",
       marker: { color: colors },
@@ -1198,7 +1229,7 @@
       const lbl = h.is_past
         ? (compact
           ? `${lastNm} ${h.win_pct_delta >= 0 ? "+" : ""}${h.win_pct_delta.toFixed(1)}%`
-          : `${lastNm} ${h.actual} (${h.win_pct_delta >= 0 ? "+" : ""}${h.win_pct_delta.toFixed(1)}%)`)
+          : `${lastNm} ${h.actual} pts (${h.win_pct_delta >= 0 ? "+" : ""}${h.win_pct_delta.toFixed(1)}%)`)
         : (compact
           ? `Peak: ${lastNm} ±${h.win_pct_swing.toFixed(1)}%`
           : `Peak Swing: ${lastNm} (±${h.win_pct_swing.toFixed(1)}%)`);
@@ -1413,11 +1444,15 @@
       const isFinal = g.cut == null;
       if (!isFinal) hasAnyCut = true;
       const yStep = isFinal ? (baseLineY - plotH * 0.20) : yOf(g.cut);
+      const barV = g.score != null ? g.score : g.proj;
+      const byBar = yOf(barV);
       if (i === 0) stepPath += `M ${x0.toFixed(1)} ${yStep.toFixed(1)} L ${x1.toFixed(1)} ${yStep.toFixed(1)}`;
       else stepPath += ` L ${x0.toFixed(1)} ${yStep.toFixed(1)} L ${x1.toFixed(1)} ${yStep.toFixed(1)}`;
+      const barNearStep = !isFinal && byBar <= yStep + 4 && byBar >= yStep - 14;
+      const lblY = barNearStep ? Math.max(12, Math.min(yStep, byBar) - 6) : Math.max(12, yStep - 6);
       stepLabels.push({
         cx: x0 + colW / 2,
-        y: yStep - 5,
+        y: lblY,
         txt: isFinal ? "FINAL" : g.cut.toFixed(1),
       });
     });
@@ -1443,8 +1478,8 @@
       const yStep = isFinalStep ? (baseLineY - plotH * 0.20) : yOf(g.cut);
       const insideBar = bh >= 24;
       let scoreY = insideBar ? (by + 14) : (Math.abs(by - yStep) < 15 ? baseLineY - 5 : by - 5);
-      if (insideBar && !isFinalStep && Math.abs(scoreY - yStep) < 11) {
-        scoreY = Math.min(baseLineY - 5, yStep + 14);
+      if (insideBar && !isFinalStep && Math.abs(scoreY - yStep) < 12) {
+        scoreY = Math.min(baseLineY - 5, Math.max(by + 14, yStep + 14));
       }
       const scoreFill = insideBar
         ? (isDone ? "#07130E" : "#E6EEF7")
@@ -1461,7 +1496,7 @@
     const cutOverlay = (hasAnyCut || n > 0)
       ? `<path d="${stepPath}" fill="none" stroke="#F59E0B" stroke-width="2.2" stroke-linejoin="miter" />
          ${stepLabels.map((sl) => `
-           <text x="${sl.cx.toFixed(1)}" y="${(sl.y - 2).toFixed(1)}" text-anchor="middle" fill="${sl.txt === "FINAL" ? "#F4F7FA" : "#FDE68A"}" font-size="11" font-weight="800" class="mono">${_escapeSvgText(sl.txt)}</text>
+           <text x="${sl.cx.toFixed(1)}" y="${sl.y.toFixed(1)}" text-anchor="middle" fill="${sl.txt === "FINAL" ? "#F4F7FA" : "#FDE68A"}" stroke="#0D141C" stroke-width="3.5" paint-order="stroke" stroke-linejoin="round" font-size="11" font-weight="800" class="mono">${_escapeSvgText(sl.txt)}</text>
          `).join("")}`
       : "";
 
