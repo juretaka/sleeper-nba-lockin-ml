@@ -2062,83 +2062,135 @@
 
     const n = games.length;
     const W = 340;
-    const H = 140;
+    const H = 152;
     const pL = 10;
     const pR = 10;
-    const pT = 24;
+    const pT = 26;
     const pB = 34;
     const plotW = W - pL - pR;
     const plotH = H - pT - pB;
     const colW = plotW / n;
     const vals = games.map((g) => (g.score != null ? g.score : g.proj));
     const cuts = games.map((g) => g.cut).filter((c) => c != null && Number.isFinite(c));
-    const maxVal = Math.max(...vals, ...cuts, 12) * 1.22;
+    const maxVal = Math.max(...vals, ...cuts, 12) * 1.18;
     const yOf = (v) => pT + plotH - (Math.max(0, v) / maxVal) * plotH;
     const baseLineY = pT + plotH;
 
-    let stepPath = "";
-    const stepLabels = [];
-    let hasAnyCut = false;
-    games.forEach((g, i) => {
+    // Precompute step Y coordinates clamped inside [pT + 6, baseLineY - 11]
+    const steps = games.map((g, i) => {
       const x0 = pL + i * colW;
       const x1 = x0 + colW;
       const isFinal = g.cut == null;
-      if (!isFinal) hasAnyCut = true;
-      const yStep = isFinal ? (baseLineY - plotH * 0.20) : yOf(g.cut);
-      const barV = g.score != null ? g.score : g.proj;
-      const byBar = yOf(barV);
-      if (i === 0) stepPath += `M ${x0.toFixed(1)} ${yStep.toFixed(1)} L ${x1.toFixed(1)} ${yStep.toFixed(1)}`;
-      else stepPath += ` L ${x0.toFixed(1)} ${yStep.toFixed(1)} L ${x1.toFixed(1)} ${yStep.toFixed(1)}`;
-      const barNearStep = !isFinal && byBar <= yStep + 4 && byBar >= yStep - 14;
-      const lblY = barNearStep ? Math.max(12, Math.min(yStep, byBar) - 6) : Math.max(12, yStep - 6);
-      stepLabels.push({ cx: x0 + colW / 2, y: lblY, txt: isFinal ? "FINAL" : g.cut.toFixed(1) });
+      const rawY = isFinal ? (baseLineY - 13) : yOf(g.cut);
+      const yStep = _clamp(rawY, pT + 6, baseLineY - 11);
+      return { x0, x1, cx: x0 + colW / 2, isFinal, yStep, cut: g.cut };
     });
 
-    const barWidth = Math.min(46, colW * 0.56);
+    // Split solid amber line (numeric cutoffs) and soft dashed line (FINAL connector + segment)
+    let solidStepPath = "";
+    let dashedStepPath = "";
+    let hasSolid = false;
+    steps.forEach((st, i) => {
+      if (!st.isFinal) {
+        if (!hasSolid) {
+          solidStepPath = `M ${st.x0.toFixed(1)} ${st.yStep.toFixed(1)} L ${st.x1.toFixed(1)} ${st.yStep.toFixed(1)}`;
+          hasSolid = true;
+        } else {
+          solidStepPath += ` L ${st.x0.toFixed(1)} ${st.yStep.toFixed(1)} L ${st.x1.toFixed(1)} ${st.yStep.toFixed(1)}`;
+        }
+      } else {
+        const prev = i > 0 ? steps[i - 1] : null;
+        if (prev && !prev.isFinal) {
+          dashedStepPath += ` M ${prev.x1.toFixed(1)} ${prev.yStep.toFixed(1)} L ${st.x0.toFixed(1)} ${st.yStep.toFixed(1)} L ${st.x1.toFixed(1)} ${st.yStep.toFixed(1)}`;
+        } else if (prev && prev.isFinal) {
+          dashedStepPath += ` L ${st.x0.toFixed(1)} ${st.yStep.toFixed(1)} L ${st.x1.toFixed(1)} ${st.yStep.toFixed(1)}`;
+        } else {
+          dashedStepPath += ` M ${st.x0.toFixed(1)} ${st.yStep.toFixed(1)} L ${st.x1.toFixed(1)} ${st.yStep.toFixed(1)}`;
+        }
+      }
+    });
+
+    const pillH = 15;
+    const finalPillH = 14;
+    const barWidth = Math.min(44, colW * 0.56);
+
     const barsHtml = games.map((g, i) => {
+      const st = steps[i];
       const isDone = g.kind === "played";
       const isPicked = isDone && g.playedIdx === activePlayedIdx;
       const v = g.score != null ? g.score : g.proj;
-      const cx = pL + i * colW + colW / 2;
+      const cx = st.cx;
       const bx = cx - barWidth / 2;
       const by = yOf(v);
       const bh = Math.max(8, baseLineY - by);
       const beatCut = isDone && (g.cut == null || v >= g.cut);
-      const fill = isDone ? (beatCut ? "#31CF8E" : "#F59E0B") : (g.isTonight ? "#38BDF8" : "#223042");
-      const stroke = isPicked ? "#F4F7FA" : "none";
+      const fill = isDone ? (beatCut ? "#2EC988" : "#E89A1E") : (g.isTonight ? "#38BDF8" : "#1B2A3B");
+      const fillOp = isDone ? (beatCut ? "0.90" : "0.88") : (g.isTonight ? "0.86" : "1");
+      const stroke = isPicked ? "#F4F7FA" : (!isDone && !g.isTonight ? "#2F445C" : "none");
+      const strokeW = isPicked ? "1.7" : (!isDone && !g.isTonight ? "1" : "0");
       const cls = isDone ? "ck-stair-hit" : "";
       const dataAttr = isDone
         ? `data-pick-game="${g.playedIdx}" role="button" tabindex="0" aria-label="Select ${_esc(g.lbl)} ${_esc(g.opp)} ${v.toFixed(1)} points"`
         : "";
-      const isFinalStep = g.cut == null;
-      const yStep = isFinalStep ? (baseLineY - plotH * 0.20) : yOf(g.cut);
-      const insideBar = bh >= 24;
-      let scoreY = insideBar ? (by + 14) : (Math.abs(by - yStep) < 15 ? baseLineY - 5 : by - 5);
-      if (insideBar && !isFinalStep && Math.abs(scoreY - yStep) < 12) {
-        scoreY = Math.min(baseLineY - 5, Math.max(by + 14, yStep + 14));
+
+      const activePillH = st.isFinal ? finalPillH : pillH;
+      const pillTop = st.yStep - activePillH / 2;
+      const pillBot = st.yStep + activePillH / 2;
+
+      let scoreY;
+      let scoreFill;
+      if (by <= pillTop - 3) {
+        // Rule A: Bar clears cleanly above cutoff pill
+        scoreY = Math.max(12, by - 6);
+        scoreFill = isDone ? "#31CF8E" : (g.isTonight ? "#7DD3FC" : "#E2E8F0");
+      } else if (by >= pillBot + 15) {
+        // Rule B: Bar sits clearly below cutoff pill
+        scoreY = by - 5;
+        scoreFill = isDone ? "#FBBF24" : (g.isTonight ? "#7DD3FC" : "#C5D2E0");
+      } else if (baseLineY - pillBot >= 17) {
+        // Rule C (inside lower unobstructed region): hugs/overlaps cutoff pill
+        scoreY = Math.min(baseLineY - 6, ((Math.max(by, pillBot) + baseLineY) / 2) + 3.5);
+        scoreFill = (isDone || g.isTonight) ? "#07130E" : "#DCE6F2";
+      } else {
+        // Rule C (fallback when pill hugs baseline)
+        scoreY = Math.max(12, Math.min(by, pillTop) - 5);
+        scoreFill = "#E2E8F0";
       }
-      const scoreFill = insideBar ? (isDone ? "#07130E" : "#E6EEF7") : "#C5D2E0";
+
       return `
         <g class="${cls}" ${dataAttr}>
-          <rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${fill}" fill-opacity="${isDone ? "0.94" : "0.88"}" stroke="${stroke}" stroke-width="${isPicked ? "1.8" : "0"}" />
-          <text x="${cx.toFixed(1)}" y="${scoreY.toFixed(1)}" text-anchor="middle" fill="${scoreFill}" font-size="10.5" font-weight="800" class="mono">${v.toFixed(g.score != null ? 1 : 0)}</text>
-          <text x="${cx.toFixed(1)}" y="${(baseLineY + 13).toFixed(1)}" text-anchor="middle" fill="${isPicked ? "#38BDF8" : "#C5D2E0"}" font-size="10.5" font-weight="${isPicked ? "800" : "600"}">${_esc(g.lbl)}${isPicked ? " ·" : ""}</text>
-          <text x="${cx.toFixed(1)}" y="${(baseLineY + 25).toFixed(1)}" text-anchor="middle" fill="#8FA3B8" font-size="9.5">${_esc(g.opp)}</text>
+          <rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${bh.toFixed(1)}" rx="4" fill="${fill}" fill-opacity="${fillOp}" stroke="${stroke}" stroke-width="${strokeW}" />
+          <text x="${cx.toFixed(1)}" y="${scoreY.toFixed(1)}" text-anchor="middle" fill="${scoreFill}" font-size="10.5" font-weight="700" class="mono">${v.toFixed(g.score != null ? 1 : 0)}</text>
+          <text x="${cx.toFixed(1)}" y="${(baseLineY + 14).toFixed(1)}" text-anchor="middle" fill="${isPicked ? "#38BDF8" : "#C5D2E0"}" font-size="10.5" font-weight="${isPicked ? "800" : "600"}">${_esc(g.lbl)}${isPicked ? " ·" : ""}</text>
+          <text x="${cx.toFixed(1)}" y="${(baseLineY + 26).toFixed(1)}" text-anchor="middle" fill="#8FA3B8" font-size="9.5">${_esc(g.opp)}</text>
         </g>`;
     }).join("");
 
-    const cutOverlay = (hasAnyCut || n > 0)
-      ? `<path d="${stepPath}" fill="none" stroke="#F59E0B" stroke-width="2.2" stroke-linejoin="miter" />
-         ${stepLabels.map((sl) => `
-           <text x="${sl.cx.toFixed(1)}" y="${sl.y.toFixed(1)}" text-anchor="middle" fill="${sl.txt === "FINAL" ? "#F4F7FA" : "#FDE68A"}" stroke="#0D141C" stroke-width="3.5" paint-order="stroke" stroke-linejoin="round" font-size="11" font-weight="800" class="mono">${_esc(sl.txt)}</text>
-         `).join("")}`
-      : "";
+    const stepLinesHtml = `${solidStepPath ? `<path d="${solidStepPath}" fill="none" stroke="#F59E0B" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />` : ""}${dashedStepPath ? `<path d="${dashedStepPath.trim()}" fill="none" stroke="rgba(245,158,11,0.42)" stroke-width="1.6" stroke-dasharray="3 2.5" stroke-linejoin="round" stroke-linecap="round" />` : ""}`;
+
+    const pillsHtml = steps.map((st) => {
+      if (st.isFinal) {
+        const pw = Math.min(colW - 6, 40);
+        const px = st.cx - pw / 2;
+        const py = st.yStep - finalPillH / 2;
+        return `
+          <rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pw.toFixed(1)}" height="${finalPillH}" rx="4" fill="#101923" stroke="#364B63" stroke-width="1" />
+          <text x="${st.cx.toFixed(1)}" y="${(st.yStep + 3.0).toFixed(1)}" text-anchor="middle" fill="#C5D2E0" font-size="8.5" font-weight="700" letter-spacing="0.06em" class="mono">FINAL</text>`;
+      }
+      const pw = Math.min(colW - 6, 36);
+      const px = st.cx - pw / 2;
+      const py = st.yStep - pillH / 2;
+      return `
+        <rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pw.toFixed(1)}" height="${pillH}" rx="4" fill="#0B121A" stroke="#F59E0B" stroke-opacity="0.82" stroke-width="1" />
+        <text x="${st.cx.toFixed(1)}" y="${(st.yStep + 3.3).toFixed(1)}" text-anchor="middle" fill="#FCD34D" font-size="9.5" font-weight="700" class="mono">${st.cut.toFixed(1)}</text>`;
+    }).join("");
 
     return `
       <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;" role="img" aria-label="Game scores against descending DP lock cutoff staircase">
         <line x1="${pL}" x2="${W - pR}" y1="${baseLineY}" y2="${baseLineY}" stroke="#253445" stroke-width="1" />
         ${barsHtml}
-        ${cutOverlay}
+        ${stepLinesHtml}
+        ${pillsHtml}
       </svg>`;
   }
 
