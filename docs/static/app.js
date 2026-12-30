@@ -76,6 +76,10 @@
     staticManifest: null,
     bootstrap: null,
     simWorlds: initialSimWorlds,
+    hub: "gameday",
+    movesSub: "waivers",
+    leagueSub: "matchups",
+    insightsSub: "history",
     activeTab: "gameday",
     gdSubTab: "court",
     gdCourtSide: "my",
@@ -1296,11 +1300,6 @@
       });
       if (typeof onActivate === "function") onActivate(targetVal, activePanel);
       requestAnimationFrame(() => {
-        if (activePanel && window.Plotly && window.Plotly.Plots && typeof window.Plotly.Plots.resize === "function") {
-          activePanel.querySelectorAll(".js-plotly-plot").forEach((plotEl) => {
-            try { window.Plotly.Plots.resize(plotEl); } catch (_) {}
-          });
-        }
         window.dispatchEvent(new Event("resize"));
       });
     };
@@ -1396,53 +1395,123 @@
     applyBootstrapUI(boot);
   }
 
-  const SECONDARY_TABS = new Set(["guide", "rankings", "history", "draft", "backtest"]);
+  const TAB_TO_HUB = {
+    gameday: { hub: "gameday", sub: null },
+    guide: { hub: "gameday", sub: "gameplan" },
+    moves: { hub: "moves", sub: null },
+    waivers: { hub: "moves", sub: "waivers" },
+    trade: { hub: "moves", sub: "trade" },
+    ros: { hub: "moves", sub: "ros" },
+    league: { hub: "league", sub: null },
+    matchups: { hub: "league", sub: "matchups" },
+    rankings: { hub: "league", sub: "rankings" },
+    insights: { hub: "insights", sub: null },
+    history: { hub: "insights", sub: "history" },
+    draft: { hub: "insights", sub: "draft" },
+    backtest: { hub: "insights", sub: "backtest" },
+  };
+
+  function _resolveLeafTab(tabOrHub) {
+    const info = TAB_TO_HUB[tabOrHub] || { hub: "gameday", sub: null };
+    if (info.hub === "gameday") return info.sub === "gameplan" ? "guide" : "gameday";
+    if (info.hub === "moves") {
+      const s = info.sub || state.movesSub || "waivers";
+      return s === "ros" ? "trade" : s;
+    }
+    if (info.hub === "league") return info.sub || state.leagueSub || "matchups";
+    if (info.hub === "insights") return info.sub || state.insightsSub || "history";
+    return "gameday";
+  }
+
+  function _syncHubSubbarUI(hub, activeSub) {
+    const hubEl = document.getElementById(hub === "gameday" ? "view-gameday" : `hub-${hub}`);
+    if (!hubEl || hub === "gameday") return;
+    hubEl.querySelectorAll(".hub-subtab[data-hub]").forEach((btn) => {
+      const on = btn.dataset.sub === activeSub;
+      btn.setAttribute("aria-selected", on ? "true" : "false");
+      btn.tabIndex = on ? 0 : -1;
+    });
+    const panelViewId = (hub === "moves" && activeSub === "ros") ? "view-trade" : `view-${activeSub}`;
+    hubEl.querySelectorAll(".hub-panel").forEach((p) => {
+      p.classList.toggle("active", p.id === panelViewId);
+    });
+  }
 
   function switchTab(tabId) {
     if (window.SmartTables && typeof window.SmartTables.hideTooltip === "function") {
       window.SmartTables.hideTooltip();
     }
-    state.activeTab = tabId;
-    document.body.classList.toggle("tab-gameday", tabId === "gameday");
-    document.querySelectorAll(".nav-item").forEach((btn) => {
-      const isAct = btn.dataset.tab === tabId;
-      btn.classList.toggle("active", isAct);
-      if (isAct) btn.setAttribute("aria-current", "page");
-      else btn.removeAttribute("aria-current");
-    });
-    document.querySelectorAll(".mobile-bottom-item[data-tab]").forEach((btn) => {
-      const isAct = btn.dataset.tab === tabId;
-      btn.classList.toggle("active", isAct);
-      if (isAct) btn.setAttribute("aria-current", "page");
-      else btn.removeAttribute("aria-current");
-    });
-    const moreBtn = document.getElementById("mobile-more-btn");
-    if (moreBtn) {
-      moreBtn.classList.toggle("has-active-sub", SECONDARY_TABS.has(tabId));
-      if (SECONDARY_TABS.has(tabId)) moreBtn.setAttribute("aria-current", "page");
-      else moreBtn.removeAttribute("aria-current");
+    const mapping = TAB_TO_HUB[tabId] || { hub: "gameday", sub: null };
+    const hub = mapping.hub;
+    state.hub = hub;
+
+    let leafTab = "gameday";
+    if (hub === "gameday") {
+      if (mapping.sub === "gameplan") {
+        state.gdSubTab = "gameplan";
+      }
+      leafTab = "gameday";
+    } else if (hub === "moves") {
+      const nextSub = mapping.sub || state.movesSub || "waivers";
+      state.movesSub = nextSub;
+      if (nextSub === "ros") state.tradeSubTab = "board";
+      else if (nextSub === "trade") state.tradeSubTab = "builder";
+      leafTab = nextSub === "ros" ? "trade" : nextSub;
+      _syncHubSubbarUI("moves", nextSub);
+    } else if (hub === "league") {
+      const nextSub = mapping.sub || state.leagueSub || "matchups";
+      state.leagueSub = nextSub;
+      leafTab = nextSub;
+      _syncHubSubbarUI("league", nextSub);
+    } else if (hub === "insights") {
+      const nextSub = mapping.sub || state.insightsSub || "history";
+      state.insightsSub = nextSub;
+      leafTab = nextSub;
+      _syncHubSubbarUI("insights", nextSub);
     }
-    document.querySelectorAll(".more-sheet-tab[data-tab]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.tab === tabId);
+
+    state.activeTab = mapping.sub === "gameplan" ? "guide" : leafTab;
+    document.body.classList.toggle("tab-gameday", hub === "gameday");
+
+    document.querySelectorAll(".nav-item[data-hub], .mobile-bottom-item[data-hub]").forEach((btn) => {
+      const isAct = btn.dataset.hub === hub;
+      btn.classList.toggle("active", isAct);
+      if (isAct) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
     });
+
+    const activeViewId = hub === "gameday" ? "view-gameday" : `hub-${hub}`;
     document.querySelectorAll(".tab-view").forEach((v) => {
-      v.classList.toggle("active", v.id === `view-${tabId}`);
+      v.classList.toggle("active", v.id === activeViewId);
     });
-    // Close mobile rail if open
+
     const rail = document.getElementById("nav-rail");
     const backdrop = document.getElementById("rail-backdrop");
     if (rail) rail.classList.remove("open");
     if (backdrop) backdrop.classList.remove("open");
+
     const pBar = document.getElementById("global-progress-bar");
     if (pBar && _progressActiveId && _progressTimer) {
       const isGlobal = GLOBAL_PROGRESS_PROFILES.has(_progressProfileKey);
-      const visibleNow = isGlobal || !_progressTabId || tabId === _progressTabId;
+      const visibleNow = isGlobal || !_progressTabId || state.activeTab === _progressTabId || leafTab === _progressTabId;
       pBar.classList.toggle("hidden", !visibleNow);
     }
-    loadTab(tabId);
+
+    if (hub === "gameday" && mapping.sub === "gameplan") {
+      // Ensure Game-Day shell exists so #view-guide is mounted before loading guide
+      const cachedGd = state.cache[_savedGameDayKey()];
+      if (cachedGd) {
+        renderGameDay(cachedGd);
+        return;
+      }
+      loadTab("gameday");
+      return;
+    }
+    loadTab(leafTab);
   }
 
   async function loadTab(tabId, force = false) {
+    const resolved = _resolveLeafTab(tabId);
     if (_activeTabAbortCtrl) {
       try { _activeTabAbortCtrl.abort(); } catch (_) {}
       _activeTabAbortCtrl = null;
@@ -1451,24 +1520,30 @@
     _activeTabAbortCtrl = ctrl;
     const reqOpts = { signal: ctrl.signal };
     try {
-      if (tabId === "gameday") await loadGameDay(force, reqOpts);
-      else if (tabId === "matchups") await loadMatchups(force, reqOpts);
-      else if (tabId === "guide") await loadGuide(force, reqOpts);
-      else if (tabId === "waivers") await loadWaivers(force, reqOpts);
-      else if (tabId === "trade") await loadTradeRos(force, reqOpts);
-      else if (tabId === "rankings") await loadRankings(force, reqOpts);
-      else if (tabId === "history") await loadHistory(force, reqOpts);
-      else if (tabId === "draft") await loadDraft(force, reqOpts);
-      else if (tabId === "backtest") await loadBacktest(force, reqOpts);
+      if (resolved === "gameday") await loadGameDay(force, reqOpts);
+      else if (resolved === "matchups") await loadMatchups(force, reqOpts);
+      else if (resolved === "guide") {
+        if (!document.getElementById("view-guide")) {
+          state.gdSubTab = "gameplan";
+          await loadGameDay(force, reqOpts);
+        } else {
+          await loadGuide(force, reqOpts);
+        }
+      } else if (resolved === "waivers") await loadWaivers(force, reqOpts);
+      else if (resolved === "trade") await loadTradeRos(force, reqOpts);
+      else if (resolved === "rankings") await loadRankings(force, reqOpts);
+      else if (resolved === "history") await loadHistory(force, reqOpts);
+      else if (resolved === "draft") await loadDraft(force, reqOpts);
+      else if (resolved === "backtest") await loadBacktest(force, reqOpts);
     } catch (err) {
       if (ctrl.signal.aborted || (err && (err.isTabCancelled || (err.cause && err.cause.isTabCancelled)))) {
         return;
       }
-      const el = document.getElementById(`view-${tabId}`);
+      const el = document.getElementById(`view-${resolved}`);
       if (el) {
         el.innerHTML = `<div class="glass-card"><div class="kpi-lbl kpi-neg">Load Error</div><div class="call-why">${escapeHtml(err.message)}</div></div>`;
       }
-      if (state.activeTab === tabId) {
+      if (state.activeTab === resolved || state.activeTab === tabId) {
         showToast(err.message, true);
       }
     } finally {
@@ -1974,20 +2049,14 @@
       Charts.plotWinTrajectory("gd-traj-chart", data.win_trajectory);
       renderTrajectoryBreakdown("gd-traj-breakdown", data.win_trajectory);
     }
-    if (window.Plotly && window.Plotly.Plots && typeof window.Plotly.Plots.resize === "function") {
-      requestAnimationFrame(() => {
-        if (distEl && distEl.offsetWidth > 0) window.Plotly.Plots.resize(distEl);
-        if (trajEl && trajEl.offsetWidth > 0) window.Plotly.Plots.resize(trajEl);
-      });
-    }
   }
 
   function refreshDistChartOverlay() {
     const activeData = state.lastRenderedGameDayData || state.cache[_savedGameDayKey()];
     if (!activeData || !activeData.opp) return;
-    const isChartsSub = state.gdSubTab === "charts" || state.gdSubTab === "analysis";
-    if (isChartsSub) {
-      Charts.plotMatchupDist("gd-dist-chart", activeData, buildOverlayScenariosList(activeData));
+    const maDlg = document.getElementById("matchup-analytics-dialog");
+    if (maDlg && maDlg.open && document.getElementById("ma-dist-chart")) {
+      Charts.plotMatchupDist("ma-dist-chart", activeData, buildOverlayScenariosList(activeData));
     }
     const overlayBtn = document.getElementById("sim-cmp-overlay-all-btn");
     if (overlayBtn) {
@@ -2010,17 +2079,12 @@
     document.querySelectorAll(".sim-cmp-overlay-cb").forEach((cb) => {
       cb.checked = Boolean(state.simOverlayIds[cb.dataset.simId]);
     });
-    const isChartsSubNow = state.gdSubTab === "charts" || state.gdSubTab === "analysis";
-    if (!anyChecked && !isChartsSubNow) {
-      const chartsBtn = document.querySelector('#view-gameday [data-gd-subtab="analysis"]') || document.querySelector('#view-gameday [data-gd-subtab="charts"]');
-      if (chartsBtn) chartsBtn.click();
-    } else {
-      refreshDistChartOverlay();
+    const activeData = state.lastRenderedGameDayData || state.cache[_savedGameDayKey()];
+    const maDlg = document.getElementById("matchup-analytics-dialog");
+    if (!anyChecked && activeData && activeData.opp && !(maDlg && maDlg.open)) {
+      _openMatchupAnalyticsSheet({ kind: "gameday", data: activeData });
     }
-    if (!anyChecked) {
-      const chart = document.getElementById("gd-dist-chart");
-      if (chart) chart.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
+    refreshDistChartOverlay();
   }
 
   function _renderSimCompareTray() {
@@ -2911,7 +2975,12 @@
       return;
     }
     if (!force && state.simBusy) return;
-    if (force) resetSimulationState();
+    if (force) {
+      resetSimulationState();
+      if (state.gdSubTab === "gameplan") {
+        delete state.cache[`guide:${state.leagueId}:${state.week}:${state.user}`];
+      }
+    }
     const seq = ++state.gamedaySeq;
     state.simBusy = true;
 
@@ -3681,12 +3750,12 @@
     dlg.removeAttribute("data-closing");
   }
 
-  let _playerInspectorDialogWired = false;
-  function _wirePlayerInspectorDialog() {
-    if (_playerInspectorDialogWired) return;
-    _playerInspectorDialogWired = true;
-    const dlg = document.getElementById("player-inspector-dialog");
+  const _wiredSheetIds = new Set();
+  function _wireSheetDialog(dlgId) {
+    if (_wiredSheetIds.has(dlgId)) return;
+    const dlg = document.getElementById(dlgId);
     if (!dlg) return;
+    _wiredSheetIds.add(dlgId);
 
     dlg.addEventListener("close", () => {
       _resetSheetDragStyles(dlg);
@@ -3696,7 +3765,7 @@
     dlg.addEventListener("cancel", (e) => {
       if (!_supportsTopLayerExit()) {
         e.preventDefault();
-        _closePlayerSheet();
+        _closeSheetDialog(dlgId);
       }
     });
 
@@ -3708,11 +3777,11 @@
       };
       dlg.addEventListener("pointerdown", (e) => { pressedOutside = outside(e); });
       dlg.addEventListener("pointerup", (e) => {
-        if (pressedOutside && outside(e)) _closePlayerSheet();
+        if (pressedOutside && outside(e)) _closeSheetDialog(dlgId);
       });
     }
 
-    // Swipe / drag down to dismiss (handle, hero band, or top of scrolled sheet)
+    // Swipe / drag down to dismiss (handle, hero band, sticky sheet header, or top of scrolled sheet)
     let tracking = false;
     let dragging = false;
     let activePointerId = null;
@@ -3734,11 +3803,11 @@
       if (e.isPrimary === false || (e.pointerType === "mouse" && e.button !== 0)) return;
       const target = e.target;
       if (!(target instanceof Element)) return;
-      if (target.closest("button, a, select, input, textarea, summary, .ck-stair-hit")) return;
+      if (target.closest("button, a, select, input, textarea, summary, .ck-stair-hit, .pc-stage")) return;
       const r = dlg.getBoundingClientRect();
       if (e.clientY < r.top || e.clientY > r.bottom) return;
 
-      startedOnGrip = Boolean(target.closest(".ck-sheet-handle-bar, .ck-hero-band"));
+      startedOnGrip = Boolean(target.closest(".ck-sheet-handle-bar, .ck-hero-band, .ck-sheet-hdr"));
       if (!startedOnGrip && dlg.scrollTop > 1) return;
 
       tracking = true;
@@ -3825,8 +3894,8 @@
     dlg.addEventListener("pointercancel", finishDrag);
   }
 
-  async function _closePlayerSheet() {
-    const dlg = document.getElementById("player-inspector-dialog");
+  async function _closeSheetDialog(dlgId) {
+    const dlg = document.getElementById(dlgId);
     if (!dlg || !dlg.open || dlg.hasAttribute("data-closing")) return;
     const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (!reduced && !_supportsTopLayerExit()) {
@@ -3846,6 +3915,14 @@
     if (!dlg.open) return;
     if (typeof dlg.close === "function") dlg.close("dismiss");
     else dlg.removeAttribute("open");
+  }
+
+  function _wirePlayerInspectorDialog() {
+    _wireSheetDialog("player-inspector-dialog");
+  }
+
+  function _closePlayerSheet() {
+    return _closeSheetDialog("player-inspector-dialog");
   }
 
   function _hexToRgba(hex, alpha) {
@@ -4134,7 +4211,7 @@
         <div class="ck-analysis-hdr">
           <div style="display:flex;align-items:center;gap:6px;min-width:0;">
             <span class="ck-bcast-lbl" style="color:var(--text-primary);white-space:nowrap;">Win% Trajectory</span>
-            <button type="button" class="ck-expand-link" data-ck-expand-analysis title="Open full interactive Analysis tab">Expand ↗</button>
+            <button type="button" class="ck-expand-link" data-ck-expand-analysis title="Open full Matchup Analytics sheet">Expand ↗</button>
           </div>
           <div class="ck-mini-tabs" role="tablist" aria-label="Compact analysis view">
             <button type="button" class="ck-mini-tab${tab === "traj" ? " active" : ""}" data-ck-ctab="traj" aria-selected="${tab === "traj"}">Trend</button>
@@ -4185,8 +4262,7 @@
     const expBtn = containerEl.querySelector("[data-ck-expand-analysis]");
     if (expBtn) {
       expBtn.addEventListener("click", () => {
-        const analysisTab = document.querySelector('#view-gameday [data-gd-subtab="analysis"]');
-        if (analysisTab) analysisTab.click();
+        _openMatchupAnalyticsSheet({ kind: "gameday", data });
       });
     }
   }
@@ -4459,7 +4535,7 @@
   }
 
   function _openPlayerSheet(data, row, side, onOpenPlan) {
-    _wirePlayerInspectorDialog();
+    _wireSheetDialog("player-inspector-dialog");
     const dlg = document.getElementById("player-inspector-dialog");
     const body = document.getElementById("player-inspector-sheet-body");
     if (!dlg || !body || !row) return;
@@ -4470,6 +4546,400 @@
       if (typeof dlg.showModal === "function") dlg.showModal();
       else dlg.setAttribute("open", "");
     }
+  }
+
+  const SHEET_CLOSE_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>';
+
+  function _openWaiverSheet(row, waiverData) {
+    _wireSheetDialog("player-inspector-dialog");
+    const dlg = document.getElementById("player-inspector-dialog");
+    const body = document.getElementById("player-inspector-sheet-body");
+    if (!dlg || !body || !row) return;
+    _resetSheetDragStyles(dlg);
+    dlg.scrollTop = 0;
+    const tc = getNbaTeamStyle(row.team || "");
+    const dropTarget = (row.replaces && row.replaces !== "Bench Stash Only") ? row.replaces : (row.ros_replaces || "Weakest Roster Spot");
+    const wpGain = row.win_pct_gain_pct != null ? Number(row.win_pct_gain_pct) : null;
+    const evGain = row.ev_gain != null ? Number(row.ev_gain) : null;
+    const gainTxt = wpGain != null ? `${wpGain >= 0 ? "+" : ""}${wpGain.toFixed(2)}% Win%` : (evGain != null ? `${evGain >= 0 ? "+" : ""}${evGain.toFixed(1)} EV` : "—");
+    const gainCls = (wpGain != null ? wpGain : (evGain || 0)) >= 0 ? "kpi-pos" : "kpi-neg";
+    const tagCls = row.role_tag === "Sticky Breakout" ? "badge-emerald" : ((row.role_tag === "Youth Upside" || row.role_tag === "Durable Core") ? "badge-cyan" : (row.role_tag === "Fragile / Risk" ? "badge-rose" : "badge-amber"));
+
+    body.innerHTML = `
+      <div class="ck-editorial-card">
+        <div class="ck-hero-band" style="--team-tint:${escapeHtml(tc.bg || "#0C3B54")};">
+          <button type="button" class="icon-btn ck-sheet-close" data-close-player-sheet aria-label="Close player sheet">${SHEET_CLOSE_SVG}</button>
+          <div class="ck-hero-main">
+            <div class="ck-hero-portrait">${renderPlayerPortrait(row.player_id, row.player_name, row.team, { size: 78 })}</div>
+            <div class="ck-hero-info">
+              <div class="ck-hero-eyebrow">
+                <span class="badge badge-cyan">WAIVER TARGET</span>
+                ${row.role_tag ? `<span class="badge ${tagCls}">${escapeHtml(row.role_tag)}</span>` : ""}
+              </div>
+              <h2 id="ck-sheet-title" class="ck-hero-name">${escapeHtml(row.player_name)}</h2>
+              <div class="ck-hero-meta">${renderTeamLogoBadge(row.team, "nba-logo-xs")} <span>${escapeHtml(row.positions || "FLEX")}</span>${row.injury_status ? ` · <span class="badge badge-amber st-badge-xs">${escapeHtml(row.injury_status)}</span>` : ""}</div>
+            </div>
+          </div>
+        </div>
+        <div class="ck-sheet-section">
+          <div class="waiver-sheet-swap">
+            <span class="wp-add-lbl">ADD</span> <b>${escapeHtml(row.player_name)}</b>
+            <span class="muted">→</span>
+            <span class="wp-drop-lbl">DROP</span> <b>${escapeHtml(dropTarget)}</b>
+            <span class="mono ${gainCls}" style="margin-left:auto;font-weight:800;">${escapeHtml(gainTxt)}</span>
+          </div>
+          <div class="sheet-kpi-4">
+            <div class="sheet-kpi"><div class="sheet-kpi-lbl">Rem EV (${row.rem_games ?? 0}G)</div><div class="sheet-kpi-val mono kpi-cyan">${Number(row.rem_week_ev || 0).toFixed(1)}</div></div>
+            <div class="sheet-kpi"><div class="sheet-kpi-lbl">Next Wk (${row.next_week_games ?? "—"}G)</div><div class="sheet-kpi-val mono">${Number(row.next_week_ev || 0).toFixed(1)}</div></div>
+            <div class="sheet-kpi"><div class="sheet-kpi-lbl">ROS / wk</div><div class="sheet-kpi-val mono">${Number(row.ros_weekly_ev || 0).toFixed(1)}</div></div>
+            <div class="sheet-kpi"><div class="sheet-kpi-lbl">Playoffs / wk</div><div class="sheet-kpi-val mono kpi-pos">${Number(row.playoff_weekly_ev || 0).toFixed(1)}</div></div>
+          </div>
+          <div class="sheet-kpi-4" style="margin-top:8px;">
+            <div class="sheet-kpi"><div class="sheet-kpi-lbl">ROS Health</div><div class="sheet-kpi-val mono">${row.ros_health_pct ?? "—"}%</div></div>
+            <div class="sheet-kpi"><div class="sheet-kpi-lbl">Durability</div><div class="sheet-kpi-val mono">${row.avail_rate_pct ?? "—"}%</div></div>
+            <div class="sheet-kpi"><div class="sheet-kpi-lbl">Stickiness</div><div class="sheet-kpi-val mono">${row.stickiness_pct ?? "—"}%</div></div>
+            <div class="sheet-kpi"><div class="sheet-kpi-lbl">Upside</div><div class="sheet-kpi-val mono">${row.breakout_score != null ? Number(row.breakout_score).toFixed(0) : "—"}</div></div>
+          </div>
+          ${row.role_reason ? `<div class="ck-why-box" style="margin-top:10px;"><b>Profile Drivers:</b> ${escapeHtml(row.role_reason)}</div>` : ""}
+          ${(row.tags || row.schedule) ? `<div class="ck-why-box" style="margin-top:8px;">${row.tags ? `<div><b>Context:</b> ${escapeHtml(row.tags)}</div>` : ""}${row.schedule ? `<div class="muted mono" style="margin-top:4px;font-size:11.5px;">${escapeHtml(row.schedule)}</div>` : ""}</div>` : ""}
+          <div class="dossier-actions" style="margin-top:14px;">
+            <button type="button" class="btn btn-sm btn-ghost" data-close-player-sheet>Close</button>
+            <button type="button" class="btn btn-sm btn-primary" data-waiver-open-ros>View in ROS Board →</button>
+          </div>
+        </div>
+      </div>`;
+
+    body.querySelectorAll("[data-close-player-sheet]").forEach((btn) => btn.addEventListener("click", () => _closeSheetDialog("player-inspector-dialog")));
+    const rosBtn = body.querySelector("[data-waiver-open-ros]");
+    if (rosBtn) {
+      rosBtn.addEventListener("click", () => {
+        _closeSheetDialog("player-inspector-dialog");
+        switchTab("ros");
+      });
+    }
+    if (!dlg.open) {
+      if (typeof dlg.showModal === "function") dlg.showModal();
+      else dlg.setAttribute("open", "");
+    }
+  }
+
+  function _openRivalSheet(row, owner, onAddToTrade) {
+    _wireSheetDialog("player-inspector-dialog");
+    const dlg = document.getElementById("player-inspector-dialog");
+    const body = document.getElementById("player-inspector-sheet-body");
+    if (!dlg || !body || !row) return;
+    _resetSheetDragStyles(dlg);
+    dlg.scrollTop = 0;
+    const tc = getNbaTeamStyle(row.team || "");
+    const isRival = Boolean(owner && owner !== state.user && owner !== "Waivers");
+    const dragVal = Number(row.injury_discount_ev || 0);
+
+    body.innerHTML = `
+      <div class="ck-editorial-card">
+        <div class="ck-hero-band" style="--team-tint:${escapeHtml(tc.bg || "#1A2635")};">
+          <button type="button" class="icon-btn ck-sheet-close" data-close-player-sheet aria-label="Close player sheet">${SHEET_CLOSE_SVG}</button>
+          <div class="ck-hero-main">
+            <div class="ck-hero-portrait">${renderPlayerPortrait(row.player_id, row.player_name, row.team, { size: 78 })}</div>
+            <div class="ck-hero-info">
+              <div class="ck-hero-eyebrow">
+                <span class="badge ${isRival ? "badge-amber" : "badge-slate"}">${escapeHtml(owner || "Waivers")}</span>
+                ${row.role_tag ? `<span class="badge badge-cyan">${escapeHtml(row.role_tag)}</span>` : ""}
+              </div>
+              <h2 id="ck-sheet-title" class="ck-hero-name">${escapeHtml(row.player_name)}</h2>
+              <div class="ck-hero-meta">${renderTeamLogoBadge(row.team, "nba-logo-xs")} <span>Age ${row.player_age != null ? Number(row.player_age).toFixed(1) : "—"}</span>${row.injury_status ? ` · <span class="badge badge-rose st-badge-xs">${escapeHtml(row.injury_status)}</span>` : ""}</div>
+            </div>
+          </div>
+        </div>
+        <div class="ck-sheet-section">
+          <div class="sheet-kpi-4">
+            <div class="sheet-kpi"><div class="sheet-kpi-lbl">Adj ROS / wk</div><div class="sheet-kpi-val mono kpi-cyan">${Number(row.weekly_lockin_ev || 0).toFixed(1)}</div></div>
+            <div class="sheet-kpi"><div class="sheet-kpi-lbl">Healthy / wk</div><div class="sheet-kpi-val mono">${Number(row.healthy_weekly_ev || 0).toFixed(1)}</div></div>
+            <div class="sheet-kpi"><div class="sheet-kpi-lbl">Playoffs / wk</div><div class="sheet-kpi-val mono kpi-pos">${Number(row.playoff_weekly_ev || 0).toFixed(1)}</div></div>
+            <div class="sheet-kpi"><div class="sheet-kpi-lbl">ROS Health</div><div class="sheet-kpi-val mono">${row.ros_health_pct ?? "—"}%</div></div>
+          </div>
+          <div class="sheet-kpi-4" style="margin-top:8px;">
+            <div class="sheet-kpi"><div class="sheet-kpi-lbl">Injury Drag</div><div class="sheet-kpi-val mono ${dragVal < -0.5 ? "kpi-neg" : ""}">${dragVal >= 0 ? "+" : ""}${dragVal.toFixed(1)}</div></div>
+            <div class="sheet-kpi"><div class="sheet-kpi-lbl">PO Games</div><div class="sheet-kpi-val mono">${row.playoff_games ?? "—"}G</div></div>
+            <div class="sheet-kpi"><div class="sheet-kpi-lbl">Stickiness</div><div class="sheet-kpi-val mono">${row.stickiness_pct ?? "—"}%</div></div>
+            <div class="sheet-kpi"><div class="sheet-kpi-lbl">Upside</div><div class="sheet-kpi-val mono">${row.breakout_score != null ? Number(row.breakout_score).toFixed(0) : "—"}</div></div>
+          </div>
+          ${row.role_reason ? `<div class="ck-why-box" style="margin-top:10px;"><b>Profile Drivers:</b> ${escapeHtml(row.role_reason)}</div>` : ""}
+          <div class="dossier-actions" style="margin-top:14px;">
+            ${isRival ? `<button type="button" class="btn btn-sm btn-ghost" data-rival-open-dossier>Open ${escapeHtml(owner)} Dossier →</button>` : `<button type="button" class="btn btn-sm btn-ghost" data-close-player-sheet>Close</button>`}
+            ${typeof onAddToTrade === "function" ? `<button type="button" class="btn btn-sm btn-primary" data-rival-add-trade>Add to Trade Lab →</button>` : ""}
+          </div>
+        </div>
+      </div>`;
+
+    body.querySelectorAll("[data-close-player-sheet]").forEach((btn) => btn.addEventListener("click", () => _closeSheetDialog("player-inspector-dialog")));
+    const trBtn = body.querySelector("[data-rival-add-trade]");
+    if (trBtn && typeof onAddToTrade === "function") {
+      trBtn.addEventListener("click", () => {
+        _closeSheetDialog("player-inspector-dialog");
+        onAddToTrade();
+      });
+    }
+    const dosBtn = body.querySelector("[data-rival-open-dossier]");
+    if (dosBtn && isRival) {
+      dosBtn.addEventListener("click", () => {
+        _closeSheetDialog("player-inspector-dialog");
+        _openManagerDossierSheet(owner);
+      });
+    }
+    if (!dlg.open) {
+      if (typeof dlg.showModal === "function") dlg.showModal();
+      else dlg.setAttribute("open", "");
+    }
+  }
+
+  function _openMatchupAnalyticsSheet(payload) {
+    _wireSheetDialog("matchup-analytics-dialog");
+    const dlg = document.getElementById("matchup-analytics-dialog");
+    const body = document.getElementById("matchup-analytics-sheet-body");
+    if (!dlg || !body || !payload) return;
+    _resetSheetDragStyles(dlg);
+    dlg.scrollTop = 0;
+
+    const isLeague = payload.kind === "league";
+    const allMatchups = isLeague && Array.isArray(payload.allMatchups) ? payload.allMatchups : [];
+    const teamsMap = (isLeague && payload.teamsMap) || {};
+    let curIdx = isLeague ? Number(payload.activeIdx || 0) : 0;
+
+    const paint = () => {
+      const m = isLeague ? (allMatchups[curIdx] || payload.matchup) : null;
+      const gd = !isLeague ? payload.data : null;
+      if (!isLeague && (!gd || !gd.opp)) {
+        body.innerHTML = `<div class="ck-sheet-hdr"><h2 id="ma-sheet-title" class="ck-sheet-title">Matchup Analytics</h2><button type="button" class="icon-btn" data-close-ma-sheet aria-label="Close">${SHEET_CLOSE_SVG}</button></div><div class="ck-sheet-section muted">Bye week — no opponent distribution available.</div>`;
+        body.querySelector("[data-close-ma-sheet]")?.addEventListener("click", () => _closeSheetDialog("matchup-analytics-dialog"));
+        return;
+      }
+
+      const week = isLeague ? payload.week : gd.week;
+      const nameA = isLeague ? m.team_a.display_name : gd.my.display_name;
+      const nameB = isLeague ? m.team_b.display_name : gd.opp.display_name;
+      const wp = isLeague ? m.win_prob_a : gd.win_prob;
+      const wpLo = isLeague ? m.win_prob_low_a : gd.win_prob_low;
+      const wpHi = isLeague ? m.win_prob_high_a : gd.win_prob_high;
+      const mSd = isLeague ? m.margin_sd : gd.margin_sd;
+      const traj = isLeague ? m.win_trajectory : gd.win_trajectory;
+      const isSim = Boolean(!isLeague && gd.is_simulated);
+
+      const switcherHtml = allMatchups.length > 1
+        ? `<select id="ma-matchup-sel" class="st-preset-select" aria-label="Switch matchup" style="max-width:260px;">
+            ${allMatchups.map((x, i) => `<option value="${i}"${i === curIdx ? " selected" : ""}>${x.is_my_matchup ? "★ " : ""}${escapeHtml(x.team_a.display_name)} vs ${escapeHtml(x.team_b.display_name)} (${(Number(x.win_prob_a || 0.5) * 100).toFixed(0)}%)</option>`).join("")}
+          </select>`
+        : "";
+
+      body.innerHTML = `
+        <div class="ck-sheet-hdr">
+          <div style="min-width:0;">
+            <h2 id="ma-sheet-title" class="ck-sheet-title">${escapeHtml(nameA)} vs ${escapeHtml(nameB)}</h2>
+            <div class="muted" style="font-size:12px;">Week ${week || ""} · Correlated Lock-In Simulation${isSim ? " (What-If Active)" : ""}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+            ${switcherHtml}
+            <button type="button" class="icon-btn" data-close-ma-sheet aria-label="Close matchup analytics">${SHEET_CLOSE_SVG}</button>
+          </div>
+        </div>
+        <div class="ck-sheet-section">
+          <div class="ma-top-grid">
+            <div class="glass-card gauge-card" id="ma-gauge"></div>
+            <div class="chart-card" style="margin:0;"><div id="ma-dist-chart" class="chart-box"></div></div>
+          </div>
+          ${traj && Array.isArray(traj.points) && traj.points.length ? `
+            <div class="chart-card" style="margin-top:12px;margin-bottom:0;">
+              <div id="ma-traj-chart" class="chart-box"></div>
+              <div id="ma-traj-breakdown" style="margin-top:8px;"></div>
+            </div>` : ""}
+          ${!isLeague && Array.isArray(gd.lineup) && gd.lineup.length ? `
+            <details class="ck-details" style="margin-top:12px;">
+              <summary>Optimal Starting Lineup (${gd.lineup.length})</summary>
+              <div class="ck-details-body" id="ma-lineup-table" style="padding-top:8px;"></div>
+            </details>` : ""}
+        </div>`;
+
+      body.querySelector("[data-close-ma-sheet]")?.addEventListener("click", () => _closeSheetDialog("matchup-analytics-dialog"));
+      const selEl = body.querySelector("#ma-matchup-sel");
+      if (selEl) {
+        selEl.addEventListener("change", () => {
+          curIdx = Number(selEl.value) || 0;
+          paint();
+        });
+      }
+
+      if (!dlg.open) {
+        if (typeof dlg.showModal === "function") dlg.showModal();
+        else dlg.setAttribute("open", "");
+      }
+
+      // Render charts AFTER dialog is open so clientWidth is measured accurately
+      requestAnimationFrame(() => {
+        Charts.renderWinGauge("#ma-gauge", wp, wpLo, wpHi, mSd, isSim ? "Simulated Win Odds" : "Matchup Win Odds & Uncertainty");
+        if (isLeague) {
+          const ta = teamsMap[String(m.team_a.roster_id)] || m.team_a;
+          const tb = teamsMap[String(m.team_b.roster_id)] || m.team_b;
+          if (ta && tb && Array.isArray(ta.draws_sample) && Array.isArray(tb.draws_sample)) {
+            Charts.plotMultiTeamDist("ma-dist-chart", [ta, tb]);
+          } else {
+            const dEl = document.getElementById("ma-dist-chart");
+            if (dEl) dEl.innerHTML = `<div class="muted" style="padding:20px;text-align:center;">Distribution samples unavailable for this pairing.</div>`;
+          }
+        } else {
+          Charts.plotMatchupDist("ma-dist-chart", gd, buildOverlayScenariosList(gd));
+        }
+        if (traj && Array.isArray(traj.points) && traj.points.length) {
+          Charts.plotWinTrajectory("ma-traj-chart", traj);
+          renderTrajectoryBreakdown("ma-traj-breakdown", traj);
+        }
+        if (!isLeague && Array.isArray(gd.lineup) && gd.lineup.length) {
+          renderTable({
+            container: "#ma-lineup-table",
+            rows: gd.lineup,
+            searchable: false,
+            columns: [
+              { key: "slot", label: "Slot", type: "badge", help: "Assigned optimal weekly lineup slot" },
+              { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Player full name & NBA team" },
+              { key: "injury", label: "Injury", type: "badge", help: "Current Sleeper availability designation" },
+              { key: "status", label: "Status", type: "badge", help: "Slot state" },
+              { key: "sleeper_score", label: "Sleeper Pts", type: "num", decimals: 1, grad: "seq", help: "Logged or locked points" },
+              { key: "ev_total", label: "Slot EV", type: "num", decimals: 1, grad: "seq", help: "Expected weekly FPTS" },
+              { key: "rem_games", label: "Rem G", type: "rank", grad: "seq", help: "Remaining NBA games" },
+            ],
+          });
+        }
+      });
+    };
+
+    paint();
+  }
+
+  function _openManagerDossierSheet(managerName) {
+    const cleanMgr = String(managerName || "").trim();
+    if (!cleanMgr) return;
+    _wireSheetDialog("manager-dossier-dialog");
+    const dlg = document.getElementById("manager-dossier-dialog");
+    const body = document.getElementById("manager-dossier-sheet-body");
+    if (!dlg || !body) return;
+    _resetSheetDragStyles(dlg);
+    dlg.scrollTop = 0;
+    dlg.dataset.activeManager = cleanMgr;
+
+    const rKey = `rankings:${state.leagueId}:${state.week}:${state.rankingsHealthy}`;
+    const hKey = `history:${state.leagueId}:${state.histSeason}:${state.histPlayoffs}`;
+    const dKey = `draft:${state.leagueId}`;
+
+    const failedKeys = new Set();
+
+    const paint = () => {
+      if (dlg.dataset.activeManager !== cleanMgr) return;
+      const rData = state.cache[rKey];
+      const hData = state.cache[hKey];
+      const dData = state.cache[dKey];
+      const bootTeam = (state.bootstrap?.teams || []).find((t) => t.display_name === cleanMgr);
+      const rRow = (rData?.rows || []).find((r) => r.team === cleanMgr);
+      const hRow = (hData?.summary || []).find((r) => r.manager === cleanMgr);
+      const dRow = (dData?.team_grades || []).find((g) => g.manager === cleanMgr);
+      const isMe = cleanMgr === state.user;
+      const recTxt = (rRow && rRow.record) || (hRow && hRow.h2h_record) || (bootTeam ? `${bootTeam.wins}-${bootTeam.losses}` : "");
+
+      const powerHtml = rRow
+        ? `<div class="dossier-big mono kpi-cyan">#${rRow.power_rank}</div>
+           <div class="dossier-line">Title <b>${Number(rRow.champ_pct).toFixed(1)}%</b> · PO <b>${Number(rRow.playoff_pct).toFixed(0)}%</b> · Bye <b>${Number(rRow.bye_pct).toFixed(0)}%</b></div>
+           <div class="dossier-sub mono">Wk EV ${Number(rRow.true_weekly_ev).toFixed(1)} · PO EV ${Number(rRow.playoff_weekly_ev).toFixed(1)}</div>`
+        : `<div class="muted" style="font-size:12px;">${rData ? "No rankings entry." : (failedKeys.has(rKey) ? "Unavailable right now." : "Loading rankings...")}</div>`;
+
+      const apHtml = hRow
+        ? `<div class="dossier-big mono">#${hRow.allplay_rank} <span style="font-size:14px;color:var(--text-secondary);">(${Number(hRow.allplay_win_pct).toFixed(1)}%)</span></div>
+           <div class="dossier-line">Luck <b class="${Number(hRow.schedule_luck_wins) >= 0 ? "kpi-pos" : "kpi-neg"}">${Number(hRow.schedule_luck_wins) >= 0 ? "+" : ""}${Number(hRow.schedule_luck_wins).toFixed(2)} W</b> · Exp ${Number(hRow.expected_h2h_wins).toFixed(1)} W</div>
+           <div class="dossier-sub mono">Avg ${Number(hRow.avg_fpts).toFixed(1)} ± ${Number(hRow.std_fpts).toFixed(1)}</div>`
+        : `<div class="muted" style="font-size:12px;">${hData ? "No history entry." : (failedKeys.has(hKey) ? "Unavailable right now." : "Loading history...")}</div>`;
+
+      const skillHtml = hRow && hRow.lockin_skill_pct != null
+        ? `<div class="dossier-big mono kpi-pos">${escapeHtml(hRow.lockin_grade || "—")} <span style="font-size:14px;color:var(--text-secondary);">(${Number(hRow.lockin_skill_pct).toFixed(1)}%)</span></div>
+           <div class="dossier-line">Oracle Cap <b>${Number(hRow.oracle_capture_pct || 0).toFixed(1)}%</b></div>
+           <div class="dossier-sub mono">Left ${Number(hRow.pts_left_per_wk || 0).toFixed(1)} pts/wk · Perf ${Number(hRow.perfect_lock_pct || 0).toFixed(0)}%</div>`
+        : (hRow
+          ? `<div class="dossier-big mono">${Number(hRow.lineup_eff_pct || 0).toFixed(1)}%</div><div class="dossier-sub">Lineup efficiency</div>`
+          : `<div class="muted" style="font-size:12px;">${hData ? "No boxscore logs." : (failedKeys.has(hKey) ? "Unavailable right now." : "Loading skill data...")}</div>`);
+
+      const draftHtml = dRow
+        ? `<div class="dossier-big mono kpi-cyan">${escapeHtml(dRow.grade || "—")} <span style="font-size:14px;color:var(--text-secondary);">(#${dRow.draft_rank})</span></div>
+           <div class="dossier-line">WAR <b>${Number(dRow.combined_surplus_fpts) >= 0 ? "+" : ""}${Number(dRow.combined_surplus_fpts).toFixed(1)}</b> · Hlth <b>${escapeHtml(dRow.healthy_grade || "—")}</b></div>
+           <div class="dossier-sub" title="${escapeHtml(dRow.best_steal || "")}">Best: ${escapeHtml((dRow.best_steal || "—").split(" (")[0])}</div>`
+        : `<div class="muted" style="font-size:12px;">${dData ? "No draft record." : (failedKeys.has(dKey) ? "Unavailable right now." : "Loading draft grades...")}</div>`;
+
+      body.innerHTML = `
+        <div class="ck-sheet-hdr">
+          <div style="min-width:0;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <h2 id="md-sheet-title" class="ck-sheet-title">${escapeHtml(cleanMgr)}</h2>
+              ${recTxt ? `<span class="badge badge-slate mono">${escapeHtml(recTxt)}</span>` : ""}
+              ${isMe ? `<span class="badge badge-cyan">YOU</span>` : ""}
+            </div>
+            <div class="muted" style="font-size:12px;">Manager Dossier · Power, Luck, Skill &amp; Draft</div>
+          </div>
+          <button type="button" class="icon-btn" data-close-md-sheet aria-label="Close manager dossier">${SHEET_CLOSE_SVG}</button>
+        </div>
+        <div class="ck-sheet-section">
+          <div class="dossier-grid">
+            <div class="dossier-card"><div class="dossier-lbl">Power &amp; Playoff Odds</div>${powerHtml}</div>
+            <div class="dossier-card"><div class="dossier-lbl">All-Play &amp; Luck</div>${apHtml}</div>
+            <div class="dossier-card"><div class="dossier-lbl">Lock-In Skill</div>${skillHtml}</div>
+            <div class="dossier-card"><div class="dossier-lbl">Draft Grade</div>${draftHtml}</div>
+          </div>
+          <div class="dossier-actions" style="margin-top:14px;">
+            ${isMe
+              ? `<button type="button" class="btn btn-sm btn-ghost" data-close-md-sheet>Close</button><button type="button" class="btn btn-sm btn-primary" data-md-goto-gd>Go to My Game-Day →</button>`
+              : `<button type="button" class="btn btn-sm btn-ghost" data-md-scout>Scout Roster →</button><button type="button" class="btn btn-sm btn-primary" data-md-trade>Build Trade with ${escapeHtml(cleanMgr)} →</button>`}
+          </div>
+        </div>`;
+
+      body.querySelectorAll("[data-close-md-sheet]").forEach((btn) => btn.addEventListener("click", () => _closeSheetDialog("manager-dossier-dialog")));
+      body.querySelector("[data-md-goto-gd]")?.addEventListener("click", () => {
+        _closeSheetDialog("manager-dossier-dialog");
+        switchTab("gameday");
+      });
+      body.querySelector("[data-md-trade]")?.addEventListener("click", () => {
+        state.tradePartner = cleanMgr;
+        state.tradeGiveB.clear();
+        state.tradeMobileSide = "partner";
+        _closeSheetDialog("manager-dossier-dialog");
+        switchTab("trade");
+      });
+      body.querySelector("[data-md-scout]")?.addEventListener("click", () => {
+        _closeSheetDialog("manager-dossier-dialog");
+        const sel = document.getElementById("user-select");
+        if (sel && [...sel.options].some((o) => o.value === cleanMgr)) {
+          sel.value = cleanMgr;
+          sel.dispatchEvent(new Event("change"));
+          switchTab("gameday");
+        } else {
+          state.user = cleanMgr;
+          initBootstrap().then(() => switchTab("gameday")).catch((err) => showToast(err.message, true));
+        }
+      });
+    };
+
+    paint();
+    if (!dlg.open) {
+      if (typeof dlg.showModal === "function") dlg.showModal();
+      else dlg.setAttribute("open", "");
+    }
+
+    // Silent background hydration for any uncached endpoint
+    const fetchQuiet = async (cacheKey, url) => {
+      if (state.cache[cacheKey]) return;
+      try {
+        const res = await apiGet(url, { silent: true, timeoutMs: 60000 });
+        state.cache[cacheKey] = res;
+      } catch (_) {
+        failedKeys.add(cacheKey);
+      }
+      paint();
+    };
+    fetchQuiet(rKey, `/api/rankings?${qs({ league_id: state.leagueId, week: state.week || null, healthy_only: state.rankingsHealthy })}`);
+    fetchQuiet(hKey, `/api/history?${qs({ league_id: state.leagueId, season: state.histSeason, include_playoffs: state.histPlayoffs })}`);
+    fetchQuiet(dKey, `/api/draft?${qs({ league_id: state.leagueId })}`);
   }
 
   function _renderDailyPlanHtml(data, planModel) {
@@ -4760,12 +5230,12 @@
               <span class="gd-sbc-name">${escapeHtml(data.my.display_name)}</span>
               <span class="gd-sbc-pts-wrap"><span class="gd-sbc-pts mono">${data.my.mean.toFixed(1)}</span>${myEvDeltaHtml}</span>
             </div>
-            <div class="gd-sbc-center">
+            <button type="button" class="gd-sbc-center is-clickable" data-open-matchup-sheet ${hasOpp ? "" : "disabled"} title="Open Matchup Analytics">
               ${isSimMode ? `<span class="gd-sbc-mode">SIM</span>` : ""}
               <span class="gd-sbc-win mono">${winPctTxt}</span>
               ${hasOpp && marginTxt ? `<span class="gd-sbc-margin mono">${marginTxt}</span>` : ""}
               ${hasOpp && loPct != null && hiPct != null ? `<span class="gd-sbc-range mono">${loPct}–${hiPct}%</span>` : ""}
-            </div>
+            </button>
             <div class="gd-sbc-team right">
               ${hasOpp ? `<span class="gd-sbc-pts-wrap">${oppEvDeltaHtml}<span class="gd-sbc-pts mono">${data.opp.mean.toFixed(1)}</span></span><span class="gd-sbc-name">${escapeHtml(data.opp.display_name)}</span>` : `<span class="gd-sbc-name">Bye</span>`}
             </div>
@@ -4811,14 +5281,14 @@
           </div>
         </div>
         ${winPctVal != null ? `
-            <div class="gd-sb-bar-wrap">
+            <button type="button" class="gd-sb-bar-wrap is-clickable" data-open-matchup-sheet aria-label="Open Matchup Analytics sheet">
               ${renderProbBarHtml("")}
               <div class="gd-sb-bar-scale">
                 <span>Floor <b>${Math.round(barLo)}%</b></span>
                 <span class="mid">50% · ${certaintyTxt}</span>
-                <span class="sd-hi">Ceil ${Math.round(barHi)}%${sdLabel}</span>
+                <span class="sd-hi">Ceil ${Math.round(barHi)}%${sdLabel} <b class="gd-sb-analytics-cue">Analytics ↗</b></span>
               </div>
-            </div>` : ""}
+            </button>` : ""}
         <span class="gd-sb-trigger" aria-hidden="true"></span>
       </section>`;
 
@@ -5115,9 +5585,9 @@
         </div>`
       : `<div class="gd-empty-note">Lineup data unavailable.</div>`;
 
-    const _subAlias = { decisions: "plan", rosters: "tracker", charts: "analysis" };
+    const _subAlias = { decisions: "plan", rosters: "tracker", charts: "court", analysis: "court", guide: "gameplan" };
     const subRaw = _subAlias[state.gdSubTab] || state.gdSubTab;
-    const sub = ["court", "plan", "tracker", "analysis"].includes(subRaw) ? subRaw : "court";
+    const sub = ["court", "plan", "gameplan", "tracker"].includes(subRaw) ? subRaw : "court";
     state.gdSubTab = sub;
     const rSide = (hasOpp && state.gdRosterSide === "opp") ? "opp" : "my";
     const cSide = (hasOpp && state.gdCourtSide === "opp") ? "opp" : "my";
@@ -5149,7 +5619,8 @@
       ? `<div class="ck-bench-grid">${courtBench.map((r) => _renderCourtTileHtml(r, cSide, String(r.player_id) === String(state.gdSelectedPid) && state.gdSelectedSide === cSide, cSide === "my" ? planModel.flyerMapByPid[String(r.player_id)] : null, planModel.todayDate, true)).join("")}</div>`
       : "";
     const planCount = planModel.freeFlyers.length + lockNowCount;
-    view.classList.toggle("subtab-analysis", sub === "analysis");
+    view.classList.remove("subtab-analysis");
+    view.classList.toggle("subtab-wide", sub === "gameplan" || sub === "tracker");
 
     view.innerHTML = `
       ${compactScoreboardHtml}
@@ -5162,8 +5633,8 @@
             <div class="gd-subtabs" role="tablist" aria-label="Game-Day sections">
               <button type="button" role="tab" id="gd-tab-court" class="gd-subtab" data-gd-subtab="court" aria-selected="${sub === "court"}" tabindex="${sub === "court" ? "0" : "-1"}">Court</button>
               <button type="button" role="tab" id="gd-tab-plan" class="gd-subtab" data-gd-subtab="plan" aria-selected="${sub === "plan"}" tabindex="${sub === "plan" ? "0" : "-1"}">Daily Plan${planCount ? ` <span class="gd-tab-cnt">${planCount}</span>` : ""}</button>
+              <button type="button" role="tab" id="gd-tab-gameplan" class="gd-subtab" data-gd-subtab="gameplan" aria-selected="${sub === "gameplan"}" tabindex="${sub === "gameplan" ? "0" : "-1"}">Gameplan</button>
               <button type="button" role="tab" id="gd-tab-tracker" class="gd-subtab" data-gd-subtab="tracker" aria-selected="${sub === "tracker"}" tabindex="${sub === "tracker" ? "0" : "-1"}">Tracker <span class="gd-tab-cnt muted">${mySavedCount}/9</span></button>
-              <button type="button" role="tab" id="gd-tab-analysis" class="gd-subtab" data-gd-subtab="analysis" aria-selected="${sub === "analysis"}" tabindex="${sub === "analysis" ? "0" : "-1"}">Analysis</button>
             </div>
 
             <div role="tabpanel" id="gd-panel-court" class="gd-panel" aria-labelledby="gd-tab-court"${sub === "court" ? "" : " hidden"}>
@@ -5252,17 +5723,8 @@
                 </div>` : ""}
             </div>
 
-            <div role="tabpanel" id="gd-panel-analysis" class="gd-panel" aria-labelledby="gd-tab-analysis"${sub === "analysis" ? "" : " hidden"}>
-              <div class="gd-charts-top">
-                <div class="glass-card gauge-card" id="gd-gauge"></div>
-                ${hasOpp ? `<div class="chart-card"><div id="gd-dist-chart" class="chart-box"></div></div>` : `<div class="glass-card muted">Bye week — no opponent distribution chart.</div>`}
-              </div>
-              ${hasOpp ? `
-                <div class="chart-card" style="margin-top:12px;">
-                  <div id="gd-traj-chart" class="chart-box"></div>
-                  <div id="gd-traj-breakdown"></div>
-                </div>` : ""}
-              <div id="gd-lineup-table" style="margin-top:12px;"></div>
+            <div role="tabpanel" id="gd-panel-gameplan" class="gd-panel" aria-labelledby="gd-tab-gameplan"${sub === "gameplan" ? "" : " hidden"}>
+              <div id="view-guide" class="gd-guide-mount"></div>
             </div>
           </div>
         </div>
@@ -5284,47 +5746,51 @@
       </div>
     `;
 
-    // Always render SVG Win Gauge cleanly
-    const gaugeTitle = isSimActive ? "Simulated Win Odds (Not Saved)" : "Matchup Win Odds & Uncertainty";
-    Charts.renderWinGauge("#gd-gauge", data.win_prob, data.win_prob_low, data.win_prob_high, data.margin_sd, gaugeTitle);
-    if (isSimActive && simDelta.win_prob_before != null && simDelta.win_prob_after != null) {
-      const gaugeEl = document.getElementById("gd-gauge");
-      if (gaugeEl) {
-        const subEl = document.createElement("div");
-        subEl.className = "gauge-sd-sub";
-        subEl.style.color = "#BAE6FD";
-        subEl.style.marginTop = "4px";
-        subEl.textContent = simBandDeltaTxt;
-        gaugeEl.appendChild(subEl);
-      }
-    }
-    if (sub === "analysis" && hasOpp) {
-      _renderGameDayCharts(data);
-    }
+    // Bind clickable Win% scoreboard bar & compact bar to Matchup Analytics Sheet
+    view.querySelectorAll("[data-open-matchup-sheet]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (!hasOpp) return;
+        _openMatchupAnalyticsSheet({ kind: "gameday", data });
+      });
+    });
 
     // Sub-tab switching + keyboard navigation (ArrowLeft / ArrowRight / Home / End)
     const subBtns = [...view.querySelectorAll("[data-gd-subtab]")];
     const activateGdSubTab = (targetSub, focusTab = false) => {
-      const canon = ({ decisions: "plan", rosters: "tracker", charts: "analysis" })[targetSub] || targetSub;
-      state.gdSubTab = canon;
+      if (targetSub === "analysis" || targetSub === "charts") {
+        if (hasOpp) _openMatchupAnalyticsSheet({ kind: "gameday", data });
+        return;
+      }
+      const canon = ({ decisions: "plan", rosters: "tracker", guide: "gameplan" })[targetSub] || targetSub;
+      state.gdSubTab = ["court", "plan", "gameplan", "tracker"].includes(canon) ? canon : "court";
       subBtns.forEach((b) => {
-        const on = b.dataset.gdSubtab === canon;
+        const on = b.dataset.gdSubtab === state.gdSubTab;
         b.setAttribute("aria-selected", on ? "true" : "false");
         b.tabIndex = on ? 0 : -1;
         if (on && focusTab) b.focus();
       });
-      ["court", "plan", "tracker", "analysis"].forEach((k) => {
+      ["court", "plan", "gameplan", "tracker"].forEach((k) => {
         const panel = document.getElementById(`gd-panel-${k}`);
-        if (panel) panel.hidden = (k !== canon);
+        if (panel) panel.hidden = (k !== state.gdSubTab);
       });
-      view.classList.toggle("subtab-analysis", canon === "analysis");
-      if (canon === "analysis" && hasOpp) {
-        _renderGameDayCharts(data);
+      view.classList.remove("subtab-analysis");
+      view.classList.toggle("subtab-wide", state.gdSubTab === "gameplan" || state.gdSubTab === "tracker");
+      if (state.gdSubTab === "gameplan") {
+        loadGuide(false).catch((err) => {
+          const gEl = document.getElementById("view-guide");
+          if (gEl) gEl.innerHTML = `<div class="glass-card"><div class="kpi-lbl kpi-neg">Load Error</div><div class="call-why">${escapeHtml(err.message)}</div></div>`;
+        });
       }
-      if (canon === "tracker") {
+      if (state.gdSubTab === "tracker") {
         window.dispatchEvent(new Event("resize"));
       }
     };
+    if (sub === "gameplan") {
+      loadGuide(false).catch((err) => {
+        const gEl = document.getElementById("view-guide");
+        if (gEl) gEl.innerHTML = `<div class="glass-card"><div class="kpi-lbl kpi-neg">Load Error</div><div class="call-why">${escapeHtml(err.message)}</div></div>`;
+      });
+    }
 
     // Mount Desktop Right-Column Editorial Player Card + Stacked Analysis Card
     const deskInsEl = document.getElementById("ck-desktop-inspector");
@@ -6199,26 +6665,6 @@
       });
     }
 
-    renderTable({
-      container: "#gd-lineup-table",
-      rows: data.lineup || [],
-      searchable: false,
-      columns: [
-        { key: "slot", label: "Slot", type: "badge", help: "Assigned optimal weekly lineup slot" },
-        { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true, help: "Player full name & NBA team" },
-        { key: "injury", label: "Injury", type: "badge", help: "Current Sleeper availability designation" },
-        { key: "status", label: "Status", type: "badge", help: "Slot state (LOCKED, PLAYED_OPEN, UPCOMING, OUT)" },
-        { key: "sleeper_score", label: "Sleeper Pts", type: "num", decimals: 1, grad: "seq", help: "Points logged or locked in Sleeper this week" },
-        { key: "ev_total", label: "Slot EV", type: "num", decimals: 1, grad: "seq", help: "Expected weekly FPTS from this slot" },
-        { key: "rem_games", label: "Rem G", type: "rank", grad: "seq", help: "Remaining NBA games left this scoring week" },
-      ],
-      legend: [
-        ["Slot EV", "Expected final Lock-In points generated by this lineup slot"],
-        ["Rem G", "Remaining NBA games this scoring week"],
-      ],
-      colorKey: "Blue → Emerald gradient marks higher Sleeper Pts, Slot EV & remaining game volume.",
-    });
-
     _wireScoreboardScrollDock();
   }
 
@@ -6328,17 +6774,18 @@
       state.compareRosterIds = def;
     }
 
-    const muCardsHtml = matchups.map((m) => {
+    const muCardsHtml = matchups.map((m, mIdx) => {
       const wpA = Number(m.win_prob_a || 0.5) * 100;
       const wpB = 100 - wpA;
       const loPct = Math.round(Number(m.win_prob_low_a || m.win_prob_a) * 100);
       const hiPct = Math.round(Number(m.win_prob_high_a || m.win_prob_a) * 100);
       const mSign = Number(m.margin_mean) >= 0 ? "+" : "";
+      const barBg = `linear-gradient(90deg, rgba(49,207,142,0.88) 0%, rgba(56,189,248,0.88) ${Math.max(2, wpA - 6).toFixed(1)}%, rgba(245,158,11,0.52) ${wpA.toFixed(1)}%, rgba(251,113,133,0.78) ${Math.min(98, wpA + 6).toFixed(1)}%, rgba(251,113,133,0.88) 100%)`;
       return `
-        <div class="mu-card${m.is_my_matchup ? " is-mine" : ""}">
+        <div class="mu-card is-clickable${m.is_my_matchup ? " is-mine" : ""}" data-mu-open-idx="${mIdx}" role="button" tabindex="0" aria-label="Open analytics for ${escapeHtml(m.team_a.display_name)} vs ${escapeHtml(m.team_b.display_name)}">
           <div class="mu-card-head">
             <span class="badge ${m.is_my_matchup ? "badge-cyan" : "badge-slate"}">${m.is_my_matchup ? `Your Matchup · #${m.matchup_id}` : `Matchup #${m.matchup_id}`}</span>
-            <span class="badge badge-slate">${wpA.toFixed(1)}% vs ${wpB.toFixed(1)}% (${loPct}–${hiPct}%)</span>
+            <span class="badge badge-slate mono">${wpA.toFixed(1)}% vs ${wpB.toFixed(1)}% (${loPct}–${hiPct}%)</span>
           </div>
           <div class="mu-teams-row">
             <div class="mu-team-box">
@@ -6353,10 +6800,13 @@
               <div class="mu-team-sub">P10–90: ${Number(m.team_b.p10).toFixed(0)}–${Number(m.team_b.p90).toFixed(0)} · ${m.team_b.locked_count} locked · ${m.team_b.rem_games}g</div>
             </div>
           </div>
-          <div class="mu-prob-bar"><div class="mu-prob-fill" style="width:${wpA.toFixed(1)}%"></div></div>
+          <div class="mu-prob-bar mu-prob-grad" style="background:${barBg};"><span class="mu-prob-marker" style="left:${wpA.toFixed(1)}%;" aria-hidden="true"></span></div>
           <div class="mu-card-foot">
             <span>Proj Margin: <b class="mono">${mSign}${Number(m.margin_mean).toFixed(1)}</b> (SD ±${Number(m.margin_sd).toFixed(1)})</span>
-            <button class="btn btn-sm inspect-mu-btn" data-mid="${m.matchup_id}" data-ra="${m.team_a.roster_id}" data-rb="${m.team_b.roster_id}">🔍 Compare Matchup</button>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button type="button" class="btn btn-xs btn-primary open-mu-sheet-btn" data-mu-sheet-idx="${mIdx}">Analytics ↗</button>
+              <button type="button" class="btn btn-xs btn-ghost inspect-mu-btn" data-mid="${m.matchup_id}" data-ra="${m.team_a.roster_id}" data-rb="${m.team_b.roster_id}">Compare</button>
+            </div>
           </div>
         </div>`;
     }).join("");
@@ -6619,8 +7069,39 @@
       renderCompareSection();
     }
 
+    const openLeagueMuSheet = (idx) => {
+      const m = matchups[idx];
+      if (!m) return;
+      _openMatchupAnalyticsSheet({
+        kind: "league",
+        week: data.week,
+        matchup: m,
+        allMatchups: matchups,
+        teamsMap,
+        activeIdx: idx,
+      });
+    };
+    view.querySelectorAll(".open-mu-sheet-btn").forEach((btn) => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        openLeagueMuSheet(Number(btn.dataset.muSheetIdx));
+      });
+    });
+    view.querySelectorAll(".mu-card[data-mu-open-idx]").forEach((card) => {
+      card.addEventListener("click", (ev) => {
+        if (ev.target instanceof Element && ev.target.closest("button, a")) return;
+        openLeagueMuSheet(Number(card.dataset.muOpenIdx));
+      });
+      card.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          openLeagueMuSheet(Number(card.dataset.muOpenIdx));
+        }
+      });
+    });
     view.querySelectorAll(".inspect-mu-btn").forEach((btn) => {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
         state.compareRosterIds = [String(btn.dataset.ra), String(btn.dataset.rb)];
         activateMuSub("compare");
         const anchor = document.getElementById("mu-tab-compare");
@@ -6703,6 +7184,7 @@
 
   function renderGuide(guide) {
     const view = document.getElementById("view-guide");
+    if (!view) return;
     const tp = guide.team_profile;
     const pos = guide.posture;
     const toneCls = pos.tone === "favorable" ? "lock" : (pos.tone === "underdog" ? "pass" : "stream");
@@ -6766,6 +7248,9 @@
                 <b>Focus / Upgrade Areas:</b> ${escapeHtml(tp.focus_areas.length ? tp.focus_areas.join(", ") : "No major positional holes")}<br><br>
                 <b>Bench Avg EV:</b> <span class="mono">${tp.bench_avg_ev.toFixed(1)}</span> FPTS/wk<br><br>
                 <b>Projected Total:</b> <span class="mono">${guide.my_proj.toFixed(1)}</span> (10th–90th: <span class="mono">${escapeHtml(guide.my_range)}</span>)
+              </div>
+              <div style="margin-top:12px;">
+                <button type="button" class="btn btn-sm btn-primary" id="guide-upgrade-waivers-btn">Upgrade Weakest Spot →</button>
               </div>
             </div>
           </div>
@@ -6980,6 +7465,11 @@
     });
     paintDeepDive();
 
+    const upBtn = document.getElementById("guide-upgrade-waivers-btn");
+    if (upBtn) {
+      upBtn.addEventListener("click", () => switchTab("waivers"));
+    }
+
     if ((guide.opp_threats || []).length) {
       renderTable({
         container: "#guide-threats-table",
@@ -6997,6 +7487,20 @@
           { key: "rem_games", label: "Rem G", type: "rank", help: "Remaining games this week" },
         ],
       });
+      const thrEl = document.getElementById("guide-threats-table");
+      if (thrEl && !thrEl.dataset.oppClickWired) {
+        thrEl.dataset.oppClickWired = "1";
+        thrEl.addEventListener("click", (ev) => {
+          const cell = ev.target instanceof Element ? ev.target.closest("td.player-cell, .st-mc-head") : null;
+          if (!cell || ev.target.closest("button, a")) return;
+          const nmTxt = (cell.querySelector(".st-player-name")?.textContent || cell.textContent || "").trim();
+          const gdData = state.lastRenderedGameDayData || state.cache[_savedGameDayKey()];
+          if (!gdData) return;
+          const oppPool = _getCourtRows(gdData, "opp");
+          const match = oppPool.find((r) => String(r.player_name || "").trim() === nmTxt || nmTxt.includes(String(r.player_name || "").trim()));
+          if (match) _openPlayerSheet(gdData, match, "opp");
+        });
+      }
     }
   }
 
@@ -7065,7 +7569,7 @@
         ? `<b>${escapeHtml(r.positions)}</b> · Rem <b>${Number(r.rem_week_ev || 0).toFixed(1)}</b> (${r.rem_games}G) · Next <b>${Number(r.next_week_ev || 0).toFixed(1)}</b> · ROS <b>${Number(r.ros_weekly_ev || 0).toFixed(1)}</b>`
         : `<b>${escapeHtml(r.positions)}</b> · ROS <b>${Number(r.ros_weekly_ev || 0).toFixed(1)}</b> · PO <b>${Number(r.playoff_weekly_ev || 0).toFixed(1)}</b> · Hlth <b>${r.ros_health_pct ?? "—"}%</b> · Stick <b>${r.stickiness_pct ?? "—"}%</b>`;
       return `
-        <div class="waiver-podium-card">
+        <button type="button" class="waiver-podium-card is-clickable" data-waiver-podium-idx="${i}" style="text-align:left;width:100%;">
           <div class="wp-head">
             <div class="wp-player">
               ${renderPlayerAvatar(r.player_id, r.player_name, r.team, { size: 36, showTeamCorner: true })}
@@ -7082,7 +7586,7 @@
             <span class="wp-drop-lbl">DROP</span> <b>${escapeHtml(dropTarget)}</b>
           </div>
           <div class="wp-stats-line">${statLine}</div>
-        </div>`;
+        </button>`;
     }).join("");
 
     const posChips = [
@@ -7248,6 +7752,23 @@
         paintWaiverTable();
       });
     }
+    view.querySelectorAll("[data-waiver-podium-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const r = top3[Number(btn.dataset.waiverPodiumIdx)];
+        if (r) _openWaiverSheet(r, data);
+      });
+    });
+    const wTbl = document.getElementById("waivers-table");
+    if (wTbl && !wTbl.dataset.waiverClickWired) {
+      wTbl.dataset.waiverClickWired = "1";
+      wTbl.addEventListener("click", (ev) => {
+        const cell = ev.target instanceof Element ? ev.target.closest("td.player-cell, .st-mc-head") : null;
+        if (!cell || ev.target.closest("button, a")) return;
+        const nmTxt = (cell.querySelector(".st-player-name")?.textContent || cell.textContent || "").trim();
+        const match = allRows.find((r) => String(r.player_name || "").trim() === nmTxt || nmTxt.includes(String(r.player_name || "").trim()));
+        if (match) _openWaiverSheet(match, data);
+      });
+    }
     paintWaiverTable();
   }
 
@@ -7364,6 +7885,10 @@
     const subBtns = [...view.querySelectorAll("[data-trade-sub]")];
     const activateTradeSub = (targetSub, focusTab = false) => {
       state.tradeSubTab = targetSub;
+      state.movesSub = targetSub === "board" ? "ros" : "trade";
+      if (typeof _syncHubSubbarUI === "function") {
+        _syncHubSubbarUI("moves", state.movesSub);
+      }
       subBtns.forEach((b) => {
         const on = b.dataset.tradeSub === targetSub;
         b.setAttribute("aria-selected", on ? "true" : "false");
@@ -7703,8 +8228,36 @@
           ["Drag", "Expected weekly Lock-In FPTS lost due to health uncertainty"],
           ["PO/wk & PO G", "Playoff schedule EV & total playoff games (Wks 22–24)"],
         ],
-        colorKey: "Blue → Emerald = higher ROS & Playoff value; Rose = heavier injury drag.",
+        colorKey: "Blue → Emerald = higher ROS & Playoff value; Rose = heavier injury drag. Tap any player name to inspect.",
       });
+      const rosEl = document.getElementById("ros-board-table");
+      if (rosEl && !rosEl.dataset.rivalClickWired) {
+        rosEl.dataset.rivalClickWired = "1";
+        rosEl.addEventListener("click", (ev) => {
+          const cell = ev.target instanceof Element ? ev.target.closest("td.player-cell, .st-mc-head") : null;
+          if (!cell || ev.target.closest("button, a")) return;
+          const nmTxt = (cell.querySelector(".st-player-name")?.textContent || cell.textContent || "").trim();
+          const match = rows.find((r) => String(r.player_name || "").trim() === nmTxt || nmTxt.includes(String(r.player_name || "").trim()));
+          if (!match) return;
+          const owner = match._owner || "Waivers";
+          _openRivalSheet(match, owner, (owner && owner !== state.user && owner !== "Waivers") ? () => {
+            if (state.tradePartner !== owner) {
+              state.tradePartner = owner;
+              state.tradeGiveB.clear();
+              const sel = document.getElementById("trade-partner-sel");
+              const selMob = document.getElementById("trade-partner-sel-mobile");
+              if (sel) sel.value = owner;
+              if (selMob) selMob.value = owner;
+            }
+            state.tradeGiveB.add(String(match.player_id));
+            state.tradeMobileSide = "partner";
+            activateTradeSub("builder");
+            renderChips();
+            evaluateCurrentTrade();
+            showToast(`Added ${match.player_name} (${owner}) to Trade Builder.`);
+          } : null);
+        });
+      }
     }
 
     const partnerSel = document.getElementById("trade-partner-sel");
@@ -7752,11 +8305,14 @@
     const view = document.getElementById("view-rankings");
     const rows = data.rows || [];
     const top3Html = rows.slice(0, 3).map((r) => `
-      <div class="kpi-card">
-        <div class="kpi-lbl">#${r.power_rank} Contender • ${escapeHtml(r.record)}</div>
+      <button type="button" class="kpi-card is-clickable" data-dossier-manager="${escapeHtml(r.team)}" style="text-align:left;width:100%;">
+        <div class="kpi-lbl" style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+          <span>#${r.power_rank} Contender • ${escapeHtml(r.record)}</span>
+          <span class="kpi-dossier-cue">Dossier ↗</span>
+        </div>
         <div class="kpi-val kpi-cyan" style="font-size:21px;">${escapeHtml(r.team)}</div>
         <div class="kpi-sub">Title: <b>${Number(r.champ_pct).toFixed(1)}%</b> • PO: <b>${Number(r.playoff_pct).toFixed(0)}%</b> • Wk EV: <b>${Number(r.true_weekly_ev).toFixed(1)}</b></div>
-      </div>`).join("");
+      </button>`).join("");
 
     view.innerHTML = `
       <div class="section-header">
@@ -7909,6 +8465,7 @@
         </div>` : `<div class="glass-card muted">No historical weeks found for this selection.</div>`}
 
       ${sum.length ? `
+        <div class="dossier-chip-strip" aria-label="Open manager dossier">${sum.slice(0, 12).map((r) => `<button type="button" class="dossier-mini-chip" data-dossier-manager="${escapeHtml(r.manager)}"><span class="mono">#${r.allplay_rank}</span> ${escapeHtml(r.manager)} <span class="muted">${Number(r.allplay_win_pct || 0).toFixed(0)}%</span></button>`).join("")}</div>
         <div class="gd-subdeck">
           <div class="subdeck-tabs-3" role="tablist" aria-label="Manager History sections">
             <button type="button" role="tab" id="hist-tab-trends" class="gd-subtab" data-hist-sub="trends" aria-selected="${hSub === "trends"}" tabindex="${hSub === "trends" ? "0" : "-1"}">Trends &amp; Charts</button>
@@ -8244,6 +8801,7 @@
           <button type="button" class="btn btn-xs btn-ghost" id="draft-copy-summary-btn">Copy Summary</button>
         </div>
       </div>
+      ${grades.length ? `<div class="dossier-chip-strip" aria-label="Open manager draft dossier">${grades.slice(0, 10).map((g) => `<button type="button" class="dossier-mini-chip" data-dossier-manager="${escapeHtml(g.manager)}"><span class="mono">#${g.draft_rank}</span> ${escapeHtml(g.manager)} <b>${escapeHtml(g.grade)}</b></button>`).join("")}</div>` : ""}
 
       <div class="gd-subdeck">
         <div class="subdeck-tabs-3" role="tablist" aria-label="Draft & ADP sections">
@@ -8671,7 +9229,9 @@
 
   // ------------------------------------------------------------------ EVENT WIRING
   async function boot() {
-    _wirePlayerInspectorDialog();
+    _wireSheetDialog("player-inspector-dialog");
+    _wireSheetDialog("matchup-analytics-dialog");
+    _wireSheetDialog("manager-dossier-dialog");
     _syncStickyTopbarVar();
     const _tbEl = document.querySelector(".topbar");
     if (_tbEl && typeof ResizeObserver === "function") {
@@ -8681,7 +9241,7 @@
       } catch (_) {}
     }
     window.addEventListener("resize", _syncStickyTopbarVar);
-    document.body.classList.toggle("tab-gameday", (state.activeTab || "gameday") === "gameday");
+    document.body.classList.toggle("tab-gameday", (state.hub || "gameday") === "gameday");
     document.getElementById("error-dismiss-btn").addEventListener("click", clearErrorBanner);
     document.getElementById("error-retry-btn").addEventListener("click", () => {
       if (typeof _lastRetryFn === "function") {
@@ -8691,68 +9251,52 @@
       }
     });
 
-    document.querySelectorAll(".nav-item").forEach((btn) => {
-      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+    document.querySelectorAll(".nav-item[data-hub], .mobile-bottom-item[data-hub]").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.hub));
     });
 
-    document.querySelectorAll(".mobile-bottom-item[data-tab]").forEach((btn) => {
-      btn.addEventListener("click", () => switchTab(btn.dataset.tab));
-    });
-
-    const moreSheet = document.getElementById("mobile-more-sheet");
-    const moreBtn = document.getElementById("mobile-more-btn");
-    const moreCloseBtn = document.getElementById("more-sheet-close-btn");
-    const openMoreSheet = () => {
-      if (!moreSheet || moreSheet.open) return;
-      if (typeof moreSheet.showModal === "function") moreSheet.showModal();
-      else moreSheet.setAttribute("open", "");
-      if (moreBtn) moreBtn.setAttribute("aria-expanded", "true");
-    };
-    const closeMoreSheet = () => {
-      if (!moreSheet) return;
-      if (moreSheet.open) {
-        if (typeof moreSheet.close === "function") moreSheet.close();
-        else moreSheet.removeAttribute("open");
-      }
-      if (moreBtn) moreBtn.setAttribute("aria-expanded", "false");
-    };
-    if (moreBtn) moreBtn.addEventListener("click", openMoreSheet);
-    if (moreCloseBtn) moreCloseBtn.addEventListener("click", closeMoreSheet);
-    if (moreSheet) {
-      let _moreDownOnBackdrop = false;
-      moreSheet.addEventListener("pointerdown", (e) => {
-        _moreDownOnBackdrop = (e.target === moreSheet);
-      });
-      moreSheet.addEventListener("pointerup", (e) => {
-        if (_moreDownOnBackdrop && e.target === moreSheet) closeMoreSheet();
-        _moreDownOnBackdrop = false;
-      });
-      moreSheet.addEventListener("close", () => {
-        moreSheet.returnValue = "";
-        if (moreBtn) moreBtn.setAttribute("aria-expanded", "false");
-      });
-      moreSheet.querySelectorAll(".more-sheet-tab[data-tab]").forEach((btn) => {
+    document.querySelectorAll(".hub-subbar").forEach((bar) => {
+      const subBtns = [...bar.querySelectorAll(".hub-subtab[data-hub][data-sub]")];
+      subBtns.forEach((btn, idx) => {
         btn.addEventListener("click", () => {
-          closeMoreSheet();
-          switchTab(btn.dataset.tab);
+          const target = btn.dataset.sub;
+          switchTab(target);
+        });
+        btn.addEventListener("keydown", (e) => {
+          let next = -1;
+          if (e.key === "ArrowRight") next = (idx + 1) % subBtns.length;
+          else if (e.key === "ArrowLeft") next = (idx - 1 + subBtns.length) % subBtns.length;
+          else if (e.key === "Home") next = 0;
+          else if (e.key === "End") next = subBtns.length - 1;
+          if (next >= 0) {
+            e.preventDefault();
+            subBtns[next].focus();
+            switchTab(subBtns[next].dataset.sub);
+          }
         });
       });
+    });
+
+    // Global delegated click handler so charts, cards, tables & pills can open Manager Dossier cleanly
+    document.addEventListener("click", (e) => {
+      const target = e.target instanceof Element ? e.target.closest("[data-dossier-manager]") : null;
+      if (!target) return;
+      const mgr = target.dataset.dossierManager;
+      if (!mgr) return;
+      e.preventDefault();
+      e.stopPropagation();
+      _openManagerDossierSheet(mgr);
+    });
+
+    const labPillBtn = document.getElementById("topbar-lab-btn");
+    if (labPillBtn) {
+      labPillBtn.addEventListener("click", () => switchTab("backtest"));
     }
+
     let _openSettingsDialog = () => {};
-    const moreSettingsBtn = document.getElementById("more-sheet-settings-btn");
-    if (moreSettingsBtn) {
-      moreSettingsBtn.addEventListener("click", () => {
-        closeMoreSheet();
-        _openSettingsDialog();
-      });
-    }
-    const moreRefreshBtn = document.getElementById("more-sheet-refresh-btn");
-    if (moreRefreshBtn) {
-      moreRefreshBtn.addEventListener("click", () => {
-        closeMoreSheet();
-        const rBtn = document.getElementById("refresh-btn");
-        if (rBtn) rBtn.click();
-      });
+    const mobileSettingsBtn = document.getElementById("mobile-settings-btn");
+    if (mobileSettingsBtn) {
+      mobileSettingsBtn.addEventListener("click", () => _openSettingsDialog());
     }
 
     const mobileMenuBtn = document.getElementById("mobile-menu-btn");

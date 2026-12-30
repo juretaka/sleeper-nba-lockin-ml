@@ -7,74 +7,49 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./static/styles.css?v=0.12.0" />
-  <script src="./static/plotly.min.js" defer></script>
+  <link rel="stylesheet" href="./static/styles.css?v=0.13.1" />
 </head>
 <body>
   <div id="app-shell" class="app-shell">
     <div id="rail-backdrop" class="rail-backdrop" aria-hidden="true"></div>
 
-    <!-- Left Navigation Rail -->
+    <!-- Left Navigation Rail (4 Primary Hubs) -->
     <aside id="nav-rail" class="nav-rail" aria-label="Primary Navigation">
       <div class="brand-block">
         <div class="brand-logo" aria-hidden="true">LK</div>
         <div class="brand-copy">
           <div class="brand-title">LOCK-IN PRO</div>
-          <div class="brand-sub">v6 ML + Skew DP</div>
+          <div class="brand-sub">v6.2 ML + Skew DP</div>
         </div>
       </div>
 
       <nav class="nav-list" id="nav-list">
-        <button class="nav-item active" data-tab="gameday" aria-current="page" title="Game-Day Center">
+        <button class="nav-item active" data-hub="gameday" data-tab="gameday" aria-current="page" title="Game-Day Hub">
           <span class="nav-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10M15 10v10"/></svg></span>
-          <span class="nav-lbl">Game-Day Center</span>
+          <span class="nav-lbl">Game-Day</span>
           <span class="nav-lbl-short" aria-hidden="true">Game-Day</span>
         </button>
-        <button class="nav-item" data-tab="matchups" title="League Matchups">
-          <span class="nav-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg></span>
-          <span class="nav-lbl">League Matchups</span>
-          <span class="nav-lbl-short" aria-hidden="true">Matchups</span>
-        </button>
-        <button class="nav-item" data-tab="guide" title="Weekly Guide &amp; Slate">
-          <span class="nav-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4M16 3v4M4 10h16M8 14h4M8 17h7"/></svg></span>
-          <span class="nav-lbl">Weekly Guide &amp; Slate</span>
-          <span class="nav-lbl-short" aria-hidden="true">Guide</span>
-        </button>
-        <button class="nav-item" data-tab="waivers" title="Waivers &amp; Streaming">
-          <span class="nav-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span>
-          <span class="nav-lbl">Waivers &amp; Streaming</span>
-          <span class="nav-lbl-short" aria-hidden="true">Waivers</span>
-        </button>
-        <button class="nav-item" data-tab="trade" title="Trade Machine &amp; ROS">
+        <button class="nav-item" data-hub="moves" data-tab="moves" title="Moves: Waivers, Trade Lab &amp; ROS Board">
           <span class="nav-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9h13l-3-3M20 15H7l3 3"/></svg></span>
-          <span class="nav-lbl">Trade Machine &amp; ROS</span>
-          <span class="nav-lbl-short" aria-hidden="true">Trade</span>
+          <span class="nav-lbl">Moves</span>
+          <span class="nav-lbl-short" aria-hidden="true">Moves</span>
         </button>
-        <button class="nav-item" data-tab="rankings" title="Power Rankings">
+        <button class="nav-item" data-hub="league" data-tab="league" title="League: Scoreboard &amp; Power Rankings">
+          <span class="nav-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg></span>
+          <span class="nav-lbl">League</span>
+          <span class="nav-lbl-short" aria-hidden="true">League</span>
+        </button>
+        <button class="nav-item" data-hub="insights" data-tab="insights" title="Insights: History, Draft &amp; Model Lab">
           <span class="nav-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19h16M7 16v-5M12 16V7M17 16v-8"/></svg></span>
-          <span class="nav-lbl">Power Rankings</span>
-          <span class="nav-lbl-short" aria-hidden="true">Rankings</span>
-        </button>
-        <button class="nav-item" data-tab="history" title="Manager History">
-          <span class="nav-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l5-5 4 3 7-8"/><path d="M15 7h5v5"/></svg></span>
-          <span class="nav-lbl">Manager History</span>
-          <span class="nav-lbl-short" aria-hidden="true">History</span>
-        </button>
-        <button class="nav-item" data-tab="draft" title="Draft &amp; ADP Analyzer">
-          <span class="nav-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4h6v3H9zM9 11h6M9 15h4"/></svg></span>
-          <span class="nav-lbl">Draft &amp; ADP Analyzer</span>
-          <span class="nav-lbl-short" aria-hidden="true">Draft</span>
-        </button>
-        <button class="nav-item" data-tab="backtest" title="Model Lab (v6.2)">
-          <span class="nav-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6M10 3v6l-4.5 7.5A2 2 0 0 0 7.2 20h9.6a2 2 0 0 0 1.7-3.5L14 9V3"/></svg></span>
-          <span class="nav-lbl">Model Lab (v6.2)</span>
-          <span class="nav-lbl-short" aria-hidden="true">Lab</span>
+          <span class="nav-lbl">Insights</span>
+          <span class="nav-lbl-short" aria-hidden="true">Insights</span>
         </button>
       </nav>
 
       <div class="rail-footer" id="rail-league-card">
         <div class="rail-card-title">League Status</div>
         <div class="rail-card-meta" id="rail-meta-text">Connecting to Sleeper...</div>
+        <div class="rail-card-hint">4 Hubs · 3 Shared Sheets</div>
       </div>
     </aside>
 
@@ -83,6 +58,7 @@
       <header class="topbar">
         <div class="topbar-left">
           <button id="mobile-menu-btn" class="icon-btn mobile-only" aria-label="Open menu" title="Menu">☰</button>
+          <button id="mobile-settings-btn" class="icon-btn mobile-only" aria-label="League and Simulation Settings" title="Settings" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>
           <div class="topbar-title-wrap">
             <div class="topbar-league" id="topbar-league-title">Sleeper NBA Lock-In Pro</div>
             <div class="topbar-sub" id="topbar-matchup-sub">Initializing live ML &amp; DP engine...</div>
@@ -91,6 +67,7 @@
         </div>
 
         <div class="topbar-controls">
+          <button id="topbar-lab-btn" type="button" class="topbar-lab-pill mono" title="Open Model Lab (v6.2)" aria-label="Open Model Lab v6.2">v6.2</button>
           <label class="ctrl-group" title="Select Team">
             <span class="ctrl-lbl">Team</span>
             <select id="user-select" class="ctrl-select" aria-label="Select Team"></select>
@@ -101,7 +78,7 @@
             <select id="week-select" class="ctrl-select week-select" aria-label="Select fantasy week"></select>
             <button id="week-next-btn" class="week-step-btn" type="button" title="Next week" aria-label="Next week">›</button>
           </div>
-          <button id="settings-btn" class="btn btn-ghost" title="League ID & Simulation Settings" aria-label="League and Simulation Settings" aria-haspopup="dialog"><span class="btn-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span class="btn-lbl">Settings</span></button>
+          <button id="settings-btn" class="btn btn-ghost" title="League ID &amp; Simulation Settings" aria-label="League and Simulation Settings" aria-haspopup="dialog"><span class="btn-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span><span class="btn-lbl">Settings</span></button>
           <button id="refresh-btn" class="btn btn-primary" aria-label="Refresh Data">
             <span id="refresh-spin" class="btn-ic"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.4 6.4L3 16"/><path d="M3 21v-5h5"/><path d="M3 12a9 9 0 0 1 15.4-6.4L21 8"/><path d="M21 3v5h-5"/></svg></span>
             <span class="btn-lbl">Refresh Data</span>
@@ -161,83 +138,81 @@
       </div>
 
       <main id="main-content" class="main-content">
+        <!-- Hub 1: Game-Day (Court | Daily Plan | Gameplan | Tracker) -->
         <div id="view-gameday" class="tab-view active"></div>
-        <div id="view-matchups" class="tab-view"></div>
-        <div id="view-guide" class="tab-view"></div>
-        <div id="view-waivers" class="tab-view"></div>
-        <div id="view-trade" class="tab-view"></div>
-        <div id="view-rankings" class="tab-view"></div>
-        <div id="view-history" class="tab-view"></div>
-        <div id="view-draft" class="tab-view"></div>
-        <div id="view-backtest" class="tab-view"></div>
+
+        <!-- Hub 2: Moves (Waivers | Trade Lab | ROS Board) -->
+        <section id="hub-moves" class="tab-view hub-shell" aria-label="Moves hub">
+          <div class="hub-subbar" role="tablist" aria-label="Moves sections">
+            <button type="button" class="hub-subtab" role="tab" aria-selected="true" data-hub="moves" data-sub="waivers">Waivers</button>
+            <button type="button" class="hub-subtab" role="tab" aria-selected="false" tabindex="-1" data-hub="moves" data-sub="trade">Trade Lab</button>
+            <button type="button" class="hub-subtab" role="tab" aria-selected="false" tabindex="-1" data-hub="moves" data-sub="ros">ROS Board</button>
+          </div>
+          <div id="view-waivers" class="hub-panel active"></div>
+          <div id="view-trade" class="hub-panel"></div>
+        </section>
+
+        <!-- Hub 3: League (Scoreboard | Power & Playoffs) -->
+        <section id="hub-league" class="tab-view hub-shell" aria-label="League hub">
+          <div class="hub-subbar" role="tablist" aria-label="League sections">
+            <button type="button" class="hub-subtab" role="tab" aria-selected="true" data-hub="league" data-sub="matchups">Scoreboard</button>
+            <button type="button" class="hub-subtab" role="tab" aria-selected="false" tabindex="-1" data-hub="league" data-sub="rankings">Power &amp; Playoffs</button>
+          </div>
+          <div id="view-matchups" class="hub-panel active"></div>
+          <div id="view-rankings" class="hub-panel"></div>
+        </section>
+
+        <!-- Hub 4: Insights (History | Draft | Model Lab) -->
+        <section id="hub-insights" class="tab-view hub-shell" aria-label="Insights hub">
+          <div class="hub-subbar" role="tablist" aria-label="Insights sections">
+            <button type="button" class="hub-subtab" role="tab" aria-selected="true" data-hub="insights" data-sub="history">History</button>
+            <button type="button" class="hub-subtab" role="tab" aria-selected="false" tabindex="-1" data-hub="insights" data-sub="draft">Draft</button>
+            <button type="button" class="hub-subtab" role="tab" aria-selected="false" tabindex="-1" data-hub="insights" data-sub="backtest">Model Lab</button>
+          </div>
+          <div id="view-history" class="hub-panel active"></div>
+          <div id="view-draft" class="hub-panel"></div>
+          <div id="view-backtest" class="hub-panel"></div>
+        </section>
       </main>
 
+      <!-- 4-Hub Mobile Bottom Navigation -->
       <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="Primary mobile navigation">
-        <button type="button" class="mobile-bottom-item active" data-tab="gameday" aria-current="page">
+        <button type="button" class="mobile-bottom-item active" data-hub="gameday" data-tab="gameday" aria-current="page">
           <span class="mbn-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 10v10M15 10v10"/></svg></span>
           <span class="mbn-lbl">Game-Day</span>
         </button>
-        <button type="button" class="mobile-bottom-item" data-tab="matchups">
-          <span class="mbn-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg></span>
-          <span class="mbn-lbl">Matchups</span>
-        </button>
-        <button type="button" class="mobile-bottom-item" data-tab="waivers">
-          <span class="mbn-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span>
-          <span class="mbn-lbl">Waivers</span>
-        </button>
-        <button type="button" class="mobile-bottom-item" data-tab="trade">
+        <button type="button" class="mobile-bottom-item" data-hub="moves" data-tab="moves">
           <span class="mbn-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9h13l-3-3M20 15H7l3 3"/></svg></span>
-          <span class="mbn-lbl">Trade</span>
+          <span class="mbn-lbl">Moves</span>
         </button>
-        <button type="button" id="mobile-more-btn" class="mobile-bottom-item" aria-haspopup="dialog" aria-expanded="false">
-          <span class="mbn-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/></svg></span>
-          <span class="mbn-lbl">More</span>
+        <button type="button" class="mobile-bottom-item" data-hub="league" data-tab="league">
+          <span class="mbn-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a13.5 13.5 0 0 1 0 18M12 3a13.5 13.5 0 0 0 0 18"/></svg></span>
+          <span class="mbn-lbl">League</span>
+        </button>
+        <button type="button" class="mobile-bottom-item" data-hub="insights" data-tab="insights">
+          <span class="mbn-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19h16M7 16v-5M12 16V7M17 16v-8"/></svg></span>
+          <span class="mbn-lbl">Insights</span>
         </button>
       </nav>
     </div>
   </div>
 
-  <!-- Mobile Secondary Tools Bottom Sheet -->
-  <dialog id="mobile-more-sheet" class="more-sheet-dialog" closedby="any" aria-labelledby="more-sheet-title">
-    <div class="more-sheet-head">
-      <div>
-        <h2 id="more-sheet-title" class="more-sheet-title">More Tools &amp; League</h2>
-        <p class="more-sheet-sub">Full suite views and quick controls</p>
-      </div>
-      <button type="button" id="more-sheet-close-btn" class="icon-btn" aria-label="Close menu"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
-    </div>
-    <div class="more-sheet-grid">
-      <button type="button" class="more-sheet-tab" data-tab="guide">
-        <span class="mst-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4M16 3v4M4 10h16M8 14h4M8 17h7"/></svg></span>
-        <span>Weekly Guide &amp; Slate</span>
-      </button>
-      <button type="button" class="more-sheet-tab" data-tab="rankings">
-        <span class="mst-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19h16M7 16v-5M12 16V7M17 16v-8"/></svg></span>
-        <span>Power Rankings</span>
-      </button>
-      <button type="button" class="more-sheet-tab" data-tab="history">
-        <span class="mst-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 17l5-5 4 3 7-8"/><path d="M15 7h5v5"/></svg></span>
-        <span>Manager History</span>
-      </button>
-      <button type="button" class="more-sheet-tab" data-tab="draft">
-        <span class="mst-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4h6v3H9zM9 11h6M9 15h4"/></svg></span>
-        <span>Draft &amp; ADP</span>
-      </button>
-      <button type="button" class="more-sheet-tab" data-tab="backtest">
-        <span class="mst-ic" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3h6M10 3v6l-4.5 7.5A2 2 0 0 0 7.2 20h9.6a2 2 0 0 0 1.7-3.5L14 9V3"/></svg></span>
-        <span>Model Lab (v6.2)</span>
-      </button>
-    </div>
-    <div class="more-sheet-actions">
-      <button type="button" id="more-sheet-settings-btn" class="btn btn-ghost btn-sm">Settings / Switch League</button>
-      <button type="button" id="more-sheet-refresh-btn" class="btn btn-primary btn-sm">Refresh Data</button>
-    </div>
-  </dialog>
-
-  <!-- Mobile Player Inspector Bottom Sheet -->
+  <!-- Shared Sheet 1: Universal Player Action Sheet (Roster / Waiver / Rival modes) -->
   <dialog id="player-inspector-dialog" class="ck-sheet-dialog" closedby="any" aria-labelledby="ck-sheet-title">
     <div class="ck-sheet-handle-bar" aria-hidden="true"><span class="ck-sheet-handle"></span></div>
     <div id="player-inspector-sheet-body" class="ck-sheet-body"></div>
+  </dialog>
+
+  <!-- Shared Sheet 2: Matchup Analytics Sheet (Gauge + Dist + Trajectory + Breakdown) -->
+  <dialog id="matchup-analytics-dialog" class="ck-sheet-dialog ck-sheet-wide" closedby="any" aria-labelledby="ma-sheet-title">
+    <div class="ck-sheet-handle-bar" aria-hidden="true"><span class="ck-sheet-handle"></span></div>
+    <div id="matchup-analytics-sheet-body" class="ck-sheet-body"></div>
+  </dialog>
+
+  <!-- Shared Sheet 3: Manager Dossier Sheet (Rankings + History + Draft + Trade/Scout) -->
+  <dialog id="manager-dossier-dialog" class="ck-sheet-dialog" closedby="any" aria-labelledby="md-sheet-title">
+    <div class="ck-sheet-handle-bar" aria-hidden="true"><span class="ck-sheet-handle"></span></div>
+    <div id="manager-dossier-sheet-body" class="ck-sheet-body"></div>
   </dialog>
 
   <!-- Suite Settings Dialog -->
@@ -310,9 +285,9 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script>window.LOCKIN_STATIC_MODE = true;</script>
-  <script src="./static/tables.js?v=0.12.0" defer></script>
-  <script src="./static/charts.js?v=0.12.0" defer></script>
-  <script src="./static/auth.js?v=0.12.0" defer></script>
-  <script src="./static/app.js?v=0.12.0" defer></script>
+  <script src="./static/tables.js?v=0.13.1" defer></script>
+  <script src="./static/charts.js?v=0.13.1" defer></script>
+  <script src="./static/auth.js?v=0.13.1" defer></script>
+  <script src="./static/app.js?v=0.13.1" defer></script>
 </body>
 </html>
