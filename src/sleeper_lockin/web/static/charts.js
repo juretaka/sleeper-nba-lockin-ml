@@ -2022,12 +2022,13 @@
     const evCut = row.ev_cutoff != null && Number.isFinite(Number(row.ev_cutoff)) ? Number(row.ev_cutoff) : null;
     const winCut = row.win_opt_cutoff != null && Number.isFinite(Number(row.win_opt_cutoff)) ? Number(row.win_opt_cutoff) : evCut;
     const status = String(row.status || "").toUpperCase();
+    const isLocked = Boolean(row.locked || status === "LOCKED_USER" || status === "LOCKED_EARLIER" || status === "FINAL");
 
     const games = [];
     played.forEach((pg, idx) => {
       const isLastPlayed = idx === played.length - 1;
       let cut = null;
-      if (rem.length > 0) {
+      if (!isLocked && rem.length > 0) {
         if (isLastPlayed && status === "PLAYED_OPEN") cut = winCut != null ? winCut : evCut;
         else if (evCut != null) cut = evCut;
         else if (rem[0] && rem[0].ev_cutoff != null) cut = Number(rem[0].ev_cutoff);
@@ -2036,6 +2037,7 @@
         kind: "played",
         playedIdx: idx,
         lbl: _shortGameDay(pg.date, pg.label),
+        rawLabel: String(pg.label || ""),
         opp: _shortGameOpp(pg.label),
         score: Number(pg.fpts ?? 0),
         proj: null,
@@ -2045,11 +2047,12 @@
     });
 
     rem.forEach((rg, idx) => {
-      const cutRaw = rg.ev_cutoff != null && Number.isFinite(Number(rg.ev_cutoff)) ? Number(rg.ev_cutoff) : null;
+      const cutRaw = (!isLocked && rg.ev_cutoff != null && Number.isFinite(Number(rg.ev_cutoff))) ? Number(rg.ev_cutoff) : null;
       games.push({
         kind: "rem",
         playedIdx: -1,
         lbl: _shortGameDay(rg.date, rg.label),
+        rawLabel: String(rg.label || ""),
         opp: _shortGameOpp(rg.label),
         score: null,
         proj: Number(rg.mu ?? 0),
@@ -2059,14 +2062,6 @@
     });
 
     if (!games.length) return "";
-
-    let prevNonNull = null;
-    for (let i = games.length - 1; i >= 0; i--) {
-      if (games[i].cut != null) {
-        if (prevNonNull != null && games[i].cut < prevNonNull) games[i].cut = prevNonNull;
-        prevNonNull = games[i].cut;
-      }
-    }
 
     const n = games.length;
     const W = 340;
@@ -2078,20 +2073,147 @@
     const plotW = W - pL - pR;
     const plotH = H - pT - pB;
     const colW = plotW / n;
+    const baseLineY = pT + plotH;
+    const barWidth = Math.min(44, colW * 0.56);
+
+    if (isLocked) {
+      const lockedLbl = String(row.locked_game_label || "").trim();
+      const lockedScore = row.locked_score != null && Number.isFinite(Number(row.locked_score)) ? Number(row.locked_score) : null;
+      const curScore = row.current_score != null && Number.isFinite(Number(row.current_score)) ? Number(row.current_score) : null;
+      let lockedPlayedIdx = -1;
+      if (played.length > 0) {
+        if (lockedLbl && lockedScore != null) {
+          lockedPlayedIdx = played.findIndex((pg) => {
+            const pLbl = String(pg.label || "").trim();
+            const labelMatch = pLbl === lockedLbl || pLbl.includes(lockedLbl) || lockedLbl.includes(pLbl);
+            return labelMatch && Math.abs(Number(pg.fpts ?? 0) - lockedScore) <= 0.15;
+          });
+        }
+        if (lockedPlayedIdx < 0 && lockedScore != null) {
+          lockedPlayedIdx = played.findIndex((pg) => Math.abs(Number(pg.fpts ?? 0) - lockedScore) <= 0.15);
+        }
+        if (lockedPlayedIdx < 0 && curScore != null) {
+          lockedPlayedIdx = played.findIndex((pg) => Math.abs(Number(pg.fpts ?? 0) - curScore) <= 0.15);
+        }
+        if (lockedPlayedIdx < 0) {
+          lockedPlayedIdx = (activePlayedIdx >= 0 && activePlayedIdx < played.length) ? activePlayedIdx : (played.length - 1);
+        }
+      }
+
+      const lockedGame = lockedPlayedIdx >= 0 ? played[lockedPlayedIdx] : null;
+      const bankedVal = lockedGame ? Number(lockedGame.fpts ?? 0) : (lockedScore != null ? lockedScore : curScore);
+      const vals = games.map((g) => (g.score != null ? g.score : g.proj));
+      const maxVal = Math.max(...vals, bankedVal || 0, 12) * 1.22;
+      const yOf = (v) => pT + plotH - (Math.max(0, v) / maxVal) * plotH;
+      const hatchId = `ck-skip-hatch-${++_uid}`;
+      const pillH = 15;
+      const pillY = baseLineY - 12;
+      const pillTop = pillY - pillH / 2;
+
+      const refLineHtml = bankedVal != null && bankedVal > 0
+        ? `<line x1="${pL}" x2="${W - pR}" y1="${yOf(bankedVal).toFixed(1)}" y2="${yOf(bankedVal).toFixed(1)}" stroke="rgba(49, 207, 142, 0.42)" stroke-width="1.25" stroke-dasharray="4 3" />`
+        : "";
+
+      const barsHtml = games.map((g, i) => {
+        const x0 = pL + i * colW;
+        const cx = x0 + colW / 2;
+        const bx = cx - barWidth / 2;
+        const isDone = g.kind === "played";
+        const isLockedBar = isDone && g.playedIdx === lockedPlayedIdx;
+        const v = g.score != null ? g.score : g.proj;
+        const by = yOf(v);
+        const bh = Math.max(8, baseLineY - by);
+        const scoreY = (by <= pillTop - 2) ? Math.max(13, by - 5.5) : Math.max(13, pillTop - 6);
+
+        if (isLockedBar) {
+          const pw = Math.min(colW - 4, 56);
+          const px = cx - pw / 2;
+          const py = pillY - pillH / 2;
+          const showLockIcon = pw >= 50;
+          const txtX = showLockIcon ? cx + 4.5 : cx;
+          const lockIconSvg = showLockIcon
+            ? `<path d="M${(px + 6.5).toFixed(1)} ${(pillY - 0.8).toFixed(1)}h5a0.8 0.8 0 0 1 0.8 0.8v3a0.8 0.8 0 0 1 -0.8 0.8h-5a0.8 0.8 0 0 1 -0.8 -0.8v-3a0.8 0.8 0 0 1 0.8 -0.8z M${(px + 7.4).toFixed(1)} ${(pillY - 0.8).toFixed(1)}v-1.3a1.6 1.6 0 0 1 3.2 0v1.3" fill="none" stroke="#6EE7B7" stroke-width="1.05" stroke-linecap="round" stroke-linejoin="round" />`
+            : "";
+          return `
+            <g>
+              <rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${bh.toFixed(1)}" rx="4" fill="#25B87A" fill-opacity="0.94" stroke="#86EFAC" stroke-width="1.6" />
+              <text x="${cx.toFixed(1)}" y="${scoreY.toFixed(1)}" text-anchor="middle" fill="#4ADE80" font-size="11" font-weight="800" class="mono">${v.toFixed(1)}</text>
+              <rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pw.toFixed(1)}" height="${pillH}" rx="4" fill="#071D15" stroke="#31CF8E" stroke-width="1.05" />
+              ${lockIconSvg}
+              <text x="${txtX.toFixed(1)}" y="${(pillY + 2.9).toFixed(1)}" text-anchor="middle" fill="#6EE7B7" font-size="${showLockIcon ? "7.8" : "7.4"}" font-weight="800" letter-spacing="0.04em" class="mono">LOCKED</text>
+              <text x="${cx.toFixed(1)}" y="${(baseLineY + 14).toFixed(1)}" text-anchor="middle" fill="#34D399" font-size="10.5" font-weight="800">${_esc(g.lbl)}</text>
+              <text x="${cx.toFixed(1)}" y="${(baseLineY + 26).toFixed(1)}" text-anchor="middle" fill="#94A3B8" font-size="9.5">${_esc(g.opp)}</text>
+            </g>`;
+        }
+
+        if (isDone) {
+          const isEarlier = lockedPlayedIdx >= 0 && g.playedIdx < lockedPlayedIdx;
+          const tagLbl = isEarlier ? (colW >= 58 ? "PASSED" : "PASS") : "SKIP";
+          const pw = Math.min(colW - 6, tagLbl.length >= 6 ? 44 : 36);
+          const px = cx - pw / 2;
+          const py = pillY - pillH / 2;
+          return `
+            <g opacity="0.82">
+              <rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${bh.toFixed(1)}" rx="4" fill="#1D2B3A" fill-opacity="0.65" stroke="#33485E" stroke-width="1" />
+              <text x="${cx.toFixed(1)}" y="${scoreY.toFixed(1)}" text-anchor="middle" fill="#94A3B8" font-size="10" font-weight="600" class="mono">${v.toFixed(1)}</text>
+              <rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pw.toFixed(1)}" height="${pillH}" rx="4" fill="#0C141E" stroke="#2B3D51" stroke-width="0.95" />
+              <text x="${cx.toFixed(1)}" y="${(pillY + 2.8).toFixed(1)}" text-anchor="middle" fill="#7D93AA" font-size="7.6" font-weight="700" letter-spacing="0.04em" class="mono">${tagLbl}</text>
+              <text x="${cx.toFixed(1)}" y="${(baseLineY + 14).toFixed(1)}" text-anchor="middle" fill="#7D93AA" font-size="10.2" font-weight="600">${_esc(g.lbl)}</text>
+              <text x="${cx.toFixed(1)}" y="${(baseLineY + 26).toFixed(1)}" text-anchor="middle" fill="#5A7088" font-size="9.5">${_esc(g.opp)}</text>
+            </g>`;
+        }
+
+        const skipLbl = colW >= 62 ? "SKIPPED" : "SKIP";
+        const pw = Math.min(colW - 4, skipLbl.length >= 7 ? 50 : 38);
+        const px = cx - pw / 2;
+        const py = pillY - pillH / 2;
+        return `
+          <g>
+            <rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${bh.toFixed(1)}" rx="4" fill="url(#${hatchId})" stroke="#364B63" stroke-width="1.2" stroke-dasharray="3 2.5" />
+            <text x="${cx.toFixed(1)}" y="${scoreY.toFixed(1)}" text-anchor="middle" fill="#64748B" font-size="10" font-weight="600" class="mono">${v.toFixed(0)}</text>
+            <rect x="${px.toFixed(1)}" y="${py.toFixed(1)}" width="${pw.toFixed(1)}" height="${pillH}" rx="4" fill="#0B121B" stroke="#2A3B4E" stroke-width="0.95" stroke-dasharray="2 1.5" />
+            <text x="${cx.toFixed(1)}" y="${(pillY + 2.8).toFixed(1)}" text-anchor="middle" fill="#64748B" font-size="7.6" font-weight="700" letter-spacing="0.04em" class="mono">${skipLbl}</text>
+            <text x="${cx.toFixed(1)}" y="${(baseLineY + 14).toFixed(1)}" text-anchor="middle" fill="#64748B" font-size="10.2" font-weight="600">${_esc(g.lbl)}</text>
+            <text x="${cx.toFixed(1)}" y="${(baseLineY + 26).toFixed(1)}" text-anchor="middle" fill="#475569" font-size="9.5">${_esc(g.opp)}</text>
+          </g>`;
+      }).join("");
+
+      return `
+        <svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;" role="img" aria-label="Week schedule showing locked score and skipped remaining games">
+          <defs>
+            <pattern id="${hatchId}" width="6" height="6" patternTransform="rotate(45)" patternUnits="userSpaceOnUse">
+              <rect width="6" height="6" fill="#0E1722" fill-opacity="0.72" />
+              <line x1="0" y1="0" x2="0" y2="6" stroke="#22354A" stroke-width="1.6" />
+            </pattern>
+          </defs>
+          <line x1="${pL}" x2="${W - pR}" y1="${baseLineY}" y2="${baseLineY}" stroke="#253445" stroke-width="1" />
+          ${refLineHtml}
+          ${barsHtml}
+        </svg>`;
+    }
+
+    let prevNonNull = null;
+    for (let i = games.length - 1; i >= 0; i--) {
+      if (games[i].cut != null) {
+        if (prevNonNull != null && games[i].cut < prevNonNull) games[i].cut = prevNonNull;
+        prevNonNull = games[i].cut;
+      }
+    }
+
     const vals = games.map((g) => (g.score != null ? g.score : g.proj));
     const cuts = games.map((g) => g.cut).filter((c) => c != null && Number.isFinite(c));
     const maxVal = Math.max(...vals, ...cuts, 12) * 1.18;
     const yOf = (v) => pT + plotH - (Math.max(0, v) / maxVal) * plotH;
-    const baseLineY = pT + plotH;
 
     // Precompute step Y coordinates clamped inside [pT + 6, baseLineY - 11]
     const steps = games.map((g, i) => {
       const x0 = pL + i * colW;
       const x1 = x0 + colW;
-      const isFinal = g.cut == null;
-      const rawY = isFinal ? (baseLineY - 13) : yOf(g.cut);
+      const isFinal = g.cut == null && i === games.length - 1;
+      const hasStep = g.cut != null || isFinal;
+      const rawY = isFinal ? (baseLineY - 13) : (g.cut != null ? yOf(g.cut) : (baseLineY - 13));
       const yStep = _clamp(rawY, pT + 6, baseLineY - 11);
-      return { x0, x1, cx: x0 + colW / 2, isFinal, yStep, cut: g.cut };
+      return { x0, x1, cx: x0 + colW / 2, isFinal, hasStep, yStep, cut: g.cut };
     });
 
     // Split solid amber line (numeric cutoffs) and soft dashed line (FINAL connector + segment)
@@ -2099,6 +2221,7 @@
     let dashedStepPath = "";
     let hasSolid = false;
     steps.forEach((st, i) => {
+      if (!st.hasStep) return;
       if (!st.isFinal) {
         if (!hasSolid) {
           solidStepPath = `M ${st.x0.toFixed(1)} ${st.yStep.toFixed(1)} L ${st.x1.toFixed(1)} ${st.yStep.toFixed(1)}`;
@@ -2108,10 +2231,8 @@
         }
       } else {
         const prev = i > 0 ? steps[i - 1] : null;
-        if (prev && !prev.isFinal) {
+        if (prev && prev.hasStep && !prev.isFinal) {
           dashedStepPath += ` M ${prev.x1.toFixed(1)} ${prev.yStep.toFixed(1)} L ${st.x0.toFixed(1)} ${st.yStep.toFixed(1)} L ${st.x1.toFixed(1)} ${st.yStep.toFixed(1)}`;
-        } else if (prev && prev.isFinal) {
-          dashedStepPath += ` L ${st.x0.toFixed(1)} ${st.yStep.toFixed(1)} L ${st.x1.toFixed(1)} ${st.yStep.toFixed(1)}`;
         } else {
           dashedStepPath += ` M ${st.x0.toFixed(1)} ${st.yStep.toFixed(1)} L ${st.x1.toFixed(1)} ${st.yStep.toFixed(1)}`;
         }
@@ -2120,7 +2241,6 @@
 
     const pillH = 15;
     const finalPillH = 14;
-    const barWidth = Math.min(44, colW * 0.56);
 
     const barsHtml = games.map((g, i) => {
       const st = steps[i];
@@ -2147,7 +2267,10 @@
 
       let scoreY;
       let scoreFill;
-      if (by <= pillTop - 3) {
+      if (!st.hasStep) {
+        scoreY = Math.max(12, by - 6);
+        scoreFill = isDone ? "#31CF8E" : (g.isTonight ? "#7DD3FC" : "#E2E8F0");
+      } else if (by <= pillTop - 3) {
         // Rule A: Bar clears cleanly above cutoff pill
         scoreY = Math.max(12, by - 6);
         scoreFill = isDone ? "#31CF8E" : (g.isTonight ? "#7DD3FC" : "#E2E8F0");
@@ -2177,6 +2300,7 @@
     const stepLinesHtml = `${solidStepPath ? `<path d="${solidStepPath}" fill="none" stroke="#F59E0B" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />` : ""}${dashedStepPath ? `<path d="${dashedStepPath.trim()}" fill="none" stroke="rgba(245,158,11,0.42)" stroke-width="1.6" stroke-dasharray="3 2.5" stroke-linejoin="round" stroke-linecap="round" />` : ""}`;
 
     const pillsHtml = steps.map((st) => {
+      if (!st.hasStep) return "";
       if (st.isFinal) {
         const pw = Math.min(colW - 6, 40);
         const px = st.cx - pw / 2;

@@ -204,12 +204,25 @@
       : null;
   }
 
-  async function getAuthHeaders() {
-    if (!_enabled || !_auth || !_auth.currentUser) return {};
+  async function getAuthHeaders(forceRefresh = false) {
+    if (!_initialized && _initPromise) {
+      try {
+        await _initPromise;
+      } catch (_) {
+        // continue to state check below
+      }
+    }
+    const curUser = (_auth && _auth.currentUser) || _user;
+    if (!_enabled || !curUser || typeof curUser.getIdToken !== "function") return {};
     try {
-      const token = await _auth.currentUser.getIdToken();
+      const token = await curUser.getIdToken(Boolean(forceRefresh));
       return token ? { Authorization: `Bearer ${token}` } : {};
-    } catch (_) {
+    } catch (err) {
+      console.warn("[LockInAuth] getIdToken failed", {
+        forceRefresh: Boolean(forceRefresh),
+        code: err && err.code ? String(err.code) : null,
+        message: err && err.message ? String(err.message) : String(err),
+      });
       return {};
     }
   }

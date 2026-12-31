@@ -6,12 +6,16 @@ import ctypes
 import gc
 import html
 import json
+import logging
 import math
 import os
 import re
 import sys
 import threading
 import time
+import traceback
+import uuid
+from collections import deque
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -21,7 +25,8 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -32,6 +37,7 @@ from sleeper_lockin.cloud_auth import (
     is_admin_user,
     load_firebase_runtime_config,
     verify_bearer_token,
+    verify_bearer_token_detailed,
 )
 from sleeper_lockin.config import SuiteConfig, load_config
 from sleeper_lockin.data.espn import fetch_schedule_range
@@ -120,8 +126,83 @@ _FS_WEEK_CACHE: dict[tuple[str, str, str, int], tuple[float, dict[str, dict[str,
 
 _CURRENT_AUTH_USER: ContextVar[AuthUser | None] = ContextVar("sleeper_auth_user", default=None)
 _AUTH_TOKEN_ERROR: ContextVar[bool] = ContextVar("sleeper_auth_token_error", default=False)
+_AUTH_ERROR_CODE: ContextVar[str | None] = ContextVar("sleeper_auth_error_code", default=None)
+_AUTH_ERROR_DETAIL: ContextVar[str | None] = ContextVar("sleeper_auth_error_detail", default=None)
+_CURRENT_REQUEST_ID: ContextVar[str] = ContextVar("sleeper_request_id", default="")
 _CURRENT_FB_CFG: ContextVar[FirebaseRuntimeConfig | None] = ContextVar("sleeper_fb_cfg", default=None)
 _CURRENT_FS_CLIENT: ContextVar[Any] = ContextVar("sleeper_fs_client", default=None)
+
+_STRUCTURED_LOG_EXTRA_KEYS = (
+    "event",
+    "request_id",
+    "method",
+    "path",
+    "query",
+    "status_code",
+    "duration_ms",
+    "auth_error_code",
+    "auth_error_detail",
+    "has_auth_header",
+    "user_uid",
+    "user_email",
+    "email_verified",
+    "admin_emails_configured",
+    "check_revoked",
+    "project_id",
+    "error_type",
+    "traceback",
+)
+_RECENT_ERRORS_LOCK = threading.Lock()
+_RECENT_ERRORS: deque[dict[str, Any]] = deque(maxlen=100)
+_SERVER_LOGGER = logging.getLogger("sleeper_lockin.server")
+
+
+class _JSONLogFormatter(logging.Formatter):
+    """Single-line JSON log formatter parsed automatically by Google Cloud Logging."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload: dict[str, Any] = {
+            "severity": record.levelname,
+            "message": record.getMessage(),
+            "logger": record.name,
+            "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        for key in _STRUCTURED_LOG_EXTRA_KEYS:
+            val = getattr(record, key, None)
+            if val is not None:
+                payload[key] = val
+        if record.exc_info and "traceback" not in payload:
+            payload["traceback"] = self.formatException(record.exc_info)[:4000]
+        return json.dumps(payload, default=str)
+
+
+def _configure_structured_logging() -> None:
+    """Attach a single idempotent JSON stream handler to the `sleeper_lockin` logger."""
+    pkg_logger = logging.getLogger("sleeper_lockin")
+    pkg_logger.setLevel(logging.INFO)
+    if not any(getattr(h, "_sleeper_json_handler", False) for h in pkg_logger.handlers):
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(_JSONLogFormatter())
+        handler._sleeper_json_handler = True  # type: ignore[attr-defined]
+        pkg_logger.addHandler(handler)
+    pkg_logger.propagate = False
+
+
+def _record_error_event(severity: str, message: str, **fields: Any) -> dict[str, Any]:
+    """Emit a structured log line and append a sanitized copy to `_RECENT_ERRORS`."""
+    _configure_structured_logging()
+    safe_fields = {k: v for k, v in fields.items() if k in _STRUCTURED_LOG_EXTRA_KEYS and v is not None}
+    lvl = logging.ERROR if severity.upper() == "ERROR" else (logging.WARNING if severity.upper() == "WARNING" else logging.INFO)
+    _SERVER_LOGGER.log(lvl, message, extra=safe_fields)
+    entry = {
+        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "severity": severity.upper(),
+        "message": message,
+        **safe_fields,
+    }
+    with _RECENT_ERRORS_LOCK:
+        _RECENT_ERRORS.append(entry)
+    return entry
 
 
 def _trim_memory() -> None:
@@ -1295,57 +1376,185 @@ def create_app(
             threading.Thread(target=_warm_boot, daemon=True, name="cloudrun-prewarm").start()
         yield
 
+    _configure_structured_logging()
     app = FastAPI(title="Sleeper NBA Lock-In Pro Suite", version="0.6.0", lifespan=_lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=1000)
 
     fb_cfg = firebase_config if firebase_config is not None else load_firebase_runtime_config(load_config().root_dir)
     app.state.firebase_config = fb_cfg
+    enforce_revoked = os.getenv("ENFORCE_REVOKED_TOKEN_CHECK", "").strip().lower() in {"1", "true", "yes"}
+
+    @app.exception_handler(HTTPException)
+    async def _http_exc_handler(request: Request, exc: HTTPException):
+        req_id = _CURRENT_REQUEST_ID.get() or uuid.uuid4().hex[:12]
+        hdrs = dict(exc.headers or {})
+        hdrs["X-Request-ID"] = req_id
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.detail, "request_id": req_id},
+            headers=hdrs,
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation_exc_handler(request: Request, exc: RequestValidationError):
+        req_id = _CURRENT_REQUEST_ID.get() or uuid.uuid4().hex[:12]
+        detail_str = str(exc.errors())[:400]
+        _record_error_event(
+            "WARNING",
+            "Request validation failed",
+            event="validation_error",
+            request_id=req_id,
+            method=request.method,
+            path=request.url.path,
+            status_code=422,
+            error_type="RequestValidationError",
+            auth_error_detail=detail_str,
+        )
+        return JSONResponse(
+            status_code=422,
+            content={"detail": exc.errors(), "request_id": req_id},
+            headers={"X-Request-ID": req_id},
+        )
+
+    @app.exception_handler(Exception)
+    async def _unhandled_exc_handler(request: Request, exc: Exception):
+        req_id = _CURRENT_REQUEST_ID.get() or uuid.uuid4().hex[:12]
+        tb = traceback.format_exc()[-4000:]
+        _record_error_event(
+            "ERROR",
+            f"Unhandled server exception: {type(exc).__name__}",
+            event="unhandled_exception",
+            request_id=req_id,
+            method=request.method,
+            path=request.url.path,
+            query=str(request.url.query)[:200] or None,
+            status_code=500,
+            error_type=type(exc).__name__,
+            auth_error_detail=str(exc)[:300],
+            user_uid=(_CURRENT_AUTH_USER.get().uid if _CURRENT_AUTH_USER.get() else None),
+            traceback=tb,
+        )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error. Check server logs with request_id.", "request_id": req_id},
+            headers={"X-Request-ID": req_id},
+        )
 
     @app.middleware("http")
     async def _auth_context_middleware(request: Request, call_next):
+        raw_req_id = str(request.headers.get("x-request-id") or "").strip()
+        req_id = re.sub(r"[^A-Za-z0-9._-]", "", raw_req_id)[:48] or uuid.uuid4().hex[:12]
+        t0 = time.monotonic()
+        tok_req = _CURRENT_REQUEST_ID.set(req_id)
         tok_fb = _CURRENT_FB_CFG.set(fb_cfg)
         tok_client = _CURRENT_FS_CLIENT.set(firestore_client)
         tok_user = None
         tok_err = None
+        tok_err_code = None
+        tok_err_detail = None
+        auth_user: AuthUser | None = None
+        auth_err = False
+        auth_err_code: str | None = None
+        auth_err_detail: str | None = None
+        has_auth_hdr = bool(request.headers.get("authorization"))
         try:
-            auth_user: AuthUser | None = None
-            auth_err = False
             if fb_cfg.enabled:
                 auth_header = request.headers.get("authorization")
                 if auth_header:
-                    auth_user = verify_bearer_token(
+                    res_auth = verify_bearer_token_detailed(
                         auth_header,
                         fb_cfg,
                         verifier=token_verifier,
-                        check_revoked=(request.url.path in {"/api/refresh", "/api/backtest/run"}),
+                        check_revoked=(enforce_revoked and request.url.path in {"/api/refresh", "/api/backtest/run"}),
                     )
+                    auth_user = res_auth.user
                     if auth_user is None:
                         auth_err = True
+                        auth_err_code = res_auth.error_code
+                        auth_err_detail = res_auth.error_detail
+                else:
+                    auth_err_code = "missing_header"
             tok_user = _CURRENT_AUTH_USER.set(auth_user)
             tok_err = _AUTH_TOKEN_ERROR.set(auth_err)
-            return await call_next(request)
+            tok_err_code = _AUTH_ERROR_CODE.set(auth_err_code)
+            tok_err_detail = _AUTH_ERROR_DETAIL.set(auth_err_detail)
+            response = await call_next(request)
+            response.headers["X-Request-ID"] = req_id
+            if response.status_code >= 400:
+                dur_ms = round((time.monotonic() - t0) * 1000.0, 1)
+                _record_error_event(
+                    "ERROR" if response.status_code >= 500 else "WARNING",
+                    f"HTTP {response.status_code} on {request.method} {request.url.path}",
+                    event="http_error",
+                    request_id=req_id,
+                    method=request.method,
+                    path=request.url.path,
+                    query=str(request.url.query)[:200] or None,
+                    status_code=response.status_code,
+                    duration_ms=dur_ms,
+                    auth_error_code=auth_err_code if response.status_code in {401, 403} else None,
+                    auth_error_detail=auth_err_detail if response.status_code == 401 else None,
+                    has_auth_header=has_auth_hdr if response.status_code in {401, 403} else None,
+                    user_uid=(auth_user.uid if auth_user else None),
+                )
+            return response
         finally:
+            if tok_err_detail is not None:
+                _AUTH_ERROR_DETAIL.reset(tok_err_detail)
+            if tok_err_code is not None:
+                _AUTH_ERROR_CODE.reset(tok_err_code)
             if tok_err is not None:
                 _AUTH_TOKEN_ERROR.reset(tok_err)
             if tok_user is not None:
                 _CURRENT_AUTH_USER.reset(tok_user)
             _CURRENT_FS_CLIENT.reset(tok_client)
             _CURRENT_FB_CFG.reset(tok_fb)
+            _CURRENT_REQUEST_ID.reset(tok_req)
 
     def _require_auth_user(require_admin: bool = False) -> AuthUser | None:
         if not fb_cfg.enabled:
             return None
         user = _CURRENT_AUTH_USER.get()
+        req_id = _CURRENT_REQUEST_ID.get() or None
         if user is None:
+            err_code = _AUTH_ERROR_CODE.get() or ("token_invalid" if _AUTH_TOKEN_ERROR.get() else "missing_header")
+            err_detail = _AUTH_ERROR_DETAIL.get()
             detail = (
                 "Your sign-in session expired or is invalid. Please sign in with Google again."
                 if _AUTH_TOKEN_ERROR.get()
                 else "Sign in with Google to save changes."
             )
+            _SERVER_LOGGER.warning(
+                "Authorization denied (401)",
+                extra={
+                    "event": "auth_denied",
+                    "request_id": req_id,
+                    "auth_error_code": err_code,
+                    "auth_error_detail": err_detail,
+                },
+            )
             raise HTTPException(status_code=401, detail=detail)
         if require_admin and not is_admin_user(user, fb_cfg):
+            _SERVER_LOGGER.warning(
+                "Admin access forbidden (403)",
+                extra={
+                    "event": "auth_forbidden",
+                    "request_id": req_id,
+                    "user_uid": user.uid,
+                    "user_email": user.email,
+                    "email_verified": user.email_verified,
+                    "admin_emails_configured": bool(fb_cfg.admin_emails),
+                },
+            )
             raise HTTPException(status_code=403, detail="Admin Google account required for this action.")
         return user
+
+    @app.get("/api/debug/errors")
+    def api_debug_errors(limit: int = Query(default=50, ge=1, le=100)):
+        _require_auth_user(require_admin=True)
+        with _RECENT_ERRORS_LOCK:
+            items = list(reversed(list(_RECENT_ERRORS)))[:limit]
+        return _sanitize({"count": len(items), "errors": items})
 
     @app.get("/api/auth/config")
     def api_auth_config():
@@ -1979,21 +2188,36 @@ def create_app(
                 )
             pass_draws_map = res_obj.get("open_pass_draws") or {}
             pass_ev_map = res_obj.get("open_pass_ev") or {}
+            pass_stats_map = res_obj.get("open_pass_stats") or {}
             rows_out: list[dict] = []
             for pid in ordered_pids:
                 p = res_obj["plans"][pid]
                 pass_ev_val: float | None = None
                 pass_range_str: str | None = None
-                if p.status == "PLAYED_OPEN" and pid in pass_draws_map:
-                    try:
-                        pd_arr = np.asarray(pass_draws_map[pid], dtype=float)
-                        if pd_arr.size > 0:
-                            pass_ev_val = round(float(pass_ev_map.get(pid, float(np.mean(pd_arr)))), 1)
-                            pass_p10 = int(round(float(np.percentile(pd_arr, 10))))
-                            pass_p90 = int(round(float(np.percentile(pd_arr, 90))))
-                            pass_range_str = f"{pass_p10}–{pass_p90}"
-                    except Exception:
-                        pass
+                pass_p50_val: float | None = None
+                prob_beat_current_pct: float | None = None
+                if p.status == "PLAYED_OPEN":
+                    pstat = pass_stats_map.get(pid)
+                    if isinstance(pstat, dict):
+                        pass_ev_val = pstat.get("pass_ev")
+                        pass_range_str = pstat.get("pass_ev_range")
+                        pass_p50_val = pstat.get("pass_p50")
+                        prob_beat_current_pct = pstat.get("prob_beat_current_pct")
+                    elif pid in pass_draws_map:
+                        try:
+                            pd_arr = np.asarray(pass_draws_map[pid], dtype=float)
+                            if pd_arr.size > 0:
+                                pass_ev_val = round(float(pass_ev_map.get(pid, float(np.mean(pd_arr)))), 1)
+                                pass_p10 = int(round(float(np.percentile(pd_arr, 10))))
+                                pass_p50_val = round(float(np.percentile(pd_arr, 50)), 1)
+                                pass_p90 = int(round(float(np.percentile(pd_arr, 90))))
+                                pass_range_str = f"{pass_p10}–{pass_p90}"
+                                prob_beat_current_pct = round(
+                                    float(np.clip(np.mean(pd_arr > float(p.sleeper_score)), 0.0, 1.0)) * 100.0,
+                                    1,
+                                )
+                        except Exception:
+                            pass
                 d = decisions_by_pid.get(pid) if is_mine else None
                 final_locked = p.status == "FINAL"
                 detected_earlier = p.status == "LOCKED_EARLIER"
@@ -2140,6 +2364,8 @@ def create_app(
                         "ev_range": sched_meta["ev_range"],
                         "pass_ev": pass_ev_val,
                         "pass_ev_range": pass_range_str,
+                        "pass_p50": pass_p50_val,
+                        "prob_beat_current_pct": prob_beat_current_pct,
                         "rem_schedule": sched_meta["rem_schedule"],
                         "rem_schedule_tooltip": sched_meta["rem_schedule_tooltip"],
                         "rem_games_detail": sched_meta["rem_games_detail"],

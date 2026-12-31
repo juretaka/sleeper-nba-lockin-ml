@@ -1651,6 +1651,7 @@ def analyze_team_week(
     player_pos: dict[str, tuple[str, ...]] = {}
     open_pass_draws: dict[str, np.ndarray] = {}
     open_pass_ev: dict[str, float] = {}
+    open_pass_stats: dict[str, dict[str, Any]] = {}
     reserve_set = set(team.reserve)
 
     for pid in team.players:
@@ -1831,8 +1832,34 @@ def analyze_team_week(
                 )
             ev_rem = float(V[0])
             if status == "PLAYED_OPEN":
+                rem_arr = np.asarray(rem_draws, dtype=float)
                 open_pass_draws[pid] = rem_draws
                 open_pass_ev[pid] = ev_rem
+                if rem_arr.size > 0:
+                    p_beat_cur = float(np.clip(np.mean(rem_arr > float(eff_sleeper_pts)), 0.0, 1.0))
+                    pass_p10 = int(round(float(np.percentile(rem_arr, 10))))
+                    pass_p50 = round(float(np.percentile(rem_arr, 50)), 1)
+                    pass_p90 = int(round(float(np.percentile(rem_arr, 90))))
+                    open_pass_stats[pid] = {
+                        "pass_ev": round(float(ev_rem), 1),
+                        "pass_p10": pass_p10,
+                        "pass_p50": pass_p50,
+                        "pass_p90": pass_p90,
+                        "pass_ev_range": f"{pass_p10}–{pass_p90}",
+                        "prob_beat_current": round(p_beat_cur, 4),
+                        "prob_beat_current_pct": round(p_beat_cur * 100.0, 1),
+                    }
+                    if player_played_games:
+                        player_played_games = [
+                            {
+                                **pg,
+                                "prob_beat_pct": round(
+                                    float(np.clip(np.mean(rem_arr > float(pg.get("fpts", 0.0))), 0.0, 1.0)) * 100.0,
+                                    1,
+                                ),
+                            }
+                            for pg in player_played_games
+                        ]
                 if eff_sleeper_pts >= ev_rem:
                     draws = np.full(n_sims, eff_sleeper_pts, dtype=float)
                     ev_total = eff_sleeper_pts
@@ -1986,6 +2013,7 @@ def analyze_team_week(
         "must_start_pids": sorted(must_start_pids),
         "open_pass_draws": open_pass_draws,
         "open_pass_ev": open_pass_ev,
+        "open_pass_stats": open_pass_stats,
         "slot_sharing_ctx": slot_sharing_ctx,
         "slot_eval_draws": slot_eval_draws,
         "win_cutoff_shift": 0.0,
@@ -2866,6 +2894,7 @@ def analyze_matchup(
             slot_reason = None
 
         g0 = plan.remaining_games[0]
+        pstat = (my_res.get("open_pass_stats") or {}).get(pid) if plan.status == "PLAYED_OPEN" else None
         decisions.append(
             {
                 "player_id": pid,
@@ -2891,6 +2920,10 @@ def analyze_matchup(
                 "p_win_lock": ma["p_win_lock"],
                 "p_win_pass": ma["p_win_pass"],
                 "win_prob_delta": ma["win_prob_delta"],
+                "prob_beat_current": pstat["prob_beat_current"] if pstat else None,
+                "prob_beat_current_pct": pstat["prob_beat_current_pct"] if pstat else None,
+                "pass_ev": pstat["pass_ev"] if pstat else None,
+                "pass_ev_range": pstat["pass_ev_range"] if pstat else None,
                 "recommendation": plan.recommendation,
                 "best_lock_slot": best_lock_slot,
                 "standalone_recommendation": standalone_recommendation,

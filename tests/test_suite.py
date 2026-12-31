@@ -3880,3 +3880,281 @@ def test_swr_cache_and_revalidate_endpoint(monkeypatch, tmp_path):
     assert b2["status"] == "cooldown" and b2["refreshed"] is False
 
 
+def test_open_pass_stats_prob_beat_current_and_api_fields(monkeypatch):
+    import numpy as np
+    import pandas as pd
+    from fastapi.testclient import TestClient
+    import sleeper_lockin.web.server as srv
+    from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
+    from sleeper_lockin.engine.lockin_dp import analyze_matchup
+
+    def _make_snap(mon_pts: float) -> LeagueSnapshot:
+        players_db = {
+            "p1": PlayerInfo(
+                player_id="p1",
+                full_name="Test Guard",
+                player_key="test guard",
+                team="BOS",
+                fantasy_positions=("PG", "G", "UTIL"),
+                injury_status="Healthy",
+                status="Active",
+            ),
+            "p2": PlayerInfo(
+                player_id="p2",
+                full_name="Opp Guard",
+                player_key="opp guard",
+                team="LAL",
+                fantasy_positions=("PG", "G", "UTIL"),
+                injury_status="Healthy",
+                status="Active",
+            ),
+        }
+        t1 = TeamState(
+            roster_id=1,
+            owner_id="u1",
+            display_name="Me",
+            wins=1,
+            losses=0,
+            ties=0,
+            fpts=100.0,
+            fpts_against=80.0,
+            players=["p1"],
+            starters=["p1"],
+            reserve=[],
+            players_points={"p1": mon_pts},
+            matchup_id=1,
+            points=mon_pts,
+        )
+        t2 = TeamState(
+            roster_id=2,
+            owner_id="u2",
+            display_name="Opp",
+            wins=0,
+            losses=1,
+            ties=0,
+            fpts=80.0,
+            fpts_against=100.0,
+            players=["p2"],
+            starters=["p2"],
+            reserve=[],
+            players_points={"p2": 20.0},
+            matchup_id=1,
+            points=20.0,
+        )
+        return LeagueSnapshot(
+            league_id="L_BEAT",
+            league_name="Beat Test League",
+            season="2026",
+            week=11,
+            season_start_date="2026-10-20",
+            playoff_week_start=20,
+            playoff_teams=4,
+            num_teams=2,
+            roster_positions=["PG"],
+            scoring_settings={"pts": 1.0, "reb": 1.0, "ast": 1.5},
+            teams={1: t1, 2: t2},
+            players_db=players_db,
+            rostered_ids={"p1", "p2"},
+            free_agent_ids=[],
+            injured_out_keys_by_team={},
+            live_week=11,
+            week_player_games={
+                "p1": [
+                    {"game_id": "sg1", "date": "2026-12-28", "team": "BOS", "opponent": "MIA", "fpts": 18.0},
+                    {"game_id": "sg2", "date": "2026-12-29", "team": "BOS", "opponent": "NYK", "fpts": mon_pts},
+                ],
+                "p2": [
+                    {"game_id": "sg3", "date": "2026-12-28", "team": "LAL", "opponent": "PHX", "fpts": 20.0},
+                ],
+            },
+        )
+
+    sched = pd.DataFrame(
+        [
+            {"game_id": "sg1", "game_date": "2026-12-28", "home_team": "BOS", "away_team": "MIA", "completed": True, "vegas_total": 225.0, "home_spread": -3.0},
+            {"game_id": "sg2", "game_date": "2026-12-29", "home_team": "NYK", "away_team": "BOS", "completed": True, "vegas_total": 224.0, "home_spread": -1.0},
+            {"game_id": "sg3", "game_date": "2026-12-28", "home_team": "LAL", "away_team": "PHX", "completed": True, "vegas_total": 230.0, "home_spread": -2.0},
+            {"game_id": "g_p1_1", "game_date": "2027-01-01", "home_team": "BOS", "away_team": "CLE", "completed": False, "vegas_total": 225.0, "home_spread": -2.0},
+            {"game_id": "g_p1_2", "game_date": "2027-01-03", "home_team": "MIL", "away_team": "BOS", "completed": False, "vegas_total": 228.0, "home_spread": -1.0},
+            {"game_id": "g_p2_1", "game_date": "2027-01-02", "home_team": "LAL", "away_team": "GSW", "completed": False, "vegas_total": 230.0, "home_spread": -1.0},
+        ]
+    )
+
+    class _FakeModel:
+        def predict(self, df):
+            out = df.copy()
+            out["pred_fpts"] = 25.0
+            out["pred_down_sd"] = 6.0
+            out["pred_up_sd"] = 7.0
+            out["pred_q16"] = 19.0
+            out["pred_q84"] = 32.0
+            out["pred_minutes"] = 32.0
+            return out
+
+    import sleeper_lockin.engine.lockin_dp as ldp
+
+    monkeypatch.setattr(
+        ldp,
+        "_predict_player_games",
+        lambda pids, snap, hist, rem_sched, model: {
+            "test guard": [
+                {"game_id": "g_p1_1", "date": "2027-01-01", "label": "Fri vs CLE", "mu": 25.0, "down_sd": 6.0, "up_sd": 7.0, "q16": 19.0, "q84": 32.0, "pred_minutes": 32.0, "vegas_total": 225.0, "implied_team_total": 113.5, "p_play": 1.0, "is_b2b": 0.0, "early_exit_rate": 0.02},
+                {"game_id": "g_p1_2", "date": "2027-01-03", "label": "Sun @ MIL", "mu": 24.0, "down_sd": 6.0, "up_sd": 7.0, "q16": 18.0, "q84": 31.0, "pred_minutes": 31.0, "vegas_total": 228.0, "implied_team_total": 113.5, "p_play": 1.0, "is_b2b": 0.0, "early_exit_rate": 0.02},
+            ],
+            "opp guard": [
+                {"game_id": "g_p2_1", "date": "2027-01-02", "label": "Sat vs GSW", "mu": 24.0, "down_sd": 6.0, "up_sd": 7.0, "q16": 18.0, "q84": 31.0, "pred_minutes": 31.0, "vegas_total": 230.0, "implied_team_total": 115.5, "p_play": 1.0, "is_b2b": 0.0, "early_exit_rate": 0.02},
+            ],
+        },
+    )
+
+    hist_df = pd.DataFrame(
+        [
+            {"game_id": "sg1", "game_date": "2026-12-28", "season": 2026, "player_id": "p1", "player_name": "Test Guard", "player_key": "test guard", "team": "BOS", "opponent": "MIA", "home": 1.0, "minutes": 30.0, "pts": 18.0, "reb": 0.0, "ast": 0.0, "stl": 0.0, "blk": 0.0, "fg3m": 0.0, "tov": 0.0},
+            {"game_id": "sg3", "game_date": "2026-12-28", "season": 2026, "player_id": "p2", "player_name": "Opp Guard", "player_key": "opp guard", "team": "LAL", "opponent": "PHX", "home": 1.0, "minutes": 30.0, "pts": 20.0, "reb": 0.0, "ast": 0.0, "stl": 0.0, "blk": 0.0, "fg3m": 0.0, "tov": 0.0},
+        ]
+    )
+
+    snap_low = _make_snap(20.0)
+    res_low = analyze_matchup(snap_low.teams[1], snap_low.teams[2], snap_low, hist_df, sched, _FakeModel(), n_sims=4000, seed=42, slot_sims=200)
+    snap_hi = _make_snap(40.0)
+    res_hi = analyze_matchup(snap_hi.teams[1], snap_hi.teams[2], snap_hi, hist_df, sched, _FakeModel(), n_sims=4000, seed=42, slot_sims=200)
+
+    # open_pass_draws is cleared for memory trimming, while open_pass_stats survives
+    assert res_low["my"]["open_pass_draws"] == {}
+    st_low = res_low["my"]["open_pass_stats"]["p1"]
+    st_hi = res_hi["my"]["open_pass_stats"]["p1"]
+    assert st_low["pass_ev_range"] and "–" in st_low["pass_ev_range"]
+    assert st_low["pass_ev"] > 0 and st_low["pass_p10"] <= st_low["pass_p50"] <= st_low["pass_p90"]
+    assert 0.0 <= st_hi["prob_beat_current_pct"] < st_low["prob_beat_current_pct"] <= 100.0
+    pg_low = res_low["my"]["plans"]["p1"].played_games
+    assert len(pg_low) == 2 and pg_low[0]["prob_beat_pct"] > pg_low[1]["prob_beat_pct"]
+    assert res_low["decisions"][0]["prob_beat_current_pct"] == st_low["prob_beat_current_pct"]
+    assert res_low["decisions"][0]["pass_ev_range"] == st_low["pass_ev_range"]
+
+    # Verify /api/matchup exposes pass_ev, pass_ev_range, pass_p50, and prob_beat_current_pct
+    srv.clear_caches()
+    monkeypatch.setattr(srv, "_load_snapshot_bundles", lambda cfg, wk: (snap_low, hist_df, sched, pd.DataFrame(), "2026-12-28", "2027-01-03"))
+    monkeypatch.setattr(srv, "_compute_matchup_object", lambda *a, **kw: (snap_low, hist_df, snap_low.teams[1], snap_low.teams[2], res_low, {}, {}, {}, {}))
+    monkeypatch.setattr(srv, "_get_warm_cache_store", lambda cfg, firebase_cfg=None: None)
+    client = TestClient(srv.create_app(firebase_config=srv.FirebaseRuntimeConfig(enabled=False)))
+    r = client.post("/api/matchup", json={"league_id": "L_BEAT", "week": 11, "user": "u1"})
+    assert r.status_code == 200
+    body = r.json()
+    p1_row = next(row for row in body["my_lock_rows"] if row["player_id"] == "p1")
+    assert p1_row["prob_beat_current_pct"] == st_low["prob_beat_current_pct"]
+    assert p1_row["pass_ev_range"] == st_low["pass_ev_range"]
+    assert p1_row["pass_ev"] == st_low["pass_ev"]
+    assert p1_row["pass_p50"] == st_low["pass_p50"]
+    assert p1_row["played_games"][0]["prob_beat_pct"] > p1_row["played_games"][1]["prob_beat_pct"]
+
+
+def test_cloud_auth_revocation_fallback_and_structured_error_logging(monkeypatch, caplog):
+    import logging
+    import sys
+    import types
+    from fastapi.testclient import TestClient
+    from sleeper_lockin.cloud_auth import FirebaseRuntimeConfig, verify_bearer_token_detailed
+    import sleeper_lockin.web.server as srv
+
+    cfg = FirebaseRuntimeConfig(
+        enabled=True,
+        client_config={"apiKey": "k", "projectId": "proj"},
+        project_id="proj",
+        firestore_database_id="db",
+        admin_emails=frozenset({"admin@example.com"}),
+    )
+
+    class _RevokedIdTokenError(Exception):
+        pass
+
+    class _ExpiredIdTokenError(Exception):
+        pass
+
+    class _InvalidIdTokenError(Exception):
+        pass
+
+    class _UserDisabledError(Exception):
+        pass
+
+    fake_fb_auth = types.ModuleType("firebase_admin.auth")
+    fake_fb_auth.RevokedIdTokenError = _RevokedIdTokenError
+    fake_fb_auth.ExpiredIdTokenError = _ExpiredIdTokenError
+    fake_fb_auth.InvalidIdTokenError = _InvalidIdTokenError
+    fake_fb_auth.UserDisabledError = _UserDisabledError
+    fake_fb_pkg = types.ModuleType("firebase_admin")
+    fake_fb_pkg.auth = fake_fb_auth
+
+    monkeypatch.setitem(sys.modules, "firebase_admin", fake_fb_pkg)
+    monkeypatch.setitem(sys.modules, "firebase_admin.auth", fake_fb_auth)
+    monkeypatch.setattr("sleeper_lockin.cloud_auth.get_firebase_admin_app", lambda _c: object())
+
+    calls = []
+
+    def _backend_fail_on_revoked(token, app=None, check_revoked=False, clock_skew_seconds=0):
+        calls.append((check_revoked, clock_skew_seconds))
+        if check_revoked:
+            raise RuntimeError("403 PERMISSION_DENIED on accounts:lookup")
+        return {"uid": "uid_ok", "email": "admin@example.com", "email_verified": True}
+
+    fake_fb_auth.verify_id_token = _backend_fail_on_revoked
+    with caplog.at_level(logging.WARNING, logger="sleeper_lockin.auth"):
+        res_fb = verify_bearer_token_detailed("Bearer super_secret_token_123", cfg, check_revoked=True)
+    assert res_fb.user is not None and res_fb.user.uid == "uid_ok"
+    assert res_fb.fallback_used is True
+    assert calls == [(True, 30), (False, 30)]
+    assert "super_secret_token_123" not in caplog.text
+
+    # Definitive token errors must NOT fall back
+    for exc_cls, expected_code in (
+        (_RevokedIdTokenError, "token_revoked"),
+        (_ExpiredIdTokenError, "token_expired"),
+        (_InvalidIdTokenError, "token_invalid"),
+    ):
+        def _definitive_fail(token, app=None, check_revoked=False, clock_skew_seconds=0, _c=exc_cls):
+            raise _c("rejected")
+
+        fake_fb_auth.verify_id_token = _definitive_fail
+        res_rej = verify_bearer_token_detailed("Bearer bad_secret_tok", cfg, check_revoked=True)
+        assert res_rej.user is None
+        assert res_rej.error_code == expected_code
+        assert res_rej.fallback_used is False
+
+    # Middleware X-Request-ID, structured error ring buffer, and admin-only /api/debug/errors
+    with srv._RECENT_ERRORS_LOCK:
+        srv._RECENT_ERRORS.clear()
+
+    tokens = {
+        "tok_admin": {"uid": "ua", "email": "admin@example.com", "email_verified": True},
+        "tok_user": {"uid": "ub", "email": "user@example.com", "email_verified": True},
+    }
+
+    def _tok_verifier(tok: str):
+        if tok not in tokens:
+            raise ValueError("bad sig")
+        return tokens[tok]
+
+    app = srv.create_app(firebase_config=cfg, token_verifier=_tok_verifier)
+    client = TestClient(app)
+
+    r_unauth = client.post("/api/refresh")
+    assert r_unauth.status_code == 401
+    req_id_1 = r_unauth.headers.get("X-Request-ID")
+    assert req_id_1 and r_unauth.json()["request_id"] == req_id_1
+
+    r_bad = client.post("/api/refresh", headers={"Authorization": "Bearer secret_invalid_xyz"})
+    assert r_bad.status_code == 401
+    req_id_2 = r_bad.headers.get("X-Request-ID")
+    assert req_id_2 and r_bad.json()["request_id"] == req_id_2
+
+    assert client.get("/api/debug/errors").status_code == 401
+    assert client.get("/api/debug/errors", headers={"Authorization": "Bearer tok_user"}).status_code == 403
+
+    r_dbg = client.get("/api/debug/errors?limit=20", headers={"Authorization": "Bearer tok_admin"})
+    assert r_dbg.status_code == 200
+    dbg = r_dbg.json()
+    assert dbg["count"] >= 4
+    ids = {e.get("request_id") for e in dbg["errors"]}
+    assert req_id_1 in ids and req_id_2 in ids
+    codes = {e.get("auth_error_code") for e in dbg["errors"]}
+    assert "missing_header" in codes and "verifier_rejected" in codes
+    assert "secret_invalid_xyz" not in r_dbg.text

@@ -246,10 +246,10 @@
     _lastRetryFn = null;
   }
 
-  async function _getAuthHeaders() {
+  async function _getAuthHeaders(forceRefresh = false) {
     if (window.LockInAuth && typeof window.LockInAuth.getAuthHeaders === "function") {
       try {
-        return await window.LockInAuth.getAuthHeaders();
+        return await window.LockInAuth.getAuthHeaders(Boolean(forceRefresh));
       } catch (_) {
         return {};
       }
@@ -295,15 +295,30 @@
     return String(err.message || err);
   }
 
-  async function _parseFetchError(res) {
+  async function _parseFetchError(res, ctx = {}) {
     const rawTxt = await res.text();
+    let parsed = null;
+    let detail = rawTxt || res.statusText || "Request failed";
     try {
-      const parsed = JSON.parse(rawTxt);
-      if (parsed && parsed.detail) return `HTTP ${res.status}: ${parsed.detail}`;
+      parsed = JSON.parse(rawTxt);
+      if (parsed && parsed.detail) {
+        detail = typeof parsed.detail === "string" ? parsed.detail : JSON.stringify(parsed.detail);
+      }
     } catch (_) {
       // ignore non-JSON body
     }
-    return `HTTP ${res.status}: ${rawTxt || res.statusText || "Request failed"}`;
+    const reqId = (res.headers && typeof res.headers.get === "function" && res.headers.get("x-request-id"))
+      || (parsed && parsed.request_id)
+      || "";
+    console.error("[LockIn API Error]", {
+      method: ctx.method || "",
+      url: ctx.url || res.url || "",
+      status: res.status,
+      requestId: reqId || null,
+      detail,
+    });
+    const refTag = reqId && (res.status === 401 || res.status >= 500) ? ` [ref ${reqId}]` : "";
+    return `HTTP ${res.status}: ${detail}${refTag}`;
   }
 
   const ACTION_PROFILES = {
@@ -930,6 +945,7 @@
       if (IS_STATIC && method !== "GET" && !resolveStaticDataUrl(url)) {
         throw new Error("This action requires the live local server (`sleeper-lockin serve`).");
       }
+      let authRetried = false;
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
         if (externalSignal && externalSignal.aborted) {
           cancelled = true;
@@ -943,20 +959,38 @@
         const { signal: timeoutSig, cleanup: cleanupTimeout } = _makeTimeoutSignal(attemptTimeoutMs);
         const { signal, cleanup: cleanupCombo } = _combineSignals(timeoutSig, externalSignal);
         try {
-          const authHeaders = IS_STATIC ? {} : await _getAuthHeaders();
+          let authHeaders = IS_STATIC ? {} : await _getAuthHeaders(false);
           if (externalSignal && externalSignal.aborted) {
             cancelled = true;
             throw _makeTabCancelledError();
           }
-          const fetchOpts = { headers: { ...authHeaders }, signal };
-          if (method !== "GET") {
-            fetchOpts.method = method;
-            fetchOpts.headers["Content-Type"] = "application/json";
-            fetchOpts.body = JSON.stringify(body || {});
+          const buildOpts = (hdrs) => {
+            const o = { headers: { ...hdrs }, signal };
+            if (method !== "GET") {
+              o.method = method;
+              o.headers["Content-Type"] = "application/json";
+              o.body = JSON.stringify(body || {});
+            }
+            return o;
+          };
+          let res = await fetch(targetUrl, buildOpts(authHeaders));
+          if (
+            !IS_STATIC &&
+            res.status === 401 &&
+            !authRetried &&
+            window.LockInAuth &&
+            typeof window.LockInAuth.isSignedIn === "function" &&
+            window.LockInAuth.isSignedIn()
+          ) {
+            authRetried = true;
+            const freshHeaders = await _getAuthHeaders(true);
+            if (freshHeaders && freshHeaders.Authorization) {
+              authHeaders = freshHeaders;
+              res = await fetch(targetUrl, buildOpts(authHeaders));
+            }
           }
-          const res = await fetch(targetUrl, fetchOpts);
           if (!res.ok) {
-            const errMsg = await _parseFetchError(res);
+            const errMsg = await _parseFetchError(res, { method, url: targetUrl });
             const httpErr = new Error(errMsg);
             httpErr.httpStatus = res.status;
             throw httpErr;
@@ -3619,14 +3653,26 @@
     const pTok = startActionProgress("lock");
     let hadErr = false;
     try {
-      const authHeaders = await _getAuthHeaders();
-      const res = await fetch(endpoint, {
+      let authHeaders = await _getAuthHeaders(false);
+      let res = await fetch(endpoint, {
         method,
         headers: { "Content-Type": "application/json", ...authHeaders },
         body: JSON.stringify(body),
         signal: ctrl.signal,
       });
-      if (!res.ok) throw new Error(await _parseFetchError(res));
+      if (res.status === 401 && window.LockInAuth && window.LockInAuth.isSignedIn()) {
+        const freshHeaders = await _getAuthHeaders(true);
+        if (freshHeaders && freshHeaders.Authorization) {
+          authHeaders = freshHeaders;
+          res = await fetch(endpoint, {
+            method,
+            headers: { "Content-Type": "application/json", ...authHeaders },
+            body: JSON.stringify(body),
+            signal: ctrl.signal,
+          });
+        }
+      }
+      if (!res.ok) throw new Error(await _parseFetchError(res, { method, url: endpoint }));
       clearErrorBanner();
       return await res.json();
     } catch (err) {
@@ -3653,9 +3699,17 @@
     const timer = setTimeout(() => ctrl.abort(), 25000);
     try {
       const q = qs({ league_id: state.leagueId, week: state.week || null, roster_id: rosterId });
-      const authHeaders = await _getAuthHeaders();
-      const res = await fetch(`/api/locks?${q}`, { method: "DELETE", headers: authHeaders, signal: ctrl.signal });
-      if (!res.ok) throw new Error(await _parseFetchError(res));
+      const endpoint = `/api/locks?${q}`;
+      let authHeaders = await _getAuthHeaders(false);
+      let res = await fetch(endpoint, { method: "DELETE", headers: authHeaders, signal: ctrl.signal });
+      if (res.status === 401 && window.LockInAuth && window.LockInAuth.isSignedIn()) {
+        const freshHeaders = await _getAuthHeaders(true);
+        if (freshHeaders && freshHeaders.Authorization) {
+          authHeaders = freshHeaders;
+          res = await fetch(endpoint, { method: "DELETE", headers: authHeaders, signal: ctrl.signal });
+        }
+      }
+      if (!res.ok) throw new Error(await _parseFetchError(res, { method: "DELETE", url: endpoint }));
       clearErrorBanner();
       invalidateLockDependentCaches();
       resetSimulationState();
@@ -4432,6 +4486,36 @@
           </div>`;
       }
 
+      const beatRaw = (selGame && selGame.prob_beat_pct != null)
+        ? Number(selGame.prob_beat_pct)
+        : (row.prob_beat_current_pct != null ? Number(row.prob_beat_current_pct) : null);
+      const beatPct = (st === "PLAYED_OPEN" && !isLocked && realScore != null && remCount > 0 && beatRaw != null && Number.isFinite(beatRaw))
+        ? Math.max(0, Math.min(100, beatRaw))
+        : null;
+      const fmtOddsPct = (v) => (v <= 0 ? "0%" : (v < 1 ? "<1%" : (v >= 99.5 ? ">99%" : `${Math.round(v)}%`)));
+      let beatCardHtml = "";
+      if (beatPct != null) {
+        const beatLabel = fmtOddsPct(beatPct);
+        const holdLabel = beatPct <= 0 ? "100%" : (beatPct < 1 ? ">99%" : (beatPct >= 99.5 ? "<1%" : `${100 - Math.round(beatPct)}%`));
+        const beatTone = beatPct <= 30 ? "safe" : (beatPct < 58 ? "tossup" : "upside");
+        const beatTag = beatPct <= 30 ? "Safe Lock" : (beatPct < 58 ? "Coin-Flip Risk" : "Likely Beats");
+        beatCardHtml = `
+          <div class="ck-beat-card is-${beatTone}">
+            <div class="ck-beat-hdr">
+              <span class="ck-bcast-lbl">Chance to Beat ${realScore.toFixed(1)}</span>
+              <span class="ck-beat-right">
+                <span class="ck-beat-tag is-${beatTone}">${beatTag}</span>
+                <span class="ck-beat-val">${beatLabel}</span>
+              </span>
+            </div>
+            <progress class="ck-beat-progress is-${beatTone}" max="100" value="${beatPct.toFixed(1)}" aria-label="Chance to beat ${realScore.toFixed(1)} points across ${remCount} remaining games"></progress>
+            <div class="ck-beat-sub mono">
+              <span>${beatLabel} beat in ${remCount}G left</span>
+              <span>${holdLabel} finish lower</span>
+            </div>
+          </div>`;
+      }
+
       const whyBlock = row.why_html
         ? `<div class="ck-why">${row.why_html}</div>`
         : `<p class="ck-why">${escapeHtml(row.slot_reason || (isOut ? (row.lock_ineligible_reason || "Player is currently inactive / OUT.") : (side === "opp" ? "Toggle opponent lock state to sharpen your matchup Win% uncertainty (±SD)." : `Optimal slot: ${row.slot || "BN"}. ${remCount} game(s) remaining this week.`)))}</p>`;
@@ -4500,8 +4584,8 @@
             ${stairSvg ? `
               <div>
                 <div class="ck-stair-hdr">
-                  <span class="ck-bcast-lbl">Cutoff Staircase (${totalGames}G)</span>
-                  <span class="ck-stair-hint${played.length > 1 ? " is-interactive" : ""}">${played.length > 1 ? "Click played bar to switch" : "Steps down to FINAL"}</span>
+                  <span class="ck-bcast-lbl">${isLocked ? `Week Schedule (${totalGames}G)` : `Cutoff Staircase (${totalGames}G)`}</span>
+                  <span class="ck-stair-hint${!isLocked && played.length > 1 ? " is-interactive" : ""}">${isLocked ? (remCount > 0 ? "Banked · rest skipped" : "Banked · week done") : (played.length > 1 ? "Click played bar to switch" : "Steps down to FINAL")}</span>
                 </div>
                 ${stairSvg}
               </div>` : ""}
@@ -4525,6 +4609,7 @@
               </div>` : ""}
             ${ctaHtml}
             ${splitHtml}
+            ${beatCardHtml}
             ${whyBlock}
             ${!isOut ? `
               <details class="ck-details">
