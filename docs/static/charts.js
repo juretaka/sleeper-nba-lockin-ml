@@ -1085,7 +1085,15 @@
           ? ` · ${shortPlayerSurname(topC.player_name)} ${topC.win_pct_delta >= 0 ? "+" : ""}${topC.win_pct_delta.toFixed(1)}%`
           : ` · ${shortPlayerSurname(topC.player_name)} ±${topC.win_pct_swing.toFixed(1)}%`)
         : "";
-      return `<span class="pc-ro-x">${_esc(p.label)}</span> · <b style="color:#38BDF8;">${wp}%</b> Win% · <span class="muted">±${sd} SD</span>${projBit}${cBit}`;
+      let snapTag = "";
+      if (p.is_snapshot) {
+        if (p.snapshot_kind === "start_frozen") snapTag = ` · <span class="pc-snap-tag is-frozen">Frozen Start</span>`;
+        else if (p.snapshot_kind === "eod_frozen") snapTag = ` · <span class="pc-snap-tag is-frozen">Frozen EOD</span>`;
+        else snapTag = ` · <span class="pc-snap-tag is-frozen">Snapshot</span>`;
+      } else if (p.phase === "past" || p.phase === "start") {
+        snapTag = ` · <span class="pc-snap-tag is-est">Est.</span>`;
+      }
+      return `<span class="pc-ro-x">${_esc(p.label)}</span> · <b style="color:#38BDF8;">${wp}%</b> Win% · <span class="muted">±${sd} SD</span>${projBit}${cBit}${snapTag}`;
     };
 
     const parts = _mountSvgChart(el, {
