@@ -91,6 +91,7 @@
     gdRosterSide: "my",
     gdActivePlanIdx: 0,
     gdPlansExpanded: false,
+    _revalidatingKeys: {},
     gdDismissedOppNudge: false,
     gdDecisionFilter: "open",
     gdExpandedPids: {},
@@ -2964,6 +2965,67 @@
     return `<span class="kpi-delta-pill ${cls}">${escapeHtml(label + _fmtSigned(n, decimals, suffix))}</span>`;
   }
 
+  function _setBgSyncPill(active, label = "Refreshing live data…") {
+    let pill = document.getElementById("bg-sync-pill");
+    if (!active) {
+      if (pill) pill.classList.add("hidden");
+      return;
+    }
+    if (!pill) {
+      const host = document.querySelector(".topbar-left");
+      if (!host) return;
+      pill = document.createElement("div");
+      pill.id = "bg-sync-pill";
+      pill.className = "bg-sync-pill";
+      pill.setAttribute("role", "status");
+      pill.setAttribute("aria-live", "polite");
+      pill.innerHTML = `<span class="bg-sync-dot" aria-hidden="true"></span><span class="bg-sync-lbl"></span>`;
+      host.appendChild(pill);
+    }
+    const lbl = pill.querySelector(".bg-sync-lbl");
+    if (lbl) lbl.textContent = label;
+    pill.classList.remove("hidden");
+  }
+
+  function _triggerBackgroundRevalidate(params, onRefreshed) {
+    if (IS_STATIC) return;
+    const lid = params.league_id || state.leagueId || "";
+    const wk = params.week || state.week || "live";
+    const usr = params.user || state.user || "";
+    const rKey = `${lid}:${wk}:${usr}`;
+    if (state._revalidatingKeys[rKey]) return;
+    state._revalidatingKeys[rKey] = true;
+    _setBgSyncPill(true, "Refreshing live data…");
+    fetch("/api/cache/revalidate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        league_id: params.league_id || null,
+        week: params.week || null,
+        user: params.user || null,
+        slot_sims: params.slot_sims || state.simWorlds || null,
+        sync_boxscores: false,
+      }),
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(async (payload) => {
+        if (!payload || !payload.refreshed) return;
+        const stillSameScope =
+          String(state.leagueId || "") === String(params.league_id || state.leagueId || "") &&
+          String(state.week || "live") === String(wk) &&
+          String(state.user || "") === String(usr);
+        const hasOpenModal = Boolean(document.querySelector("dialog[open]"));
+        if (stillSameScope && state.lockMode !== "simulate" && !hasOpenModal && typeof onRefreshed === "function") {
+          await onRefreshed(payload);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        delete state._revalidatingKeys[rKey];
+        if (!Object.keys(state._revalidatingKeys).length) _setBgSyncPill(false);
+      });
+  }
+
   async function loadGameDay(force = false, opts = {}) {
     const key = _savedGameDayKey();
     if (!force && state.lockMode === "simulate" && state.simMatchupData) {
@@ -2991,9 +3053,9 @@
     const prevPillClass = pill ? pill.className : "win-pill hidden";
 
     if (!hasExisting || force) {
-      setSkeleton("gameday");
-      if (pill) pill.textContent = "⏳ Loading...";
-    } else {
+      if (!opts.silent) setSkeleton("gameday");
+      if (!opts.silent && pill) pill.textContent = "⏳ Loading...";
+    } else if (!opts.silent) {
       if (pill) pill.textContent = "⏳ Updating...";
       setLockControlsDisabled(view, true);
     }
@@ -3013,6 +3075,17 @@
       renderGameDay(data);
       _restoreDetailsState(view, openStates);
       _hydrateSimHistoryForScope(data);
+      if (data && data.cache_meta && data.cache_meta.needs_revalidate && !opts.silent) {
+        _triggerBackgroundRevalidate(
+          { league_id: state.leagueId, week: state.week || null, user: state.user, slot_sims: state.simWorlds },
+          async () => {
+            delete state.cache[key];
+            if (state.activeTab === "gameday" && state.lockMode !== "simulate" && !state.simBusy) {
+              await loadGameDay(true, { silent: true });
+            }
+          }
+        );
+      }
     } catch (err) {
       if (seq !== state.gamedaySeq) return;
       if (err && (err.isTabCancelled || (err.cause && err.cause.isTabCancelled))) {
@@ -4083,39 +4156,41 @@
     return { todayDate, targetDate, days, openCalls, freeFlyers, flyerMapByPid, tonightStarters, idleKeepStarters, lockedStarters };
   }
 
+  const _LOCK_ICON_SVG = `<svg class="ck-lock-ico" viewBox="0 0 16 16" width="10" height="10" fill="currentColor" aria-hidden="true"><path d="M4.5 7V5a3.5 3.5 0 1 1 7 0v2h.75c.69 0 1.25.56 1.25 1.25v5.5c0 .69-.56 1.25-1.25 1.25h-8.5c-.69 0-1.25-.56-1.25-1.25v-5.5C2.5 7.56 3.06 7 3.75 7h.75Zm1.5 0h4V5a2 2 0 1 0-4 0v2Z"/></svg>`;
+
   function _tileStateMeta(row, side, flyerSlot, todayDate) {
     const st = String(row.status || "").toUpperCase();
     const isLocked = Boolean(row.locked || st === "LOCKED_USER" || st === "LOCKED_EARLIER" || st === "FINAL");
     if (row.sim_modified) {
-      return { cls: "state-tonight", pillCls: "sim", pillTxt: row.sim_action === "unlock" ? "SIM UNLOCK" : "SIM LOCK" };
+      return { cls: "state-sim", pillCls: "sim", pillTxt: row.sim_action === "unlock" ? "SIM UNLOCK" : "SIM LOCK", pillIcon: "" };
     }
     if (isLocked) {
-      return { cls: "state-locked", pillCls: "emerald", pillTxt: st === "FINAL" ? "FINAL" : "LOCKED" };
+      return { cls: "state-locked", pillCls: "locked-seal", pillTxt: st === "FINAL" ? "FINAL" : "LOCKED", pillIcon: "lock" };
     }
     if (st === "OUT" || row.is_ir) {
-      return { cls: "state-out", pillCls: "rose", pillTxt: row.is_ir ? "IR" : "OUT" };
+      return { cls: "state-out", pillCls: "rose", pillTxt: row.is_ir ? "IR" : "OUT", pillIcon: "" };
     }
     if (flyerSlot) {
-      return { cls: "state-flyer", pillCls: "amber", pillTxt: `SWAP ${flyerSlot}` };
+      return { cls: "state-flyer", pillCls: "amber", pillTxt: `SWAP ${flyerSlot}`, pillIcon: "" };
     }
     if (st === "PLAYED_OPEN") {
       const rec = String(row.recommendation || "").toUpperCase();
       if (side === "my" && rec.startsWith("LOCK")) {
-        return { cls: "state-lock-rec", pillCls: "emerald", pillTxt: "LOCK" };
+        return { cls: "state-lock-rec", pillCls: "lock-cta", pillTxt: "LOCK NOW", pillIcon: "cta" };
       }
       if (side === "my" && rec.startsWith("PASS")) {
-        return { cls: "state-pass-rec", pillCls: "amber", pillTxt: "PASS" };
+        return { cls: "state-pass-rec", pillCls: "amber", pillTxt: "PASS", pillIcon: "" };
       }
-      return { cls: "state-tonight", pillCls: "cyan", pillTxt: "OPEN" };
+      return { cls: "state-tonight", pillCls: "cyan", pillTxt: "OPEN", pillIcon: "" };
     }
     if (st === "WEEK_DONE") {
-      return { cls: "", pillCls: "", pillTxt: "DONE" };
+      return { cls: "", pillCls: "", pillTxt: "DONE", pillIcon: "" };
     }
     if (_playsOnDate(row, todayDate)) {
-      return { cls: "state-tonight", pillCls: "cyan", pillTxt: "TONIGHT" };
+      return { cls: "state-tonight", pillCls: "cyan", pillTxt: "TONIGHT", pillIcon: "" };
     }
     const rg = Number(row.rem_games || 0);
-    return { cls: "", pillCls: "", pillTxt: rg > 0 ? `${rg}G LEFT` : "IDLE" };
+    return { cls: "", pillCls: "", pillTxt: rg > 0 ? `${rg}G LEFT` : "IDLE", pillIcon: "" };
   }
 
   function _tileSubLine(row, todayDate) {
@@ -4146,14 +4221,16 @@
     const valTxt = showCur
       ? Number(row.current_score).toFixed(1)
       : (row.ev_total != null && Number(row.ev_total) > 0 ? Number(row.ev_total).toFixed(1) : "—");
-    const unitTxt = showCur ? "PTS" : (row.ev_total != null && Number(row.ev_total) > 0 ? "EV" : "");
+    const isLockedState = meta.cls === "state-locked";
+    const isLockRecState = meta.cls === "state-lock-rec";
+    const unitTxt = showCur ? (isLockedState ? "BANKED" : "PTS") : (row.ev_total != null && Number(row.ev_total) > 0 ? "EV" : "");
     const isIrRow = Boolean(row.is_ir || String(row.status || "").toUpperCase() === "OUT");
 
     if (isBench) {
       const portrait = renderPlayerPortrait(pid, row.player_name, row.team, { variant: "bench", eager: false });
       const metaRight = flyerSlot
         ? `<span class="ck-pill amber">SWAP ${escapeHtml(flyerSlot)}</span>`
-        : (row.locked ? `<span class="ck-pill emerald">LCK</span>` : (Number(row.rem_games || 0) > 0 && !isIrRow ? `<span>· ${Number(row.rem_games)}G</span>` : ""));
+        : (row.locked ? `<span class="ck-pill locked-seal">${_LOCK_ICON_SVG}LCK</span>` : (Number(row.rem_games || 0) > 0 && !isIrRow ? `<span>· ${Number(row.rem_games)}G</span>` : ""));
       return `
         <button type="button" class="ck-tile is-bench ${meta.cls}${isSelected ? " is-selected" : ""}" data-ck-pid="${escapeHtml(pid)}" data-ck-side="${escapeHtml(side)}" aria-pressed="${isSelected ? "true" : "false"}">
           ${portrait}
@@ -4173,11 +4250,17 @@
 
     const portrait = renderPlayerPortrait(pid, row.player_name, row.team, { variant: "starter", eager: true });
     const subLine = _tileSubLine(row, todayDate);
+    let pillInner = escapeHtml(meta.pillTxt);
+    if (meta.pillIcon === "lock") {
+      pillInner = `${_LOCK_ICON_SVG}<span>${escapeHtml(meta.pillTxt)}</span>`;
+    } else if (meta.pillIcon === "cta") {
+      pillInner = `<span class="ck-cta-arrow" aria-hidden="true">↑</span><span>LOCK<span class="ck-cta-now"> NOW</span></span>`;
+    }
     return `
       <button type="button" class="ck-tile is-starter ${meta.cls}${isSelected ? " is-selected" : ""}" data-ck-pid="${escapeHtml(pid)}" data-ck-side="${escapeHtml(side)}" aria-pressed="${isSelected ? "true" : "false"}">
         <div class="ck-starter-top">
           <span class="ck-slot-lbl mono">${escapeHtml(slotDisp)}</span>
-          <span class="ck-pill ${meta.pillCls}">${escapeHtml(meta.pillTxt)}</span>
+          <span class="ck-pill ${meta.pillCls}">${pillInner}</span>
         </div>
         <div class="ck-starter-body">
           ${portrait}
@@ -4185,8 +4268,8 @@
             <div class="ck-starter-name">${escapeHtml(shortInitialSurname(row.player_name))}</div>
             <div class="ck-starter-sub">${escapeHtml(subLine)}</div>
             <div class="ck-starter-score-row">
-              <span class="ck-starter-score${showCur ? "" : " is-ev"}">${escapeHtml(valTxt)}</span>
-              ${unitTxt ? `<span class="ck-score-unit">${unitTxt}</span>` : ""}
+              <span class="ck-starter-score${showCur ? "" : " is-ev"}${isLockRecState ? " is-lock-rec" : ""}">${escapeHtml(valTxt)}</span>
+              ${unitTxt ? `<span class="ck-score-unit${isLockedState ? " is-banked" : ""}">${unitTxt}</span>` : ""}
             </div>
           </div>
         </div>
@@ -5295,72 +5378,138 @@
     const simBannerHtml = isSimActive ? _renderSimWorkbenchBanner(simDelta, data) : "";
     const simCompareHtml = _renderSimCompareTray();
 
-    // Holistic Plans: slim 1-line tactical bar by default, expandable to full chip strip
+    // Holistic Plans: sleek tactical hero summary + zero-horizontal-scroll comparison deck
     const holisticPlans = Array.isArray(data.holistic_plans) ? data.holistic_plans : [];
     const holisticMeta = data.holistic_meta || {};
     if (state.gdActivePlanIdx >= holisticPlans.length) state.gdActivePlanIdx = 0;
+    const _planMeta = (cand) => {
+      const pid = String(cand.plan_id || "");
+      const nLk = Number(cand.n_locks || 0);
+      if (pid === "recommended" || cand.is_recommended) return { badge: "BEST WIN%", title: "Max Win%", tone: "emerald" };
+      if (pid === "next_best") return { badge: `LOCK ${nLk}`, title: `${nLk}-Lock Alternative`, tone: "cyan" };
+      if (pid === "safest") return { badge: "SAFEST FLOOR", title: "Protect Floor", tone: "teal" };
+      if (pid === "max_ev") return { badge: "MAX EV", title: "Highest Points", tone: "cyan" };
+      if (pid === "high_ceiling") return { badge: "HIGH CEILING", title: "Chase Upside", tone: "amber" };
+      if (pid === "pass_all" || nLk === 0) return { badge: "HOLD ALL", title: "Wait on Remaining", tone: "slate" };
+      const cleanLbl = String(cand.label || "Plan").replace(/^[\p{Extended_Pictographic}\uFE0F\u200D\s]+/u, "").trim();
+      return { badge: `${nLk} LOCK${nLk === 1 ? "" : "S"}`, title: cleanLbl || "Alternate Plan", tone: "slate" };
+    };
+    const _planLockChipsHtml = (cand, compact = false) => {
+      const locks = Array.isArray(cand.locks) ? cand.locks : [];
+      if (!locks.length) {
+        return `<span class="gd-plan-wait-note">Wait on all open games for upcoming matchups</span>`;
+      }
+      return locks.map((l) => `
+        <button type="button" class="gd-plan-lock-chip${compact ? " is-compact" : ""}" data-plan-inspect-pid="${escapeHtml(String(l.player_id || ""))}" title="Inspect ${escapeHtml(l.player_name)}">
+          <span class="gd-plc-slot mono">${escapeHtml(l.slot)}</span>
+          <span class="gd-plc-name">${escapeHtml(shortPlayerSurname(l.player_name))}</span>
+          <span class="gd-plc-pts mono">${Number(l.score).toFixed(1)}</span>
+        </button>`).join("");
+    };
+    const _planActionsHtml = (cand, idx) => {
+      if (Number(cand.n_locks || 0) <= 0) {
+        return `<span class="gd-plan-hold-pill">Baseline</span>`;
+      }
+      if (isSimMode) {
+        return `<button type="button" class="btn btn-xs btn-sim sim-plan-btn" data-plan-idx="${idx}">Sim (${cand.n_locks})</button>`;
+      }
+      return `
+        <button type="button" class="btn btn-xs gd-btn-lock apply-plan-btn" data-plan-idx="${idx}">Apply (${cand.n_locks})</button>
+        <button type="button" class="btn btn-xs btn-sim sim-plan-btn" data-plan-idx="${idx}">Sim</button>`;
+    };
     const renderPlanWrapHtml = () => {
       if (!holisticPlans.length) return "";
       if (state.gdActivePlanIdx >= holisticPlans.length) state.gdActivePlanIdx = 0;
       const pl = holisticPlans[state.gdActivePlanIdx];
       const pIdx = state.gdActivePlanIdx;
-      const lockNames = (pl.locks || []).map((l) => shortPlayerSurname(l.player_name));
-      const slimSummary = lockNames.length
-        ? lockNames.slice(0, 3).join(", ") + (lockNames.length > 3 ? ` +${lockNames.length - 3}` : "")
-        : "Wait on all";
-      const dNum = pl.win_prob_delta_pct != null ? Number(pl.win_prob_delta_pct) : null;
-      const dBadge = dNum != null
-        ? `<span class="badge ${dNum >= 0 ? "badge-emerald" : "badge-amber"} mono">${dNum >= 0 ? "+" : ""}${dNum.toFixed(1)}% Win%</span>`
-        : `<span class="badge badge-slate mono">EV ${Number(pl.ev).toFixed(1)}</span>`;
-      const slimActions = pl.n_locks > 0
-        ? (isSimMode
-          ? `<button type="button" class="btn btn-xs btn-sim sim-plan-btn" data-plan-idx="${pIdx}">Sim (${pl.n_locks})</button>`
-          : `<button type="button" class="btn btn-xs gd-btn-lock apply-plan-btn" data-plan-idx="${pIdx}">Apply (${pl.n_locks})</button>
-             <button type="button" class="btn btn-xs btn-sim sim-plan-btn" data-plan-idx="${pIdx}">Sim</button>`)
-        : `<span class="badge badge-slate">Wait</span>`;
-      const toggleBtn = `<button type="button" class="btn btn-xs btn-ghost" data-toggle-plans aria-expanded="${state.gdPlansExpanded ? "true" : "false"}">${state.gdPlansExpanded ? "Hide ▲" : `Plans (${holisticPlans.length}) ▾`}</button>`;
-      const lockPills = (pl.locks || []).length
-        ? pl.locks.map((l) => `<span class="plan-lock-pill"><span>${escapeHtml(l.player_name)}</span><span class="slot-tag">→ ${escapeHtml(l.slot)}</span><span class="muted">(${Number(l.score).toFixed(1)})</span></span>`).join("")
-        : `<span class="muted" style="font-size:12px;">No new open locks (wait on upcoming games)</span>`;
-      const openTxt = (pl.open_slots || []).length ? pl.open_slots.join(", ") : "None";
-      const planLabel = String(pl.label || "Best Plan");
-      const slimTitle = planLabel.startsWith("🏆") ? planLabel : `🏆 ${planLabel}`;
-      return `
-        <div class="gd-plan-wrap">
-          <div class="gd-plan-slim">
-            <div class="gd-plan-slim-info">
-              <span class="gd-plan-slim-title">${escapeHtml(slimTitle)}:</span>
-              <span class="gd-plan-slim-names">${escapeHtml(slimSummary)}</span>
-              ${dBadge}
+      const heroMeta = _planMeta(pl);
+      const heroWp = pl.win_prob != null ? `${(Number(pl.win_prob) * 100).toFixed(1)}%` : "—";
+      const heroDelta = pl.win_prob_delta_pct != null ? Number(pl.win_prob_delta_pct) : null;
+      const heroDeltaHtml = heroDelta != null
+        ? `<span class="gd-plan-delta ${heroDelta > 0 ? "is-pos" : heroDelta < 0 ? "is-neg" : "is-flat"} mono">${heroDelta >= 0 ? "+" : ""}${heroDelta.toFixed(1)}%</span>`
+        : `<span class="gd-plan-delta is-flat mono">EV ${Number(pl.ev).toFixed(1)}</span>`;
+      const chevronSvg = `<svg class="gd-plan-chev${state.gdPlansExpanded ? " is-open" : ""}" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>`;
+      const toggleBtn = `<button type="button" class="gd-plan-toggle" data-toggle-plans aria-expanded="${state.gdPlansExpanded ? "true" : "false"}">${state.gdPlansExpanded ? "Hide Plans" : `Compare ${holisticPlans.length}`}${chevronSvg}</button>`;
+
+      const allP10 = holisticPlans.map((c) => Number(c.p10)).filter(Number.isFinite);
+      const allP90 = holisticPlans.map((c) => Number(c.p90)).filter(Number.isFinite);
+      const scaleMin = allP10.length ? Math.min(...allP10) - 4 : 0;
+      const scaleMax = allP90.length ? Math.max(...allP90) + 4 : 100;
+      const span = Math.max(20, scaleMax - scaleMin);
+
+      const cardsHtml = holisticPlans.map((cand, idx) => {
+        const meta = _planMeta(cand);
+        const wpStr = cand.win_prob != null ? `${(Number(cand.win_prob) * 100).toFixed(1)}%` : "—";
+        const dNum = cand.win_prob_delta_pct != null ? Number(cand.win_prob_delta_pct) : null;
+        const dCls = dNum == null ? "is-flat" : (dNum > 0 ? "is-pos" : (dNum < 0 ? "is-neg" : "is-flat"));
+        const dTxt = dNum != null ? `${dNum >= 0 ? "+" : ""}${dNum.toFixed(1)}%` : "Baseline";
+        const p10 = Number(cand.p10);
+        const p90 = Number(cand.p90);
+        const ev = Number(cand.ev);
+        const leftPct = Math.max(0, Math.min(100, ((p10 - scaleMin) / span) * 100));
+        const rightPct = Math.max(leftPct + 2, Math.min(100, ((p90 - scaleMin) / span) * 100));
+        const evPct = Math.max(0, Math.min(100, ((ev - scaleMin) / span) * 100));
+        const openTxt = (cand.open_slots || []).length ? cand.open_slots.join(", ") : "None";
+        const lockCntTxt = Number(cand.n_locks || 0) === 0 ? "0 Locks" : `${cand.n_locks} Lock${cand.n_locks === 1 ? "" : "s"}`;
+        return `
+          <article class="gd-plan-card tone-${meta.tone}${cand.is_recommended ? " is-best" : ""}${idx === pIdx ? " is-active" : ""}">
+            <header class="gd-plan-card-head">
+              <div class="gd-plan-card-id">
+                <div class="gd-plan-card-badges">
+                  <span class="gd-plan-posture tone-${meta.tone}">${escapeHtml(meta.badge)}</span>
+                  <span class="gd-plan-lkcnt mono">${escapeHtml(lockCntTxt)}</span>
+                </div>
+                <div class="gd-plan-card-title">${escapeHtml(meta.title)}</div>
+              </div>
+              <div class="gd-plan-card-win">
+                <span class="gd-plan-card-wp mono">${wpStr}</span>
+                <span class="gd-plan-delta ${dCls} mono">${dTxt}</span>
+              </div>
+            </header>
+            <div class="gd-plan-range">
+              <div class="gd-plan-range-track" role="img" aria-label="Score range P10 ${p10.toFixed(0)} to P90 ${p90.toFixed(0)}, expected ${ev.toFixed(1)}">
+                <span class="gd-plan-range-fill tone-${meta.tone}" style="left:${leftPct.toFixed(1)}%;width:${(rightPct - leftPct).toFixed(1)}%;"></span>
+                <span class="gd-plan-range-ev tone-${meta.tone}" style="left:${evPct.toFixed(1)}%;"></span>
+              </div>
+              <div class="gd-plan-stat-row mono">
+                <span>EV <b>${ev.toFixed(1)}</b></span>
+                <span>P10–90 <b>${p10.toFixed(0)}–${p90.toFixed(0)}</b></span>
+                <span>SD <b>±${Number(cand.sd).toFixed(1)}</b></span>
+              </div>
             </div>
-            <div class="gd-plan-slim-actions">
-              ${slimActions}
-              ${toggleBtn}
+            <div class="gd-plan-chips">${_planLockChipsHtml(cand)}</div>
+            <footer class="gd-plan-card-foot">
+              <span class="gd-plan-open-note">Open: <span class="mono">${escapeHtml(openTxt)}</span></span>
+              <div class="gd-plan-card-actions">${_planActionsHtml(cand, idx)}</div>
+            </footer>
+          </article>`;
+      }).join("");
+
+      return `
+        <section class="gd-plan-wrap" aria-label="Suggested lock plans">
+          <div class="gd-plan-hero tone-${heroMeta.tone}">
+            <div class="gd-plan-hero-top">
+              <div class="gd-plan-hero-id">
+                <span class="gd-plan-eyebrow">SUGGESTED PLAN</span>
+                <span class="gd-plan-posture tone-${heroMeta.tone}">${escapeHtml(heroMeta.badge)}</span>
+                <span class="gd-plan-hero-title">${escapeHtml(heroMeta.title)}</span>
+              </div>
+              <div class="gd-plan-hero-metrics">
+                <span class="gd-plan-hero-wp mono">${heroWp}</span>
+                ${heroDeltaHtml}
+                ${toggleBtn}
+              </div>
+            </div>
+            <div class="gd-plan-hero-bottom">
+              <div class="gd-plan-chips">${_planLockChipsHtml(pl, true)}</div>
+              <div class="gd-plan-hero-actions">${_planActionsHtml(pl, pIdx)}</div>
             </div>
           </div>
           <div class="gd-plan-details-panel"${state.gdPlansExpanded ? "" : " hidden"}>
-            <div class="gd-plan-strip" role="group" aria-label="Holistic locking approaches">
-              ${holisticPlans.map((cand, idx) => {
-                const wpStr = cand.win_prob != null ? `${(cand.win_prob * 100).toFixed(1)}%` : "—";
-                const dStr = cand.win_prob_delta_pct != null ? ` ${cand.win_prob_delta_pct >= 0 ? "+" : ""}${cand.win_prob_delta_pct.toFixed(1)}%` : "";
-                return `<button type="button" class="gd-plan-chip${idx === pIdx ? " active" : ""}" data-select-plan-idx="${idx}" aria-pressed="${idx === pIdx ? "true" : "false"}">${escapeHtml(cand.label)} · <span class="mono">${wpStr}${dStr}</span></button>`;
-              }).join("")}
-            </div>
-            <div class="gd-plan-active-bar">
-              <div class="gd-plan-active-main">
-                <div class="gd-plan-active-meta">
-                  <span class="gd-plan-active-title">${escapeHtml(pl.label)}</span>
-                  <span class="mono gd-plan-stat">EV ${Number(pl.ev).toFixed(1)}</span>
-                  <span class="mono gd-plan-stat">P10–90 ${Number(pl.p10).toFixed(0)}–${Number(pl.p90).toFixed(0)}</span>
-                  <span class="mono gd-plan-stat">SD ${Number(pl.sd).toFixed(1)}</span>
-                  <span class="gd-plan-combos">${Number(holisticMeta.total_combos || 0)} plans checked</span>
-                </div>
-                <div class="plan-locks-list">${lockPills}</div>
-                <div class="gd-plan-open">Open slots: <span class="mono">${escapeHtml(openTxt)}</span>${pl.summary ? ` · ${escapeHtml(pl.summary)}` : ""}</div>
-              </div>
-            </div>
+            <div class="gd-plan-deck">${cardsHtml}</div>
+            <div class="gd-plan-deck-foot">Checked <b>${Number(holisticMeta.total_combos || 0)}</b> collision-free slot combinations · Deltas vs Wait on All</div>
           </div>
-        </div>`;
+        </section>`;
     };
     const plansHtml = renderPlanWrapHtml();
 
@@ -5914,6 +6063,8 @@
             state.gdPlansExpanded = !state.gdPlansExpanded;
             slots.forEach((s) => { s.innerHTML = renderPlanWrapHtml(); });
             bindPlanControls();
+            const focusToggle = slot.querySelector("[data-toggle-plans]");
+            if (focusToggle) focusToggle.focus();
           });
         }
         slot.querySelectorAll("[data-select-plan-idx]").forEach((btn) => {
@@ -5942,6 +6093,20 @@
             if (!hadExistingSimDiffs) runPendingSimulation();
           });
         });
+        slot.querySelectorAll("[data-plan-inspect-pid]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const pid = String(btn.dataset.planInspectPid || "");
+            const row = myCourtRowsAll.find((r) => String(r.player_id) === pid);
+            if (!row) return;
+            state.gdSelectedPid = pid;
+            state.gdSelectedSide = "my";
+            if (window.innerWidth >= 1080 && deskInsEl) {
+              _renderEditorialInspector(deskInsEl, data, row, "my", { isMobileSheet: false, onOpenPlan: openPlanFn });
+            } else {
+              _openPlayerSheet(data, row, "my", openPlanFn);
+            }
+          });
+        });
         if (IS_STATIC) {
           slot.querySelectorAll(".apply-plan-btn, .sim-plan-btn").forEach((el) => {
             el.disabled = true;
@@ -5949,53 +6114,6 @@
           });
         }
       });
-      return;
-      const toggleBtn = slot.querySelector("[data-toggle-plans]");
-      if (toggleBtn) {
-        toggleBtn.addEventListener("click", () => {
-          state.gdPlansExpanded = !state.gdPlansExpanded;
-          slot.innerHTML = renderPlanWrapHtml();
-          bindPlanControls();
-          const newToggle = slot.querySelector("[data-toggle-plans]");
-          if (newToggle) newToggle.focus();
-        });
-      }
-      slot.querySelectorAll("[data-select-plan-idx]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          state.gdActivePlanIdx = Number(btn.dataset.selectPlanIdx) || 0;
-          slot.innerHTML = renderPlanWrapHtml();
-          bindPlanControls();
-          const newBtn = slot.querySelector(`[data-select-plan-idx="${state.gdActivePlanIdx}"]`);
-          if (newBtn) newBtn.focus();
-        });
-      });
-      slot.querySelectorAll(".apply-plan-btn").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const pl = holisticPlans[Number(btn.dataset.planIdx)];
-          if (pl && Array.isArray(pl.locks)) stagePlanLocks(pl.locks, pl.label, false);
-        });
-      });
-      slot.querySelectorAll(".sim-plan-btn").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const pl = holisticPlans[Number(btn.dataset.planIdx)];
-          if (!pl || !Array.isArray(pl.locks)) return;
-          const hadExistingSimDiffs = Boolean(
-            state.lockMode === "simulate" &&
-            state.simDraft &&
-            draftHasDiffs(state.simDraft, state.simAppliedDraft || state.savedLockState)
-          );
-          stagePlanLocks(pl.locks, pl.label, true);
-          if (!hadExistingSimDiffs) {
-            runPendingSimulation();
-          }
-        });
-      });
-      if (IS_STATIC) {
-        slot.querySelectorAll(".apply-plan-btn, .sim-plan-btn").forEach((el) => {
-          el.disabled = true;
-          el.title = STATIC_LOCK_TIP;
-        });
-      }
     };
 
     const bindLedgerControls = () => {
@@ -6680,6 +6798,17 @@
     const data = await apiGet(`/api/league/matchups?${q}`, opts);
     state.cache[key] = data;
     renderMatchups(data);
+    if (data && data.cache_meta && data.cache_meta.needs_revalidate) {
+      _triggerBackgroundRevalidate(
+        { league_id: state.leagueId, week: state.week || null, user: state.user, slot_sims: state.simWorlds },
+        async () => {
+          delete state.cache[key];
+          if (state.activeTab === "league" && state.leagueSub === "matchups") {
+            await loadMatchups(true, { silent: true });
+          }
+        }
+      );
+    }
   }
 
   function renderTrajectoryBreakdown(containerId, traj) {
@@ -6740,10 +6869,15 @@
             otherHtml = `<div class="traj-other-row" title="${namesTip}"><span>All other players (${p.other_players.count})</span><span class="badge badge-slate">±${os.toFixed(1)}%</span></div>`;
           }
         }
+        const snapBadge = p.phase === "past"
+          ? (p.is_snapshot
+            ? `<span class="pc-snap-tag is-frozen" title="Frozen daily snapshot (${escapeHtml(p.recorded_at_utc || "saved")})">Frozen</span>`
+            : `<span class="pc-snap-tag is-est" title="Estimated retrospectively (no saved EOD snapshot yet)">Est.</span>`)
+          : "";
         return `
           <div class="glass-card" style="padding:10px 12px;min-width:190px;flex:1 1 200px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:4px;font-size:12px;">
-              <b>${escapeHtml(p.label)}</b>
+              <span style="display:inline-flex;align-items:center;gap:5px;"><b>${escapeHtml(p.label)}</b>${snapBadge}</span>
               <span style="white-space:nowrap;">${headRight}</span>
             </div>
             ${projRow}

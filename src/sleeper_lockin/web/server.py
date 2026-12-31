@@ -12,7 +12,9 @@ import re
 import sys
 import threading
 import time
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -53,6 +55,12 @@ from sleeper_lockin.engine.trades import compute_ros_valuations, default_ros_hea
 from sleeper_lockin.engine.waivers import rank_waiver_targets
 from sleeper_lockin.lock_store import FirestoreLockStateStore, LockStateStore
 from sleeper_lockin.model import LockInHybridModel
+from sleeper_lockin.snapshot_store import (
+    DailySnapshotStore,
+    FirestoreDailySnapshotStore,
+    PrecomputedCacheStore,
+    capture_trajectory_snapshots,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 PLOTLY_CDN_URL = "https://cdn.plot.ly/plotly-2.35.2.min.js"
@@ -60,11 +68,19 @@ PLOTLY_CDN_URL = "https://cdn.plot.ly/plotly-2.35.2.min.js"
 _CACHE_LOCK = threading.Lock()
 _CLOUD_COMPUTE_LOCK = threading.RLock()
 _CACHE_STORE: dict[tuple[Any, ...], tuple[float, Any]] = {}
+_CACHE_TIMESTAMPS: dict[tuple[Any, ...], tuple[float, str]] = {}
+_REVALIDATING_KEYS: set[tuple[Any, ...]] = set()
+_REVALIDATE_COOLDOWN_LOCK = threading.Lock()
+_REVALIDATE_COOLDOWN: dict[tuple[Any, ...], float] = {}
+_BOXSCORE_SYNC_LOCK = threading.Lock()
+_LAST_BOXSCORE_SYNC_MONO: float = -1e9
 _CACHE_PREFIX_LIMITS: dict[str, int] = {
     "model": 1,
     "logs": 1,
     "snapshot_bundle": 2,
     "matchup_obj": 2,
+    "matchup_resp": 3,
+    "bootstrap_resp": 4,
     "league_matchups": 2,
     "waivers": 2,
     "ros": 2,
@@ -78,6 +94,7 @@ _CACHE_PREFIX_LIMITS: dict[str, int] = {
 _HEAVY_CACHE_PREFIXES: frozenset[str] = frozenset(
     {
         "matchup_obj",
+        "matchup_resp",
         "league_matchups",
         "waivers",
         "ros",
@@ -92,6 +109,10 @@ _INFLIGHT_LOCKS: dict[tuple[Any, ...], threading.Lock] = {}
 _LIBC_HANDLE: Any = None
 _LOCK_STORE_GUARD = threading.Lock()
 _LOCK_STORES: dict[Path, LockStateStore] = {}
+_SNAPSHOT_STORE_GUARD = threading.Lock()
+_SNAPSHOT_STORES: dict[tuple[str, str, str], DailySnapshotStore] = {}
+_WARM_CACHE_GUARD = threading.Lock()
+_WARM_CACHE_STORES: dict[tuple[str, str, str], PrecomputedCacheStore] = {}
 _FS_CLIENT_LOCK = threading.Lock()
 _FS_CLIENTS: dict[tuple[str, str], Any] = {}
 _FS_WEEK_CACHE_LOCK = threading.Lock()
@@ -166,12 +187,91 @@ def _get_lock_store(
         return store
 
 
+def _get_snapshot_store(
+    cfg: SuiteConfig,
+    firebase_cfg: FirebaseRuntimeConfig | None = None,
+) -> DailySnapshotStore:
+    fb_cfg = firebase_cfg if firebase_cfg is not None else _CURRENT_FB_CFG.get()
+    use_fs = bool(fb_cfg is not None and fb_cfg.enabled and fb_cfg.project_id)
+    injected_client = _CURRENT_FS_CLIENT.get()
+    if use_fs and (injected_client is not None or not os.getenv("PYTEST_CURRENT_TEST")):
+        if injected_client is not None:
+            return FirestoreDailySnapshotStore(
+                project_id=fb_cfg.project_id,
+                database_id=fb_cfg.firestore_database_id,
+                seed_path=cfg.daily_snapshots_path.resolve(),
+                client=injected_client,
+                cache_ttl_sec=60.0,
+            )
+        key = (str(fb_cfg.project_id), str(fb_cfg.firestore_database_id or "(default)"), str(cfg.daily_snapshots_path.resolve()))
+        with _SNAPSHOT_STORE_GUARD:
+            store = _SNAPSHOT_STORES.get(key)
+            if store is None:
+                client = _get_firestore_client_singleton(fb_cfg.project_id, fb_cfg.firestore_database_id)
+                store = FirestoreDailySnapshotStore(
+                    project_id=fb_cfg.project_id,
+                    database_id=fb_cfg.firestore_database_id,
+                    seed_path=cfg.daily_snapshots_path.resolve(),
+                    client=client,
+                    cache_ttl_sec=60.0,
+                )
+                _SNAPSHOT_STORES[key] = store
+            return store
+    p = cfg.daily_snapshots_path.resolve()
+    key = ("local", "", str(p))
+    with _SNAPSHOT_STORE_GUARD:
+        store = _SNAPSHOT_STORES.get(key)
+        if store is None:
+            store = DailySnapshotStore(p)
+            _SNAPSHOT_STORES[key] = store
+        return store
+
+
+def _get_warm_cache_store(
+    cfg: SuiteConfig,
+    firebase_cfg: FirebaseRuntimeConfig | None = None,
+) -> PrecomputedCacheStore:
+    fb_cfg = firebase_cfg if firebase_cfg is not None else _CURRENT_FB_CFG.get()
+    use_fs = bool(fb_cfg is not None and fb_cfg.enabled and fb_cfg.project_id)
+    injected_client = _CURRENT_FS_CLIENT.get()
+    if use_fs and injected_client is not None:
+        return PrecomputedCacheStore(
+            cfg.warm_cache_path.resolve(),
+            project_id=fb_cfg.project_id,
+            database_id=fb_cfg.firestore_database_id,
+            client=injected_client,
+        )
+    if use_fs and not os.getenv("PYTEST_CURRENT_TEST"):
+        key = (str(fb_cfg.project_id), str(fb_cfg.firestore_database_id or "(default)"), str(cfg.warm_cache_path.resolve()))
+        with _WARM_CACHE_GUARD:
+            store = _WARM_CACHE_STORES.get(key)
+            if store is None:
+                client = _get_firestore_client_singleton(fb_cfg.project_id, fb_cfg.firestore_database_id)
+                store = PrecomputedCacheStore(
+                    cfg.warm_cache_path.resolve(),
+                    project_id=fb_cfg.project_id,
+                    database_id=fb_cfg.firestore_database_id,
+                    client=client,
+                )
+                _WARM_CACHE_STORES[key] = store
+            return store
+    p = cfg.warm_cache_path.resolve()
+    key = ("local", "", str(p))
+    with _WARM_CACHE_GUARD:
+        store = _WARM_CACHE_STORES.get(key)
+        if store is None:
+            store = PrecomputedCacheStore(p)
+            _WARM_CACHE_STORES[key] = store
+        return store
+
+
 def clear_caches() -> None:
     """Clear all server-side TTL caches (preserving loaded model singleton)."""
     with _CACHE_LOCK:
         for k in list(_CACHE_STORE.keys()):
             if k[0] != "model":
                 _CACHE_STORE.pop(k, None)
+                _CACHE_TIMESTAMPS.pop(k, None)
     with _FS_WEEK_CACHE_LOCK:
         _FS_WEEK_CACHE.clear()
     _trim_memory()
@@ -182,6 +282,7 @@ def _invalidate_prefix(prefix: str) -> None:
         for k in list(_CACHE_STORE.keys()):
             if k[0] == prefix:
                 _CACHE_STORE.pop(k, None)
+                _CACHE_TIMESTAMPS.pop(k, None)
 
 
 def _cached(key: tuple[Any, ...], ttl_sec: float, fn) -> Any:
@@ -224,18 +325,23 @@ def _cached(key: tuple[Any, ...], ttl_sec: float, fn) -> Any:
                         return hit2[1]
             val = fn()
             now_store = time.monotonic()
+            now_ep = time.time()
+            today_et = pd.Timestamp.now(tz="America/New_York").strftime("%Y-%m-%d")
             max_items = _CACHE_PREFIX_LIMITS.get(prefix, 4)
             with _CACHE_LOCK:
                 for k_old, (ts_old, _) in list(_CACHE_STORE.items()):
                     if k_old[0] == key[0] and (now_store - ts_old) >= ttl_sec:
                         _CACHE_STORE.pop(k_old, None)
+                        _CACHE_TIMESTAMPS.pop(k_old, None)
                         evicted = True
                 _CACHE_STORE.pop(key, None)
                 _CACHE_STORE[key] = (now_store, val)
+                _CACHE_TIMESTAMPS[key] = (now_ep, today_et)
                 same_prefix = [k_old for k_old in _CACHE_STORE if k_old[0] == key[0]]
                 while len(same_prefix) > max_items:
                     drop_k = same_prefix.pop(0)
                     _CACHE_STORE.pop(drop_k, None)
+                    _CACHE_TIMESTAMPS.pop(drop_k, None)
                     evicted = True
         finally:
             if lock_ctx is not None:
@@ -246,6 +352,186 @@ def _cached(key: tuple[Any, ...], ttl_sec: float, fn) -> Any:
     if evicted or prefix in _HEAVY_CACHE_PREFIXES:
         _trim_memory()
     return val
+
+
+def _format_utc_iso(epoch_ts: float) -> str:
+    return datetime.fromtimestamp(float(epoch_ts), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _cached_swr(
+    key: tuple[Any, ...],
+    fresh_ttl_sec: float,
+    stale_ttl_sec: float,
+    fn: Callable[[], Any],
+    *,
+    persistent_store: PrecomputedCacheStore | None = None,
+    persistent_id: str | None = None,
+    lock_fp: str = "",
+    allow_bg_thread: bool = True,
+) -> tuple[Any, dict[str, Any]]:
+    """Stale-while-revalidate cache backed by in-memory LRU and optional persistent warm cache."""
+    prefix = str(key[0]) if key else ""
+    now_mono = time.monotonic()
+    now_ep = time.time()
+    today_et = pd.Timestamp.now(tz="America/New_York").strftime("%Y-%m-%d")
+
+    def _store_mem(val_in: Any, ep_ts: float, date_et: str) -> None:
+        max_items = _CACHE_PREFIX_LIMITS.get(prefix, 4)
+        with _CACHE_LOCK:
+            _CACHE_STORE.pop(key, None)
+            _CACHE_STORE[key] = (now_mono - max(0.0, now_ep - ep_ts), val_in)
+            _CACHE_TIMESTAMPS[key] = (ep_ts, date_et)
+            same_prefix = [k_old for k_old in _CACHE_STORE if k_old[0] == key[0]]
+            while len(same_prefix) > max_items:
+                drop_k = same_prefix.pop(0)
+                _CACHE_STORE.pop(drop_k, None)
+                _CACHE_TIMESTAMPS.pop(drop_k, None)
+
+    def _spawn_bg_refresh() -> None:
+        if not allow_bg_thread or os.getenv("PYTEST_CURRENT_TEST"):
+            return
+        with _CACHE_LOCK:
+            if key in _REVALIDATING_KEYS:
+                return
+            _REVALIDATING_KEYS.add(key)
+
+        def _worker() -> None:
+            serialize = bool(os.getenv("K_SERVICE")) and prefix in _HEAVY_CACHE_PREFIXES
+            lock_ctx = _CLOUD_COMPUTE_LOCK if serialize else None
+            if lock_ctx is not None:
+                lock_ctx.acquire()
+            try:
+                fresh_val = fn()
+                fresh_ep = time.time()
+                fresh_et = pd.Timestamp.now(tz="America/New_York").strftime("%Y-%m-%d")
+                max_items = _CACHE_PREFIX_LIMITS.get(prefix, 4)
+                with _CACHE_LOCK:
+                    _CACHE_STORE.pop(key, None)
+                    _CACHE_STORE[key] = (time.monotonic(), fresh_val)
+                    _CACHE_TIMESTAMPS[key] = (fresh_ep, fresh_et)
+                    same_prefix = [k_old for k_old in _CACHE_STORE if k_old[0] == key[0]]
+                    while len(same_prefix) > max_items:
+                        drop_k = same_prefix.pop(0)
+                        _CACHE_STORE.pop(drop_k, None)
+                        _CACHE_TIMESTAMPS.pop(drop_k, None)
+                if persistent_store is not None and persistent_id and isinstance(fresh_val, dict):
+                    persistent_store.set(persistent_id, fresh_val, lock_fp=lock_fp, nba_date_et=fresh_et)
+            except Exception:
+                pass
+            finally:
+                if lock_ctx is not None:
+                    lock_ctx.release()
+                with _CACHE_LOCK:
+                    _REVALIDATING_KEYS.discard(key)
+
+        threading.Thread(target=_worker, daemon=True, name=f"swr-{prefix}").start()
+
+    with _CACHE_LOCK:
+        hit = _CACHE_STORE.get(key)
+        meta_ts = _CACHE_TIMESTAMPS.get(key)
+        if hit is not None:
+            _CACHE_STORE.pop(key)
+            _CACHE_STORE[key] = hit
+            ep_ts = meta_ts[0] if meta_ts else (now_ep - max(0.0, now_mono - hit[0]))
+            date_et = meta_ts[1] if meta_ts else today_et
+            age = max(0.0, now_ep - ep_ts)
+            if age < fresh_ttl_sec and date_et == today_et:
+                return hit[1], {
+                    "status": "fresh",
+                    "cached_at_utc": _format_utc_iso(ep_ts),
+                    "age_sec": round(age, 1),
+                    "needs_revalidate": False,
+                }
+            if age < stale_ttl_sec:
+                stale_val = hit[1]
+            else:
+                stale_val = None
+        else:
+            stale_val = None
+            ep_ts = now_ep
+            date_et = today_et
+
+    if stale_val is not None:
+        _spawn_bg_refresh()
+        return stale_val, {
+            "status": "stale_revalidating",
+            "cached_at_utc": _format_utc_iso(ep_ts),
+            "age_sec": round(max(0.0, now_ep - ep_ts), 1),
+            "needs_revalidate": True,
+        }
+
+    # Check persistent warm cache on cold memory miss
+    if persistent_store is not None and persistent_id:
+        persisted = persistent_store.get(
+            persistent_id,
+            expected_lock_fp=lock_fp,
+            max_age_sec=stale_ttl_sec,
+        )
+        if persisted is not None:
+            p_val = persisted["payload"]
+            p_ep = float(persisted.get("cached_at_epoch") or now_ep)
+            p_et = str(persisted.get("nba_date_et") or today_et)
+            p_age = max(0.0, now_ep - p_ep)
+            _store_mem(p_val, p_ep, p_et)
+            is_fresh = (p_age < fresh_ttl_sec) and (p_et == today_et)
+            if not is_fresh:
+                _spawn_bg_refresh()
+            return p_val, {
+                "status": "warm_fresh" if is_fresh else "stale_revalidating",
+                "cached_at_utc": str(persisted.get("cached_at_utc") or _format_utc_iso(p_ep)),
+                "age_sec": round(p_age, 1),
+                "needs_revalidate": not is_fresh,
+            }
+
+    val = _cached(key, fresh_ttl_sec, fn)
+    c_ep = time.time()
+    c_et = pd.Timestamp.now(tz="America/New_York").strftime("%Y-%m-%d")
+    if persistent_store is not None and persistent_id and isinstance(val, dict):
+        persistent_store.set(persistent_id, val, lock_fp=lock_fp, nba_date_et=c_et)
+    return val, {
+        "status": "computed",
+        "cached_at_utc": _format_utc_iso(c_ep),
+        "age_sec": 0.0,
+        "needs_revalidate": False,
+    }
+
+
+def _maybe_sync_recent_boxscores(cfg: SuiteConfig, force: bool = False) -> bool:
+    """Incrementally sync latest ESPN boxscores if local Parquet trails the latest completed NBA day."""
+    global _LAST_BOXSCORE_SYNC_MONO
+    if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("SLEEPER_DISABLE_AUTO_SYNC") == "1":
+        return False
+    now_mono = time.monotonic()
+    with _BOXSCORE_SYNC_LOCK:
+        if not force and (now_mono - _LAST_BOXSCORE_SYNC_MONO) < 1800.0:
+            return False
+        now_et = pd.Timestamp.now(tz="America/New_York")
+        latest_final_date = (now_et - pd.Timedelta(hours=3)).strftime("%Y-%m-%d")
+        needs_sync = bool(force)
+        if not needs_sync:
+            if not cfg.game_logs_26_27_path.exists():
+                needs_sync = True
+            else:
+                try:
+                    df_chk = pd.read_parquet(cfg.game_logs_26_27_path, columns=["game_date"])
+                    if len(df_chk) == 0:
+                        needs_sync = True
+                    else:
+                        max_dt = pd.to_datetime(df_chk["game_date"]).max().strftime("%Y-%m-%d")
+                        needs_sync = max_dt < latest_final_date
+                except Exception:
+                    needs_sync = True
+        if not needs_sync:
+            _LAST_BOXSCORE_SYNC_MONO = now_mono
+            return False
+        try:
+            run_fetch_data(cfg, include_prev_season=False)
+            _invalidate_prefix("logs")
+            _invalidate_prefix("snapshot_bundle")
+            _LAST_BOXSCORE_SYNC_MONO = time.monotonic()
+            return True
+        except Exception:
+            return False
 
 
 def _sanitize(obj: Any) -> Any:
@@ -675,6 +961,14 @@ class TradeEvaluateRequest(BaseModel):
     health_overrides: dict[str, float] = Field(default_factory=dict)
 
 
+class RevalidateRequest(BaseModel):
+    league_id: str | None = Field(default=None, max_length=64, pattern=_LEAGUE_ID_PATTERN)
+    week: int | None = Field(default=None, ge=1, le=30)
+    user: str | None = Field(default=None, max_length=64)
+    slot_sims: int | None = Field(default=None, ge=100, le=50000)
+    sync_boxscores: bool = False
+
+
 def _resolve_slot_sims(slot_sims: int | None) -> int:
     if slot_sims is None or not isinstance(slot_sims, (int, float, str)):
         return int(CANONICAL_SLOT_SIMS)
@@ -728,6 +1022,7 @@ def _compute_matchup_object(
     locked_scores: dict[str, float] | None = None,
     opp_locked_scores: dict[str, float] | None = None,
     slot_sims: int | None = None,
+    capture_snapshots: bool = False,
 ):
     eff_slot_sims = _resolve_slot_sims(slot_sims)
     snap, wk_sched, _, _, _, _ = _load_snapshot_bundles(cfg, week)
@@ -736,6 +1031,7 @@ def _compute_matchup_object(
     my_team = _resolve_team(snap, user or cfg.username)
     opp_team = snap.find_opponent(my_team.roster_id)
     store = _get_lock_store(cfg)
+    snap_store = _get_snapshot_store(cfg) if opp_team is not None else None
 
     my_locks = (
         dict(locked_overrides)
@@ -780,6 +1076,12 @@ def _compute_matchup_object(
         )
     )
 
+    saved_snaps = (
+        snap_store.get_matchup_snapshots(snap.league_id, snap.season, snap.week, my_team.roster_id, opp_team.roster_id)
+        if (snap_store is not None and opp_team is not None)
+        else None
+    )
+
     lock_fp = (
         tuple(sorted((str(k), bool(v)) for k, v in my_locks.items())),
         tuple(sorted((str(k), bool(v)) for k, v in opp_locks.items())),
@@ -807,8 +1109,35 @@ def _compute_matchup_object(
             n_sims=cfg.n_sims,
             seed=cfg.seed,
             slot_sims=eff_slot_sims,
+            saved_snapshots=saved_snaps,
         ),
     )
+    if capture_snapshots and snap_store is not None and opp_team is not None and matchup.get("win_trajectory"):
+        recorded = capture_trajectory_snapshots(
+            snap_store,
+            snap.league_id,
+            snap.season,
+            snap.week,
+            my_team.roster_id,
+            opp_team.roster_id,
+            matchup["win_trajectory"],
+            wk_sched,
+        )
+        if recorded > 0:
+            updated_snaps = snap_store.get_matchup_snapshots(
+                snap.league_id, snap.season, snap.week, my_team.roster_id, opp_team.roster_id
+            )
+            matchup = dict(matchup)
+            matchup["win_trajectory"] = compute_weekly_win_trajectory(
+                my_res=matchup["my"],
+                opp_res=matchup["opp"],
+                history_df=raw_df,
+                week_schedule_df=wk_sched,
+                scoring=snap.scoring_settings,
+                team_a_name=my_team.display_name,
+                team_b_name=opp_team.display_name,
+                saved_snapshots=updated_snaps,
+            )
     return snap, wk_sched, my_team, opp_team, matchup, my_locks, opp_locks, my_slots, opp_slots
 
 
@@ -951,7 +1280,22 @@ def create_app(
 ) -> FastAPI:
     from starlette.middleware.gzip import GZipMiddleware
 
-    app = FastAPI(title="Sleeper NBA Lock-In Pro Suite", version="0.6.0")
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        if os.getenv("K_SERVICE") and not os.getenv("PYTEST_CURRENT_TEST"):
+            def _warm_boot() -> None:
+                try:
+                    c = load_config()
+                    if c.model_path.exists():
+                        _load_model_cached(c)
+                    _load_logs_cached(c)
+                except Exception:
+                    pass
+
+            threading.Thread(target=_warm_boot, daemon=True, name="cloudrun-prewarm").start()
+        yield
+
+    app = FastAPI(title="Sleeper NBA Lock-In Pro Suite", version="0.6.0", lifespan=_lifespan)
     app.add_middleware(GZipMiddleware, minimum_size=1000)
 
     fb_cfg = firebase_config if firebase_config is not None else load_firebase_runtime_config(load_config().root_dir)
@@ -1158,74 +1502,89 @@ def create_app(
         user: str | None = Query(default=None),
     ):
         cfg = _get_cfg(league_id, user)
-        snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, week)
-        teams_sorted = sorted(
-            snap.teams.values(),
-            key=lambda t: (-t.wins, t.losses, -t.fpts, t.display_name),
-        )
-        teams_out = [
-            {
-                "roster_id": t.roster_id,
-                "display_name": t.display_name,
-                "wins": t.wins,
-                "losses": t.losses,
-                "points_for": round(float(t.fpts), 1),
-            }
-            for t in teams_sorted
-        ]
-        my_team = _resolve_team(snap, user or cfg.username)
-        opp_team = snap.find_opponent(my_team.roster_id)
-        live_wk = int(getattr(snap, "live_week", snap.week) or snap.week)
-        wk_start, wk_end = get_week_date_bounds(snap.season_start_date, snap.week)
-        max_week = max(24, int(snap.playoff_week_start) + 2, live_wk, int(snap.week))
-        weeks = []
-        for w in range(1, max_week + 1):
-            ws, we = get_week_date_bounds(snap.season_start_date, w)
-            weeks.append(
+        wk_key = week if week and week > 0 else None
+        user_key = str(user or cfg.username or "").strip().lower()
+
+        def _build_bootstrap() -> dict[str, Any]:
+            snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, week)
+            teams_sorted = sorted(
+                snap.teams.values(),
+                key=lambda t: (-t.wins, t.losses, -t.fpts, t.display_name),
+            )
+            teams_out = [
                 {
-                    "week": w,
-                    "start": ws,
-                    "end": we,
-                    "is_live": w == live_wk,
-                    "is_playoff": w >= snap.playoff_week_start,
+                    "roster_id": t.roster_id,
+                    "display_name": t.display_name,
+                    "wins": t.wins,
+                    "losses": t.losses,
+                    "points_for": round(float(t.fpts), 1),
+                }
+                for t in teams_sorted
+            ]
+            my_team = _resolve_team(snap, user or cfg.username)
+            opp_team = snap.find_opponent(my_team.roster_id)
+            live_wk = int(getattr(snap, "live_week", snap.week) or snap.week)
+            wk_start, wk_end = get_week_date_bounds(snap.season_start_date, snap.week)
+            max_week = max(24, int(snap.playoff_week_start) + 2, live_wk, int(snap.week))
+            weeks = []
+            for w in range(1, max_week + 1):
+                ws, we = get_week_date_bounds(snap.season_start_date, w)
+                weeks.append(
+                    {
+                        "week": w,
+                        "start": ws,
+                        "end": we,
+                        "is_live": w == live_wk,
+                        "is_playoff": w >= snap.playoff_week_start,
+                    }
+                )
+            return _sanitize(
+                {
+                    "league_id": snap.league_id,
+                    "league_name": snap.league_name,
+                    "season": snap.season,
+                    "week": snap.week,
+                    "live_week": live_wk,
+                    "week_start": wk_start,
+                    "week_end": wk_end,
+                    "is_live_week": snap.week == live_wk,
+                    "weeks": weeks,
+                    "num_teams": snap.num_teams,
+                    "playoff_week_start": snap.playoff_week_start,
+                    "playoff_teams": snap.playoff_teams,
+                    "teams": teams_out,
+                    "selected_user": my_team.display_name,
+                    "my_team": {
+                        "roster_id": my_team.roster_id,
+                        "display_name": my_team.display_name,
+                        "wins": my_team.wins,
+                        "losses": my_team.losses,
+                        "points_for": round(float(my_team.fpts), 1),
+                    },
+                    "opponent": {
+                        "roster_id": opp_team.roster_id,
+                        "display_name": opp_team.display_name,
+                        "wins": opp_team.wins,
+                        "losses": opp_team.losses,
+                        "points_for": round(float(opp_team.fpts), 1),
+                    }
+                    if opp_team
+                    else None,
+                    "model_ready": cfg.model_path.exists(),
+                    "sim_config": _sim_config_payload(cfg),
                 }
             )
-        return _sanitize(
-            {
-                "league_id": snap.league_id,
-                "league_name": snap.league_name,
-                "season": snap.season,
-                "week": snap.week,
-                "live_week": live_wk,
-                "week_start": wk_start,
-                "week_end": wk_end,
-                "is_live_week": snap.week == live_wk,
-                "weeks": weeks,
-                "num_teams": snap.num_teams,
-                "playoff_week_start": snap.playoff_week_start,
-                "playoff_teams": snap.playoff_teams,
-                "teams": teams_out,
-                "selected_user": my_team.display_name,
-                "my_team": {
-                    "roster_id": my_team.roster_id,
-                    "display_name": my_team.display_name,
-                    "wins": my_team.wins,
-                    "losses": my_team.losses,
-                    "points_for": round(float(my_team.fpts), 1),
-                },
-                "opponent": {
-                    "roster_id": opp_team.roster_id,
-                    "display_name": opp_team.display_name,
-                    "wins": opp_team.wins,
-                    "losses": opp_team.losses,
-                    "points_for": round(float(opp_team.fpts), 1),
-                }
-                if opp_team
-                else None,
-                "model_ready": cfg.model_path.exists(),
-                "sim_config": _sim_config_payload(cfg),
-            }
+
+        warm_store = _get_warm_cache_store(cfg)
+        payload, cache_meta = _cached_swr(
+            ("bootstrap_resp", cfg.league_id, wk_key, user_key, id(_load_snapshot_bundles)),
+            300.0,
+            86400.0,
+            _build_bootstrap,
+            persistent_store=None if os.getenv("PYTEST_CURRENT_TEST") else warm_store,
+            persistent_id=f"bootstrap__{cfg.league_id}_{wk_key or 'live'}_{user_key}",
         )
+        return {**payload, "cache_meta": cache_meta}
 
     @app.get("/api/locks")
     def api_locks_get(
@@ -1273,6 +1632,8 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
+        _invalidate_prefix("matchup_obj")
+        _invalidate_prefix("matchup_resp")
         _invalidate_prefix("league_matchups")
         _invalidate_prefix("waivers")
         _invalidate_prefix("guide")
@@ -1313,6 +1674,8 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
+        _invalidate_prefix("matchup_obj")
+        _invalidate_prefix("matchup_resp")
         _invalidate_prefix("league_matchups")
         _invalidate_prefix("waivers")
         _invalidate_prefix("guide")
@@ -1346,6 +1709,8 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         lock_entries_by_roster = store.get_week_lock_entries(snap.league_id, snap.season, snap.week)
+        _invalidate_prefix("matchup_obj")
+        _invalidate_prefix("matchup_resp")
         _invalidate_prefix("league_matchups")
         _invalidate_prefix("waivers")
         _invalidate_prefix("guide")
@@ -1359,21 +1724,33 @@ def create_app(
             }
         )
 
-    @app.post("/api/matchup")
-    def api_matchup(req: MatchupRequest):
-        cfg = _get_cfg(req.league_id, req.user)
-        snap, _, my_team, opp_team, matchup, my_locks_eff, opp_locks_eff, my_slots_eff, opp_slots_eff = _compute_matchup_object(
-            cfg,
-            req.week,
-            req.user,
-            req.locked_overrides,
-            req.opp_locked_overrides,
-            req.locked_slots,
-            req.opp_locked_slots,
-            req.locked_scores,
-            req.opp_locked_scores,
-            req.slot_sims,
+    def _matchup_lock_fp(store: LockStateStore, snap: Any, my_team: Any, opp_team: Any) -> str:
+        ml = store.get_roster_locks(snap.league_id, snap.season, snap.week, my_team.roster_id)
+        ol = store.get_roster_locks(snap.league_id, snap.season, snap.week, opp_team.roster_id) if opp_team else {}
+        ms = store.get_roster_locked_slots(snap.league_id, snap.season, snap.week, my_team.roster_id)
+        os_ = store.get_roster_locked_slots(snap.league_id, snap.season, snap.week, opp_team.roster_id) if opp_team else {}
+        msc = store.get_roster_locked_scores(snap.league_id, snap.season, snap.week, my_team.roster_id)
+        osc = store.get_roster_locked_scores(snap.league_id, snap.season, snap.week, opp_team.roster_id) if opp_team else {}
+        mlb = store.get_roster_locked_game_labels(snap.league_id, snap.season, snap.week, my_team.roster_id)
+        olb = store.get_roster_locked_game_labels(snap.league_id, snap.season, snap.week, opp_team.roster_id) if opp_team else {}
+        return json.dumps(
+            {"ml": ml, "ol": ol, "ms": ms, "os": os_, "msc": msc, "osc": osc, "mlb": mlb, "olb": olb},
+            sort_keys=True,
         )
+
+    def _build_matchup_response_dict(
+        *,
+        cfg: SuiteConfig,
+        snap: Any,
+        my_team: Any,
+        opp_team: Any,
+        matchup: dict[str, Any],
+        my_locks_eff: dict[str, bool],
+        opp_locks_eff: dict[str, bool],
+        my_slots_eff: dict[str, str],
+        opp_slots_eff: dict[str, str],
+        req: MatchupRequest,
+    ) -> dict[str, Any]:
         store = _get_lock_store(cfg)
         disk_my_locks = store.get_roster_locks(snap.league_id, snap.season, snap.week, my_team.roster_id)
         disk_opp_locks = (
@@ -1880,6 +2257,85 @@ def create_app(
             }
         )
 
+    @app.post("/api/matchup")
+    def api_matchup(req: MatchupRequest):
+        cfg = _get_cfg(req.league_id, req.user)
+        eff_slot_sims = _resolve_slot_sims(req.slot_sims)
+        is_baseline = (
+            not req.simulate
+            and req.locked_overrides is None
+            and req.opp_locked_overrides is None
+            and req.locked_slots is None
+            and req.opp_locked_slots is None
+            and req.locked_scores is None
+            and req.opp_locked_scores is None
+        )
+
+        def _compute_fresh_response() -> dict[str, Any]:
+            snap, _, my_team, opp_team, matchup, my_locks_eff, opp_locks_eff, my_slots_eff, opp_slots_eff = _compute_matchup_object(
+                cfg,
+                req.week,
+                req.user,
+                req.locked_overrides,
+                req.opp_locked_overrides,
+                req.locked_slots,
+                req.opp_locked_slots,
+                req.locked_scores,
+                req.opp_locked_scores,
+                req.slot_sims,
+                capture_snapshots=is_baseline,
+            )
+            return _build_matchup_response_dict(
+                cfg=cfg,
+                snap=snap,
+                my_team=my_team,
+                opp_team=opp_team,
+                matchup=matchup,
+                my_locks_eff=my_locks_eff,
+                opp_locks_eff=opp_locks_eff,
+                my_slots_eff=my_slots_eff,
+                opp_slots_eff=opp_slots_eff,
+                req=req,
+            )
+
+        if is_baseline:
+            snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, req.week)
+            my_team = _resolve_team(snap, req.user or cfg.username)
+            opp_team = snap.find_opponent(my_team.roster_id)
+            store = _get_lock_store(cfg)
+            disk_fp = _matchup_lock_fp(store, snap, my_team, opp_team)
+            warm_store = _get_warm_cache_store(cfg)
+            m_key = (
+                "matchup_resp",
+                snap.league_id,
+                snap.week,
+                my_team.roster_id,
+                opp_team.roster_id if opp_team else None,
+                eff_slot_sims,
+                disk_fp,
+            )
+            payload, cache_meta = _cached_swr(
+                m_key,
+                600.0,
+                86400.0,
+                _compute_fresh_response,
+                persistent_store=None if os.getenv("PYTEST_CURRENT_TEST") else warm_store,
+                persistent_id=f"matchup__{cfg.league_id}_{req.week or 'live'}_{my_team.roster_id}_{eff_slot_sims}",
+                lock_fp=disk_fp,
+            )
+            return {**payload, "cache_meta": cache_meta}
+
+        payload = _compute_fresh_response()
+        return {
+            **payload,
+            "cache_meta": {
+                "status": "simulated" if req.simulate else "computed",
+                "cached_at_utc": _format_utc_iso(time.time()),
+                "age_sec": 0.0,
+                "needs_revalidate": False,
+            },
+        }
+
     @app.get("/api/league/matchups")
     def api_league_matchups(
         league_id: str | None = Query(default=None),
@@ -2048,6 +2504,8 @@ def create_app(
                     wp_lo = float(mu["win_prob_low_a"])
                     wp_hi = float(mu["win_prob_high_a"])
                     m_mean = float(mu["margin_mean"])
+                snap_store = _get_snapshot_store(cfg)
+                saved_snaps = snap_store.get_matchup_snapshots(snap.league_id, snap.season, snap.week, ta, tb)
                 traj = compute_weekly_win_trajectory(
                     my_res=lw["teams"][ta],
                     opp_res=lw["teams"][tb],
@@ -2056,6 +2514,17 @@ def create_app(
                     scoring=snap.scoring_settings,
                     team_a_name=snap.teams[ta].display_name,
                     team_b_name=snap.teams[tb].display_name,
+                    saved_snapshots=saved_snaps,
+                )
+                capture_trajectory_snapshots(
+                    snap_store,
+                    snap.league_id,
+                    snap.season,
+                    snap.week,
+                    ta,
+                    tb,
+                    traj,
+                    wk_sched,
                 )
                 matchups_out.append(
                     {
@@ -2108,11 +2577,17 @@ def create_app(
                 }
             )
 
-        return _cached(
+        warm_store = _get_warm_cache_store(cfg)
+        payload, cache_meta = _cached_swr(
             ("league_matchups", snap.league_id, snap.week, my_team.roster_id, eff_slot_sims, lock_fp),
             600.0,
+            86400.0,
             _build_payload,
+            persistent_store=None if os.getenv("PYTEST_CURRENT_TEST") else warm_store,
+            persistent_id=f"league_matchups__{snap.league_id}_{snap.week}_{my_team.roster_id}_{eff_slot_sims}",
+            lock_fp=lock_fp,
         )
+        return {**payload, "cache_meta": cache_meta}
 
     @app.post("/api/guide")
     def api_guide(req: MatchupRequest):
@@ -2507,6 +2982,110 @@ def create_app(
         clear_caches()
         return _sanitize({"status": "ok", "counts": counts})
 
+    @app.post("/api/cache/revalidate")
+    def api_cache_revalidate(req: RevalidateRequest):
+        cfg = _get_cfg(req.league_id, req.user)
+        eff_slot_sims = _resolve_slot_sims(req.slot_sims)
+        cd_key = (
+            str(cfg.league_id),
+            req.week if (req.week and req.week > 0) else None,
+            str(req.user or cfg.username or "").strip().lower(),
+            eff_slot_sims,
+            bool(req.sync_boxscores),
+        )
+        now_mono = time.monotonic()
+        with _REVALIDATE_COOLDOWN_LOCK:
+            last_ts = _REVALIDATE_COOLDOWN.get(cd_key, -1e9)
+            if (now_mono - last_ts) < 45.0:
+                return _sanitize(
+                    {
+                        "status": "cooldown",
+                        "refreshed": False,
+                        "synced_boxscores": False,
+                    }
+                )
+            _REVALIDATE_COOLDOWN[cd_key] = now_mono
+
+        lock_ctx = _CLOUD_COMPUTE_LOCK if os.getenv("K_SERVICE") else None
+        if lock_ctx is not None:
+            lock_ctx.acquire()
+        try:
+            synced = _maybe_sync_recent_boxscores(cfg, force=bool(req.sync_boxscores))
+            _invalidate_prefix("snapshot_bundle")
+            _invalidate_prefix("matchup_obj")
+            _invalidate_prefix("matchup_resp")
+            _invalidate_prefix("league_matchups")
+            _invalidate_prefix("bootstrap_resp")
+
+            snap, _, my_team, opp_team, matchup, my_locks_eff, opp_locks_eff, my_slots_eff, opp_slots_eff = _compute_matchup_object(
+                cfg,
+                req.week,
+                req.user,
+                slot_sims=eff_slot_sims,
+                capture_snapshots=True,
+            )
+            now_ep = time.time()
+            now_iso = _format_utc_iso(now_ep)
+            today_et = pd.Timestamp.now(tz="America/New_York").strftime("%Y-%m-%d")
+
+            # Warm baseline matchup response cache directly via handler helper
+            warm_store = _get_warm_cache_store(cfg)
+            base_resp = _build_matchup_response_dict(
+                cfg=cfg,
+                snap=snap,
+                my_team=my_team,
+                opp_team=opp_team,
+                matchup=matchup,
+                my_locks_eff=my_locks_eff,
+                opp_locks_eff=opp_locks_eff,
+                my_slots_eff=my_slots_eff,
+                opp_slots_eff=opp_slots_eff,
+                req=MatchupRequest(
+                    league_id=cfg.league_id,
+                    week=req.week,
+                    user=req.user,
+                    slot_sims=eff_slot_sims,
+                ),
+            )
+            store = _get_lock_store(cfg)
+            disk_fp = _matchup_lock_fp(store, snap, my_team, opp_team)
+            m_key = ("matchup_resp", snap.league_id, snap.week, my_team.roster_id, opp_team.roster_id if opp_team else None, eff_slot_sims, disk_fp)
+            with _CACHE_LOCK:
+                _CACHE_STORE[m_key] = (time.monotonic(), base_resp)
+                _CACHE_TIMESTAMPS[m_key] = (now_ep, today_et)
+            warm_store.set(
+                f"matchup__{cfg.league_id}_{req.week or 'live'}_{my_team.roster_id}_{eff_slot_sims}",
+                base_resp,
+                lock_fp=disk_fp,
+                nba_date_et=today_et,
+            )
+
+            # When sync_boxscores=True (e.g. post-slate morning cron), also warm league matchups & capture ALL pairs
+            if req.sync_boxscores:
+                try:
+                    api_league_matchups(
+                        league_id=cfg.league_id,
+                        week=req.week,
+                        user=req.user,
+                        slot_sims=eff_slot_sims,
+                    )
+                except Exception:
+                    pass
+
+            return _sanitize(
+                {
+                    "status": "ok",
+                    "refreshed": True,
+                    "synced_boxscores": bool(synced),
+                    "cached_at_utc": now_iso,
+                    "week": snap.week,
+                    "snapshot_days": (matchup.get("win_trajectory") or {}).get("snapshot_days", 0),
+                }
+            )
+        finally:
+            if lock_ctx is not None:
+                lock_ctx.release()
+
     app.state.handlers = {
         "bootstrap": bootstrap,
         "matchup": api_matchup,
@@ -2518,6 +3097,7 @@ def create_app(
         "history": api_history,
         "draft": api_draft,
         "backtest": api_backtest_get,
+        "cache_revalidate": api_cache_revalidate,
     }
     return app
 

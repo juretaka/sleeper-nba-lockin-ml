@@ -782,6 +782,7 @@ def test_core_imports_without_web_frameworks():
         "sys.meta_path.insert(0, Blocker())\n"
         "import sleeper_lockin\n"
         "import sleeper_lockin.cli\n"
+        "import sleeper_lockin.snapshot_store\n"
         "import sleeper_lockin.model\n"
         "import sleeper_lockin.brief\n"
         "import sleeper_lockin.engine.lockin_dp\n"
@@ -3594,4 +3595,288 @@ def test_same_day_lag_preserves_earlier_locks_on_game_day_and_week_end():
     )
     assert p_2g_mid.status == "PLAYED_OPEN"
     assert p_2g_mid.sleeper_score == 36.0
+
+
+def test_daily_snapshot_store_immutability_and_orientation(tmp_path):
+    from sleeper_lockin.snapshot_store import DailySnapshotStore, capture_trajectory_snapshots
+
+    store = DailySnapshotStore(tmp_path / "daily_snapshots.json")
+
+    # Start frozen persists and refuses overwrite without force
+    assert store.record_day_snapshot(
+        "L1", "2026", 11, 2, 5, "start",
+        {
+            "label": "Start",
+            "phase": "start",
+            "win_prob": 0.62,
+            "remaining_sd": 26.0,
+            "proj_a": 240.0,
+            "proj_b": 230.0,
+            "proj_margin": 10.0,
+            "snapshot_kind": "start_frozen",
+        },
+    ) is True
+    assert store.record_day_snapshot(
+        "L1", "2026", 11, 2, 5, "start",
+        {"label": "Start", "phase": "start", "win_prob": 0.91, "snapshot_kind": "start_frozen"},
+    ) is False
+
+    # Backfill can be upgraded by eod_frozen, then eod_frozen refuses downgrade or overwrite
+    assert store.record_day_snapshot(
+        "L1", "2026", 11, 2, 5, "2026-12-28",
+        {
+            "label": "Mon 12/28",
+            "phase": "past",
+            "win_prob": 0.68,
+            "remaining_sd": 22.0,
+            "proj_a": 245.0,
+            "proj_b": 231.0,
+            "proj_margin": 14.0,
+            "day_pts_a": 5.0,
+            "day_pts_b": 1.0,
+            "contributors": [{"player_name": "Star A", "sign": 1.0, "win_pct_delta": 6.0}],
+            "highlight": {"player_name": "Star A", "sign": 1.0, "win_pct_delta": 6.0},
+            "other_players": {"count": 1, "names": ["Role"], "win_pct_delta": -0.5},
+            "snapshot_kind": "backfill_frozen",
+        },
+    ) is True
+    assert store.record_day_snapshot(
+        "L1", "2026", 11, 2, 5, "2026-12-28",
+        {
+            "label": "Mon 12/28",
+            "phase": "past",
+            "win_prob": 0.71,
+            "remaining_sd": 21.0,
+            "proj_a": 248.0,
+            "proj_b": 230.0,
+            "proj_margin": 18.0,
+            "day_pts_a": 8.0,
+            "day_pts_b": 0.0,
+            "contributors": [{"player_name": "Star A", "sign": 1.0, "win_pct_delta": 9.0}],
+            "highlight": {"player_name": "Star A", "sign": 1.0, "win_pct_delta": 9.0},
+            "other_players": {"count": 1, "names": ["Role"], "win_pct_delta": -1.0},
+            "snapshot_kind": "eod_frozen",
+        },
+    ) is True
+    assert store.record_day_snapshot(
+        "L1", "2026", 11, 2, 5, "2026-12-28",
+        {"label": "Mon 12/28", "phase": "past", "win_prob": 0.50, "snapshot_kind": "backfill_frozen"},
+    ) is False
+    assert store.record_day_snapshot(
+        "L1", "2026", 11, 2, 5, "2026-12-28",
+        {"label": "Mon 12/28", "phase": "past", "win_prob": 0.55, "snapshot_kind": "eod_frozen"},
+    ) is False
+
+    # Reading from flipped perspective (5 vs 2) mirrors probabilities, scores, and deltas
+    flipped = store.get_matchup_snapshots("L1", "2026", 11, 5, 2)
+    assert flipped["start"]["win_prob"] == 0.38
+    assert flipped["start"]["proj_a"] == 230.0
+    assert flipped["start"]["proj_b"] == 240.0
+    assert flipped["start"]["proj_margin"] == -10.0
+
+    mon_f = flipped["2026-12-28"]
+    assert mon_f["win_prob"] == 0.29
+    assert mon_f["snapshot_kind"] == "eod_frozen"
+    assert mon_f["day_pts_a"] == 0.0 and mon_f["day_pts_b"] == 8.0
+    assert mon_f["contributors"][0]["sign"] == -1.0
+    assert mon_f["contributors"][0]["win_pct_delta"] == -9.0
+    assert mon_f["other_players"]["win_pct_delta"] == 1.0
+
+    # capture_trajectory_snapshots captures true EOD state from `now` when latest past day <= cutoff
+    traj_sample = {
+        "points": [
+            {"key": "start", "label": "Start", "phase": "start", "win_prob": 0.52, "remaining_sd": 25.0, "proj_a": 230.0, "proj_b": 228.0, "proj_margin": 2.0, "is_snapshot": False},
+            {"key": "2026-12-29", "label": "Tue 12/29", "phase": "past", "win_prob": 0.60, "remaining_sd": 20.0, "proj_a": 235.0, "proj_b": 226.0, "proj_margin": 9.0, "day_pts_a": 5.0, "day_pts_b": -2.0, "contributors": [], "is_snapshot": False},
+            {"key": "now", "label": "Now", "phase": "now", "win_prob": 0.64, "remaining_sd": 18.0, "proj_a": 238.0, "proj_b": 225.0, "proj_margin": 13.0, "is_snapshot": False},
+        ]
+    }
+    now_et = pd.Timestamp("2026-12-30 10:00:00", tz="America/New_York")
+    rec_cnt = capture_trajectory_snapshots(store, "L1", "2026", 11, 2, 5, traj_sample, now_et=now_et)
+    assert rec_cnt == 1  # start already frozen; Tue 12/29 captured as eod_frozen
+    snaps = store.get_matchup_snapshots("L1", "2026", 11, 2, 5)
+    assert snaps["2026-12-29"]["snapshot_kind"] == "eod_frozen"
+    assert snaps["2026-12-29"]["win_prob"] == 0.64
+    assert snaps["2026-12-29"]["proj_a"] == 238.0
+
+
+def test_trajectory_snapshot_overlay_and_variance_stability():
+    import pytest
+    from sleeper_lockin.engine.lockin_dp import compute_weekly_win_trajectory
+
+    def _mk_plan(pid, name, slot, status, score, played, rem, draws):
+        return PlayerWeekPlan(
+            player_id=pid,
+            player_name=name,
+            player_key=name.lower(),
+            team="BOS",
+            positions=("PG",),
+            injury_status=None,
+            slot=slot,
+            status=status,
+            sleeper_score=score,
+            played_games=played,
+            remaining_games=rem,
+            ev_total=float(np.mean(draws)),
+            ev_cutoff_next=None,
+            win_opt_cutoff=None,
+            p_win_lock=None,
+            p_win_pass=None,
+            win_prob_delta=None,
+            recommendation="LOCKED" if status == "LOCKED_USER" else "PASS",
+            draws=np.asarray(draws, dtype=float),
+        )
+
+    rng = np.random.default_rng(7)
+    wk_sched = pd.DataFrame([
+        {"game_date": pd.Timestamp("2026-12-28")},
+        {"game_date": pd.Timestamp("2026-12-29")},
+        {"game_date": pd.Timestamp("2026-12-31")},
+    ])
+    hist_df = pd.DataFrame([
+        {"game_date": pd.Timestamp("2026-12-20"), "player_key": "p1", "pts": 20, "reb": 5, "ast": 5, "stl": 0, "blk": 0, "fg3m": 0, "tov": 0},
+        {"game_date": pd.Timestamp("2026-12-20"), "player_key": "o1", "pts": 20, "reb": 5, "ast": 5, "stl": 0, "blk": 0, "fg3m": 0, "tov": 0},
+    ])
+    scoring = {"pts": 1.0, "reb": 0.0, "ast": 0.0, "stl": 0.0, "blk": 0.0, "to": 0.0, "tpm": 0.0}
+
+    # Same current margin (+8 pts), early week (sd_now=20) vs late week (sd_now=2)
+    my_wide = {"p1": _mk_plan("p1", "P1", "PG", "PLAYED_OPEN", 28.0, [{"date": "2026-12-28", "fpts": 28.0}], [{"date": "2026-12-31", "mu": 28.0, "down_sd": 8.0, "up_sd": 8.0}], 108.0 + rng.normal(0, 14.0, 2000))}
+    opp_wide = {"o1": _mk_plan("o1", "O1", "PG", "UPCOMING", 0.0, [{"date": "2026-12-28", "fpts": 20.0}], [{"date": "2026-12-31", "mu": 20.0, "down_sd": 8.0, "up_sd": 8.0}], 100.0 + rng.normal(0, 14.0, 2000))}
+
+    my_tight = {"p1": _mk_plan("p1", "P1", "PG", "LOCKED_USER", 28.0, [{"date": "2026-12-28", "fpts": 28.0}], [], 108.0 + rng.normal(0, 1.4, 2000))}
+    opp_tight = {"o1": _mk_plan("o1", "O1", "PG", "LOCKED_USER", 20.0, [{"date": "2026-12-28", "fpts": 20.0}], [], 100.0 + rng.normal(0, 1.4, 2000))}
+
+    traj_wide = compute_weekly_win_trajectory({"total_draws": my_wide["p1"].draws, "plans": my_wide}, {"total_draws": opp_wide["o1"].draws, "plans": opp_wide}, hist_df, wk_sched, scoring)
+    traj_tight = compute_weekly_win_trajectory({"total_draws": my_tight["p1"].draws, "plans": my_tight}, {"total_draws": opp_tight["o1"].draws, "plans": opp_tight}, hist_df, wk_sched, scoring)
+
+    start_tight = next(p for p in traj_tight["points"] if p["key"] == "start")
+    # Without snapshots, variance-consistent fallback keeps start Win% reasonable (NOT collapsing to 99%/1%)
+    assert 0.25 < start_tight["win_prob"] < 0.75
+    assert start_tight["is_snapshot"] is False
+    assert start_tight["snapshot_kind"] == "estimated"
+
+    # With frozen snapshots, exact historical values are returned and deltas reconcile
+    saved = {
+        "start": {"win_prob": 0.54, "remaining_sd": 26.0, "proj_a": 100.0, "proj_b": 99.0, "proj_margin": 1.0, "snapshot_kind": "start_frozen", "recorded_at_utc": "2026-12-28T11:00:00Z"},
+        "2026-12-28": {"win_prob": 0.72, "remaining_sd": 19.0, "proj_a": 108.0, "proj_b": 100.0, "proj_margin": 8.0, "snapshot_kind": "eod_frozen", "recorded_at_utc": "2026-12-29T11:00:00Z"},
+    }
+    traj_frozen = compute_weekly_win_trajectory(
+        {"total_draws": my_tight["p1"].draws, "plans": my_tight},
+        {"total_draws": opp_tight["o1"].draws, "plans": opp_tight},
+        hist_df, wk_sched, scoring,
+        saved_snapshots=saved,
+    )
+    by_k = {p["key"]: p for p in traj_frozen["points"]}
+    assert traj_frozen["snapshot_days"] == 2
+    assert by_k["start"]["win_prob"] == 0.54
+    assert by_k["start"]["is_snapshot"] is True
+    assert by_k["2026-12-28"]["win_prob"] == 0.72
+    assert by_k["2026-12-28"]["is_snapshot"] is True
+    assert by_k["2026-12-28"]["day_delta_pct"] == pytest.approx(18.0, abs=0.1)
+    assert by_k["now"]["day_delta_pct"] == pytest.approx((by_k["now"]["win_prob"] - 0.72) * 100.0, abs=0.1)
+    assert traj_wide["current_win_prob"] != traj_tight["current_win_prob"]
+
+
+def test_swr_cache_and_revalidate_endpoint(monkeypatch, tmp_path):
+    import time
+    from fastapi.testclient import TestClient
+    from sleeper_lockin.snapshot_store import PrecomputedCacheStore
+    from sleeper_lockin.web import server as srv
+
+    srv.clear_caches()
+    with srv._REVALIDATE_COOLDOWN_LOCK:
+        srv._REVALIDATE_COOLDOWN.clear()
+
+    # 1. Persistent warm cache hydration + stale_revalidating detection
+    pstore = PrecomputedCacheStore(tmp_path / "warm_cache.json")
+    pstore.set("unit_swr_item", {"v": 1}, lock_fp="fp1")
+    val_fresh, meta_fresh = srv._cached_swr(
+        ("matchup_resp", "unit_swr_fresh"),
+        300.0,
+        86400.0,
+        lambda: {"v": 2},
+        persistent_store=pstore,
+        persistent_id="unit_swr_item",
+        lock_fp="fp1",
+        allow_bg_thread=False,
+    )
+    assert val_fresh == {"v": 1}
+    assert meta_fresh["status"] == "warm_fresh"
+    assert meta_fresh["needs_revalidate"] is False
+
+    # Expire fresh TTL in memory while staying inside stale TTL
+    mem_k = ("matchup_resp", "unit_swr_stale")
+    with srv._CACHE_LOCK:
+        srv._CACHE_STORE[mem_k] = (time.monotonic() - 1000.0, {"v": 10})
+        srv._CACHE_TIMESTAMPS[mem_k] = (time.time() - 1000.0, pd.Timestamp.now(tz="America/New_York").strftime("%Y-%m-%d"))
+    val_stale, meta_stale = srv._cached_swr(
+        mem_k,
+        60.0,
+        86400.0,
+        lambda: {"v": 99},
+        allow_bg_thread=False,
+    )
+    assert val_stale == {"v": 10}
+    assert meta_stale["status"] == "stale_revalidating"
+    assert meta_stale["needs_revalidate"] is True
+
+    # 2. POST /api/cache/revalidate refreshes and honors cooldown
+    class _FakeTeam:
+        def __init__(self, rid, name):
+            self.roster_id = rid
+            self.display_name = name
+            self.wins = 1
+            self.losses = 0
+            self.fpts = 100.0
+            self.players = []
+            self.starters = []
+            self.reserve = []
+            self.players_points = {}
+
+    class _FakeSnap:
+        league_id = "L99"
+        league_name = "Test"
+        season = "2026"
+        week = 11
+        live_week = 11
+        season_start_date = "2026-10-20"
+        playoff_week_start = 22
+        playoff_teams = 6
+        num_teams = 2
+        roster_positions = ["PG", "BN"]
+        scoring_settings = {"pts": 1.0}
+        teams = {1: _FakeTeam(1, "me"), 2: _FakeTeam(2, "opp")}
+        players_db = {}
+
+        def find_opponent(self, rid):
+            return self.teams[2] if rid == 1 else self.teams[1]
+
+    fake_snap = _FakeSnap()
+    fake_matchup = {
+        "my": {"mean": 100.0, "sd": 10.0, "p10": 85.0, "p90": 115.0, "total_draws": np.full(10, 100.0), "starter_ids": [], "bench_ids": [], "plans": {}, "open_pass_draws": {}, "open_pass_ev": {}},
+        "opp": {"mean": 95.0, "sd": 10.0, "p10": 80.0, "p90": 110.0, "total_draws": np.full(10, 95.0), "starter_ids": [], "bench_ids": [], "plans": {}, "open_pass_draws": {}, "open_pass_ev": {}},
+        "win_prob": 0.65,
+        "win_prob_low": 0.58,
+        "win_prob_high": 0.72,
+        "margin_mean": 5.0,
+        "margin_sd": 14.1,
+        "decisions": [],
+        "holistic_plans": [],
+        "holistic_meta": {},
+        "win_trajectory": {"snapshot_days": 1, "points": []},
+    }
+    monkeypatch.setattr(srv, "_load_snapshot_bundles", lambda cfg, wk: (fake_snap, pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), "2027-03-01", "2027-03-21"))
+    monkeypatch.setattr(srv, "_compute_matchup_object", lambda *a, **kw: (fake_snap, pd.DataFrame(), fake_snap.teams[1], fake_snap.teams[2], fake_matchup, {}, {}, {}, {}))
+    monkeypatch.setattr(srv, "_get_warm_cache_store", lambda cfg, firebase_cfg=None: pstore)
+
+    client = TestClient(srv.create_app(firebase_config=srv.FirebaseRuntimeConfig(enabled=False)))
+    r1 = client.post("/api/cache/revalidate", json={"league_id": "L99", "week": 11, "user": "me"})
+    assert r1.status_code == 200
+    b1 = r1.json()
+    assert b1["status"] == "ok" and b1["refreshed"] is True and b1["week"] == 11
+
+    r2 = client.post("/api/cache/revalidate", json={"league_id": "L99", "week": 11, "user": "me"})
+    assert r2.status_code == 200
+    b2 = r2.json()
+    assert b2["status"] == "cooldown" and b2["refreshed"] is False
+
 

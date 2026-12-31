@@ -2,6 +2,7 @@ name: Daily Lock-In Update
 
 on:
   schedule:
+    - cron: "0 11 * * *"
     - cron: "0 16 * * *"
     - cron: "0 23 * * *"
   workflow_dispatch:
@@ -39,8 +40,10 @@ jobs:
         run: |
           if [ -n "${{ github.event.inputs.week }}" ]; then
             python -m sleeper_lockin run-daily --week "${{ github.event.inputs.week }}"
+            python -m sleeper_lockin snapshot-day --week "${{ github.event.inputs.week }}" --no-sync
           else
             python -m sleeper_lockin run-daily
+            python -m sleeper_lockin snapshot-day --no-sync
           fi
           python -m sleeper_lockin draft-report
           python -m sleeper_lockin manager-history
@@ -59,3 +62,9 @@ jobs:
             git commit -m "chore: automated daily Lock-In brief update"
             git push
           fi
+
+      - name: Warm live Cloud Run cache & EOD snapshots
+        run: |
+          curl -sS -m 55 -X POST "${{ vars.CLOUD_RUN_URL || 'https://sleeper-lockin.cloud.run' }}/api/cache/revalidate" \
+            -H "Content-Type: application/json" \
+            -d '{"sync_boxscores":true}' || true

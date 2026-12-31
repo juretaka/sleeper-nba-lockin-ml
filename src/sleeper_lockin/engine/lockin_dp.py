@@ -2668,6 +2668,7 @@ def analyze_matchup(
     n_sims: int = 40_000,
     seed: int = 2026,
     slot_sims: int = CANONICAL_SLOT_SIMS,
+    saved_snapshots: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict:
     """Run correlated matchup simulation + Win%-aware Lock-In decision analysis."""
     # Generate shared game-environment shocks for all games in the week
@@ -2912,6 +2913,7 @@ def analyze_matchup(
         scoring=snapshot.scoring_settings,
         team_a_name=my_team.display_name,
         team_b_name=opp_team.display_name,
+        saved_snapshots=saved_snapshots,
     )
 
     my_res["slot_sharing_ctx"] = None
@@ -3066,8 +3068,11 @@ def compute_weekly_win_trajectory(
     scoring: Mapping[str, float],
     team_a_name: str = "You",
     team_b_name: str = "Opponent",
+    saved_snapshots: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict:
     """Build day-by-day Win% trajectory, variability decay, and player impact attribution."""
+    from scipy.special import ndtr
+
     my_tot, opp_tot = _align_eval_pair(
         _canonical_eval_draws(my_res),
         _canonical_eval_draws(opp_res),
@@ -3146,9 +3151,18 @@ def compute_weekly_win_trajectory(
                     matched_day = min(sorted_days, key=lambda ds: abs(day_scores[ds] - target_score))
                 day_scores = {matched_day: float(day_scores[matched_day])}
 
+            # Track high-water mark for unlocked multi-game players to avoid double-counting misses
+            best_so_far: float | None = None
             for d_str in sorted(day_scores.keys()):
                 act = day_scores[d_str]
-                delta_pts = (act - base_mu) * weight
+                if is_locked_player or best_so_far is None:
+                    delta_pts = (act - base_mu) * weight
+                    best_so_far = act
+                elif act > best_so_far:
+                    delta_pts = (act - best_so_far) * weight
+                    best_so_far = act
+                else:
+                    delta_pts = -0.15 * max(0.0, base_mu - act) * weight
                 wp_without = float(np.mean((diff_now - sign * delta_pts) > 0.0))
                 wp_contrib = (wp_now - wp_without) * 100.0
                 past_by_day[d_str].append(
@@ -3206,7 +3220,7 @@ def compute_weekly_win_trajectory(
 
     points: list[dict] = []
 
-    # 1. Reconstruct past days backward from Now -> Start
+    # 1. Reconstruct past days backward from Now -> Start using variance-consistent normal CDF
     cum_past_pts = 0.0
     cum_my_pts = 0.0
     cum_opp_pts = 0.0
@@ -3214,7 +3228,6 @@ def compute_weekly_win_trajectory(
     past_points_rev: list[dict] = []
     for d_str in reversed(past_days):
         events = my_past.get(d_str, []) + opp_past.get(d_str, [])
-        events.sort(key=lambda e: abs(e["win_pct_delta"]), reverse=True)
         day_pts_a = sum(float(e["pts_delta"]) for e in my_past.get(d_str, []))
         day_pts_b = sum(float(e["pts_delta"]) for e in opp_past.get(d_str, []))
         day_pts = day_pts_a - day_pts_b
@@ -3222,9 +3235,26 @@ def compute_weekly_win_trajectory(
         proj_b_after = opp_mean_now - cum_opp_pts
         # Approximate variance resolved on that day (~7.0^2 per starter game)
         day_var = sum((7.0 if abs(e["pts_delta"]) > 0 else 5.0) ** 2 for e in events[:12]) * 0.55
-        wp_after = float(np.mean((diff_now - cum_past_pts) > 0.0))
-        wp_before = float(np.mean((diff_now - cum_past_pts - day_pts) > 0.0))
         sd_after = float(sqrt(sd_now * sd_now + cum_past_var))
+        sd_before = float(sqrt(sd_now * sd_now + cum_past_var + day_var))
+        margin_after = margin_now - cum_past_pts
+        margin_before = margin_now - cum_past_pts - day_pts
+
+        if cum_past_var <= 1e-6:
+            wp_after = float(np.mean((diff_now - cum_past_pts) > 0.0))
+        else:
+            wp_after = float(ndtr(margin_after / max(sd_after, 0.5)))
+        wp_before = float(ndtr(margin_before / max(sd_before, 0.5)))
+
+        # Scale per-event win_pct_delta against reconstructed sd_after to avoid late-week inflation
+        if cum_past_var > 1e-6:
+            wp_ref = float(ndtr(margin_after / max(sd_after, 0.5)))
+            for e in events:
+                sign_e = float(e.get("sign", 1.0))
+                wp_no_e = float(ndtr((margin_after - sign_e * float(e["pts_delta"])) / max(sd_after, 0.5)))
+                e["win_pct_delta"] = round((wp_ref - wp_no_e) * 100.0, 2)
+
+        events.sort(key=lambda e: abs(e["win_pct_delta"]), reverse=True)
         cum_past_pts += day_pts
         cum_my_pts += day_pts_a
         cum_opp_pts += day_pts_b
@@ -3261,11 +3291,13 @@ def compute_weekly_win_trajectory(
                 "all_contributors_count": len(events),
                 "other_players": other_past,
                 "highlight": events[0] if events and abs(events[0]["win_pct_delta"]) >= 1.5 else None,
+                "is_snapshot": False,
+                "snapshot_kind": "estimated",
             }
         )
 
-    wp_start = float(np.mean((diff_now - cum_past_pts) > 0.0))
     sd_start = float(sqrt(sd_now * sd_now + cum_past_var))
+    wp_start = float(ndtr((margin_now - cum_past_pts) / max(sd_start, 0.5))) if cum_past_var > 1e-6 else wp_now
     proj_start_a = my_mean_now - cum_my_pts
     proj_start_b = opp_mean_now - cum_opp_pts
     points.append(
@@ -3287,6 +3319,8 @@ def compute_weekly_win_trajectory(
             "day_pts_b": 0.0,
             "contributors": [],
             "highlight": None,
+            "is_snapshot": False,
+            "snapshot_kind": "estimated",
         }
     )
     points.extend(reversed(past_points_rev))
@@ -3312,6 +3346,8 @@ def compute_weekly_win_trajectory(
                 "day_pts_b": 0.0,
                 "contributors": [],
                 "highlight": None,
+                "is_snapshot": False,
+                "snapshot_kind": "live",
             }
         )
 
@@ -3345,7 +3381,6 @@ def compute_weekly_win_trajectory(
         else:
             # Normal approximation for conditional Win% at end of day d_str
             # Phi((margin_now + resolved_sd * z) / rem_sd)
-            from scipy.special import ndtr
             cond_wps = ndtr((margin_now + resolved_sd * z_fan) / rem_sd)
             wp_med = float(np.mean(cond_wps))
             p10 = float(np.percentile(cond_wps, 10))
@@ -3385,9 +3420,56 @@ def compute_weekly_win_trajectory(
                 "all_contributors_count": len(events),
                 "other_players": other_fut,
                 "highlight": events[0] if events and events[0]["win_pct_swing"] >= 2.5 else None,
+                "is_snapshot": False,
+                "snapshot_kind": "projected",
             }
         )
 
+    # 4. Overlay immutable frozen snapshots for Start and completed past days
+    if saved_snapshots:
+        for pt in points:
+            if pt.get("phase") not in {"start", "past"}:
+                continue
+            snap_pt = saved_snapshots.get(str(pt.get("key") or ""))
+            if not isinstance(snap_pt, Mapping) or snap_pt.get("win_prob") is None:
+                continue
+            wp_s = round(float(snap_pt["win_prob"]), 4)
+            pt["win_prob"] = wp_s
+            pt["win_prob_p10"] = wp_s
+            pt["win_prob_p25"] = wp_s
+            pt["win_prob_p75"] = wp_s
+            pt["win_prob_p90"] = wp_s
+            for field in ("remaining_sd", "proj_a", "proj_b", "proj_margin"):
+                if snap_pt.get(field) is not None:
+                    pt[field] = round(float(snap_pt[field]), 1)
+            if snap_pt.get("contributors"):
+                pt["contributors"] = list(snap_pt["contributors"])
+                pt["all_contributors_count"] = int(snap_pt.get("all_contributors_count", len(pt["contributors"])))
+                pt["other_players"] = snap_pt.get("other_players")
+                pt["highlight"] = snap_pt.get("highlight")
+                if snap_pt.get("day_pts_a") is not None:
+                    pt["day_pts_a"] = round(float(snap_pt["day_pts_a"]), 1)
+                if snap_pt.get("day_pts_b") is not None:
+                    pt["day_pts_b"] = round(float(snap_pt["day_pts_b"]), 1)
+            pt["is_snapshot"] = True
+            pt["snapshot_kind"] = str(snap_pt.get("snapshot_kind") or "eod_frozen")
+            if snap_pt.get("recorded_at_utc"):
+                pt["recorded_at_utc"] = snap_pt["recorded_at_utc"]
+
+        # Recompute consecutive day_delta_pct so displayed daily swings match plotted Win% values
+        prev_wp: float | None = None
+        for pt in points:
+            phase = pt.get("phase")
+            if phase == "start":
+                pt["day_delta_pct"] = 0.0
+                prev_wp = float(pt["win_prob"])
+            elif phase in {"past", "now"}:
+                cur_wp = float(pt["win_prob"])
+                if prev_wp is not None:
+                    pt["day_delta_pct"] = round((cur_wp - prev_wp) * 100.0, 1)
+                prev_wp = cur_wp
+
+    snapshot_days = sum(1 for p in points if p.get("is_snapshot"))
     return {
         "team_a": team_a_name,
         "team_b": team_b_name,
@@ -3395,6 +3477,7 @@ def compute_weekly_win_trajectory(
         "current_sd": round(sd_now, 1),
         "current_proj_a": round(my_mean_now, 1),
         "current_proj_b": round(opp_mean_now, 1),
+        "snapshot_days": snapshot_days,
         "points": points,
     }
 

@@ -75,6 +75,14 @@ class SuiteConfig:
     def lock_states_path(self) -> Path:
         return self.data_dir / "lock_states.json"
 
+    @property
+    def daily_snapshots_path(self) -> Path:
+        return self.data_dir / "daily_snapshots.json"
+
+    @property
+    def warm_cache_path(self) -> Path:
+        return self.cache_dir / "warm_cache.json"
+
     def ensure_dirs(self) -> None:
         for d in (
             self.data_dir,

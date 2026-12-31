@@ -15,13 +15,18 @@ from sleeper_lockin.data.espn import fetch_schedule_range, sync_season_game_logs
 from sleeper_lockin.data.sleeper import LeagueSnapshot, SleeperClient, load_player_bio_map
 from sleeper_lockin.engine.backtest import run_walk_forward_backtest
 from sleeper_lockin.engine.draft_analyzer import analyze_draft
-from sleeper_lockin.engine.lockin_dp import analyze_matchup
+from sleeper_lockin.engine.lockin_dp import (
+    analyze_league_week,
+    analyze_matchup,
+    compute_weekly_win_trajectory,
+)
 from sleeper_lockin.engine.manager_history import analyze_manager_history
 from sleeper_lockin.engine.power_rankings import simulate_league_season
 from sleeper_lockin.engine.team_guide import build_weekly_team_guide, render_weekly_gameplan_md
 from sleeper_lockin.engine.trades import compute_ros_valuations
 from sleeper_lockin.engine.waivers import rank_waiver_targets
 from sleeper_lockin.model import LockInHybridModel
+from sleeper_lockin.snapshot_store import DailySnapshotStore, capture_trajectory_snapshots
 
 
 def get_week_date_bounds(season_start_date: str, week: int) -> tuple[str, str]:
@@ -143,6 +148,15 @@ def run_daily_pipeline(
         wk_start, po_end, cache_path=cfg.cache_dir / f"sched_ros_{snapshot.season}.parquet", cache_ttl_hours=12.0
     )
 
+    snap_store = DailySnapshotStore(cfg.daily_snapshots_path)
+    saved_snaps = (
+        snap_store.get_matchup_snapshots(
+            snapshot.league_id, snapshot.season, snapshot.week, my_team.roster_id, opp_team.roster_id
+        )
+        if opp_team is not None
+        else None
+    )
+
     matchup = analyze_matchup(
         my_team=my_team,
         opp_team=opp_team,
@@ -153,7 +167,19 @@ def run_daily_pipeline(
         locked_overrides=locked_overrides,
         n_sims=cfg.n_sims,
         seed=cfg.seed,
+        saved_snapshots=saved_snaps,
     )
+    if opp_team is not None and not locked_overrides:
+        capture_trajectory_snapshots(
+            snap_store,
+            snapshot.league_id,
+            snapshot.season,
+            snapshot.week,
+            my_team.roster_id,
+            opp_team.roster_id,
+            matchup.get("win_trajectory"),
+            week_sched,
+        )
 
     ros_df = compute_ros_valuations(
         history_df=raw_df,
@@ -238,6 +264,77 @@ def run_daily_pipeline(
     }
 
 
+def run_snapshot_day(
+    cfg: SuiteConfig,
+    week: int | None = None,
+    sync_recent_boxscores: bool = True,
+) -> dict:
+    """Capture immutable Win% trajectory snapshots for every matchup in the league week."""
+    if sync_recent_boxscores:
+        run_fetch_data(cfg, include_prev_season=not cfg.game_logs_25_26_path.exists())
+
+    if not cfg.model_path.exists():
+        model = run_train(cfg)
+    else:
+        model = LockInHybridModel.load(cfg.model_path)
+
+    client = SleeperClient(cache_dir=cfg.cache_dir)
+    snapshot: LeagueSnapshot = client.get_league_snapshot(cfg.league_id, week=week)
+    raw_df = load_combined_game_logs(cfg)
+    wk_start, wk_end = get_week_date_bounds(snapshot.season_start_date, snapshot.week)
+    week_sched = fetch_schedule_range(
+        wk_start,
+        wk_end,
+        cache_path=cfg.cache_dir / f"sched_wk_{snapshot.week}.parquet",
+        cache_ttl_hours=1.0,
+    )
+
+    lw = analyze_league_week(
+        snapshot=snapshot,
+        history_df=raw_df,
+        week_schedule_df=week_sched,
+        model=model,
+        n_sims=min(10_000, max(4_000, cfg.n_sims)),
+        seed=cfg.seed,
+        slot_sims=500,
+    )
+    snap_store = DailySnapshotStore(cfg.daily_snapshots_path)
+    total_recorded = 0
+    for mu in lw["matchups"]:
+        ra, rb = int(mu["team_a_id"]), int(mu["team_b_id"])
+        existing_snaps = snap_store.get_matchup_snapshots(
+            snapshot.league_id, snapshot.season, snapshot.week, ra, rb
+        )
+        traj = compute_weekly_win_trajectory(
+            my_res=lw["teams"][ra],
+            opp_res=lw["teams"][rb],
+            history_df=raw_df,
+            week_schedule_df=week_sched,
+            scoring=snapshot.scoring_settings,
+            team_a_name=snapshot.teams[ra].display_name,
+            team_b_name=snapshot.teams[rb].display_name,
+            saved_snapshots=existing_snaps,
+        )
+        total_recorded += capture_trajectory_snapshots(
+            snap_store,
+            snapshot.league_id,
+            snapshot.season,
+            snapshot.week,
+            ra,
+            rb,
+            traj,
+            week_sched,
+        )
+
+    return {
+        "league_id": snapshot.league_id,
+        "week": snapshot.week,
+        "matchups": len(lw["matchups"]),
+        "snapshots_recorded": total_recorded,
+        "path": str(cfg.daily_snapshots_path),
+    }
+
+
 def run_draft_report(cfg: SuiteConfig) -> dict:
     """Analyze league draft & ADP performance and save reports/draft_report.json."""
     client = SleeperClient(cache_dir=cfg.cache_dir)
@@ -288,6 +385,12 @@ def main(argv: list[str] | None = None) -> int:
     p_daily.add_argument("--user", default=None, help="Sleeper display name")
     p_daily.add_argument("--week", type=int, default=None, help="Fantasy week override")
     p_daily.add_argument("--no-sync", action="store_true", help="Skip ESPN boxscore refresh")
+
+    p_snap = sub.add_parser("snapshot-day", help="Capture immutable daily Win% trajectory snapshots for all league matchups")
+    p_snap.add_argument("--league", default=None, help="Sleeper league ID")
+    p_snap.add_argument("--user", default=None, help="Sleeper display name")
+    p_snap.add_argument("--week", type=int, default=None, help="Fantasy week override")
+    p_snap.add_argument("--no-sync", action="store_true", help="Skip ESPN boxscore refresh")
 
     p_draft = sub.add_parser("draft-report", help="Analyze league draft picks vs ADP & actuals")
     p_draft.add_argument("--league", default=None, help="Sleeper league ID")
@@ -352,6 +455,12 @@ def main(argv: list[str] | None = None) -> int:
         res = run_daily_pipeline(cfg, week=args.week, sync_recent_boxscores=not args.no_sync)
         wp = res["matchup"]["win_prob"]
         print(f"Week {res['snapshot'].week} | Win%={wp*100:.1f}% | Brief -> {res['outputs']['md']}")
+    elif args.command == "snapshot-day":
+        res = run_snapshot_day(cfg, week=args.week, sync_recent_boxscores=not args.no_sync)
+        print(
+            f"Snapshots Week {res['week']} | Matchups={res['matchups']} | "
+            f"Recorded={res['snapshots_recorded']} -> {res['path']}"
+        )
     elif args.command == "draft-report":
         da = run_draft_report(cfg)
         print(f"Draft analyzed ({da['summary'].get('total_picks', 0)} picks) -> {cfg.reports_dir / 'draft_report.json'}")
