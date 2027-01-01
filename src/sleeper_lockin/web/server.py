@@ -59,6 +59,7 @@ from sleeper_lockin.engine.power_rankings import simulate_league_season
 from sleeper_lockin.engine.team_guide import build_weekly_team_guide, render_weekly_gameplan_md
 from sleeper_lockin.engine.trades import compute_ros_valuations, default_ros_health_prob, evaluate_trade
 from sleeper_lockin.engine.waivers import rank_waiver_targets
+from sleeper_lockin.engine.weekly_recap import build_weekly_recap
 from sleeper_lockin.lock_store import FirestoreLockStateStore, LockStateStore
 from sleeper_lockin.model import LockInHybridModel
 from sleeper_lockin.snapshot_store import (
@@ -88,6 +89,7 @@ _CACHE_PREFIX_LIMITS: dict[str, int] = {
     "matchup_resp": 3,
     "bootstrap_resp": 4,
     "league_matchups": 2,
+    "recap": 6,
     "waivers": 2,
     "ros": 2,
     "rankings": 2,
@@ -2814,6 +2816,51 @@ def create_app(
             lock_fp=lock_fp,
         )
         return {**payload, "cache_meta": cache_meta}
+
+    @app.get("/api/league/recap")
+    def api_league_recap(
+        league_id: str | None = Query(default=None),
+        week: int | None = Query(default=None),
+        user: str | None = Query(default=None),
+    ):
+        cfg = _get_cfg(league_id, user)
+        snap, _, _, _, _, _ = _load_snapshot_bundles(cfg, week)
+        week_start, week_end = get_week_date_bounds(snap.season_start_date, snap.week)
+        raw_df = _load_logs_cached(cfg)
+        raw_hist = _load_manager_history_cached(cfg)
+        is_live_or_future = int(snap.week) >= int(snap.live_week or snap.week)
+        if is_live_or_future:
+            store = _get_lock_store(cfg)
+            locks_by_roster = store.get_week_locks(snap.league_id, snap.season, snap.week)
+            scores_by_roster = {
+                str(t.roster_id): store.get_roster_locked_scores(snap.league_id, snap.season, snap.week, t.roster_id)
+                for t in snap.teams.values()
+            }
+        else:
+            locks_by_roster = {}
+            scores_by_roster = {}
+        lock_fp = json.dumps({"l": locks_by_roster, "sc": scores_by_roster}, sort_keys=True)
+
+        def _build_recap_payload():
+            return _sanitize(
+                build_weekly_recap(
+                    snapshot=snap,
+                    history_df=raw_df,
+                    weekly_records=raw_hist,
+                    locks_by_roster=locks_by_roster,
+                    locked_scores_by_roster=scores_by_roster,
+                    target_week=snap.week,
+                    week_start=week_start,
+                    week_end=week_end,
+                )
+            )
+
+        ttl = 300.0 if is_live_or_future else 3600.0
+        return _cached(
+            ("recap", snap.league_id, snap.season, snap.week, lock_fp),
+            ttl,
+            _build_recap_payload,
+        )
 
     @app.post("/api/guide")
     def api_guide(req: MatchupRequest):

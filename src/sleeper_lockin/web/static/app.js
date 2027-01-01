@@ -129,6 +129,11 @@
     cache: {},
     // Tab-specific UI states
     muSubTab: "scoreboard",
+    recapSubTab: "awards",
+    recapPlayerBoard: "top_fpts",
+    recapPlayerScope: "week",
+    recapOwnerFilter: "all",
+    recapWeek: null,
     guideSubTab: "overview",
     histSubTab: "trends",
     draftSubTab: "cards",
@@ -428,6 +433,15 @@
         "Updating Vegas O/U totals & injury statuses...",
       ],
     },
+    recap: {
+      title: "Building Weekly Recap & Top Players",
+      estMs: 1200,
+      stages: [
+        "Aggregating Sleeper locked scores & NBA boxscores...",
+        "Computing Most Improved, Busts & Lock-In Oracle...",
+        "Compiling Awards & Season Highs...",
+      ],
+    },
   };
 
   let _progressSeq = 0;
@@ -444,6 +458,7 @@
     const u = String(url || "");
     if (u.includes("/api/refresh")) return "refresh";
     if (u.includes("/api/backtest/run")) return "backtest";
+    if (u.includes("/api/league/recap")) return "recap";
     if (u.includes("/api/league/matchups")) return "league_matchups";
     if (u.includes("/api/matchup")) return "matchup";
     if (u.includes("/api/locks")) return "lock";
@@ -621,6 +636,7 @@
     const p = parsed.searchParams;
     if (path === "/api/bootstrap") return "./data/bootstrap.json";
     if (path === "/api/matchup") return "./data/matchup.json";
+    if (path === "/api/league/recap") return "./data/weekly_recap.json";
     if (path === "/api/league/matchups") return "./data/league_matchups.json";
     if (path === "/api/guide") return "./data/guide.json";
     if (path === "/api/waivers") return "./data/waivers.json";
@@ -1090,6 +1106,12 @@
       ["Multi-Team Compare & Group #1 Odds", "Selecting 2 teams renders the NYT-style Win Odds Gauge & Uncertainty Range; selecting 3+ teams computes each team's probability of finishing #1 among all compared rosters alongside overlapping distributions."],
       ["Per-Game EV, Range & Cutoffs", "Each player's remaining schedule shows per-game projected FPTS (v6), 68% conformal prediction range (16th–84th), and exact Skew DP Lock Cutoff for every remaining game this week."],
     ],
+    recap: [
+      ["Dynamic League Scoring", "Every NBA single-game boxscore, weekly peak, and season high is computed directly from your league's Sleeper scoring settings (pts, reb, ast, stl, blk, tpm, to, dd, td, bonuses) and uses official Sleeper per-game FPTS on the live week."],
+      ["Confirmed Lock vs Live Starter", "On past finalized weeks every started score is a confirmed lock (PERFECT if within 0.5 pts of the player's weekly peak). On the live week, scores are marked LOCKED once saved or locked on an earlier game, and OPEN while still eligible to pass."],
+      ["Causal Prior-Season Baseline", "Most Improved and Biggest Bust compare each player against their strictly earlier-season scoring average before the target week's Monday tipoff (min 4 prior games for Most Improved)."],
+      ["Dual Lock-In Oracles", "Starter Oracle sums each started player's peak game (measuring Lock-In timing error / Pts Left); Full-Roster Oracle solves the slot-constrained optimum across starters + bench via Hungarian assignment."],
+    ],
     guide: [
       ["Gameplan Posture Heuristic", "Classifies your matchup as Protect the Floor (>=62% win odds -> lock safe solid scores) vs Hunt Ceiling (<42% -> pass mid-tier scores for upside) vs Balanced DP (42%–62%)."],
       ["Positional Strength vs League Avg", "Maps each player's weekly EV to primary position buckets (Guards, Forwards, Centers, Bench Depth) and compares your team sum against the league mean."],
@@ -1439,6 +1461,7 @@
     ros: { hub: "moves", sub: "ros" },
     league: { hub: "league", sub: null },
     matchups: { hub: "league", sub: "matchups" },
+    recap: { hub: "league", sub: "recap" },
     rankings: { hub: "league", sub: "rankings" },
     insights: { hub: "insights", sub: null },
     history: { hub: "insights", sub: "history" },
@@ -1557,6 +1580,7 @@
     try {
       if (resolved === "gameday") await loadGameDay(force, reqOpts);
       else if (resolved === "matchups") await loadMatchups(force, reqOpts);
+      else if (resolved === "recap") await loadRecap(force, reqOpts);
       else if (resolved === "guide") {
         if (!document.getElementById("view-guide")) {
           state.gdSubTab = "gameplan";
@@ -1590,7 +1614,7 @@
 
   function invalidateLockDependentCaches() {
     Object.keys(state.cache).forEach((k) => {
-      if (k.startsWith("gameday:") || k.startsWith("matchups:") || k.startsWith("guide:") || k.startsWith("waivers:")) {
+      if (k.startsWith("gameday:") || k.startsWith("matchups:") || k.startsWith("recap:") || k.startsWith("guide:") || k.startsWith("waivers:")) {
         delete state.cache[k];
       }
     });
@@ -7224,6 +7248,7 @@
           <div class="section-title">Week ${data.week} League Matchups</div>
           <div class="section-sub">Live correlated simulation across every roster factoring in saved locks &amp; remaining schedules</div>
         </div>
+        <button type="button" class="btn btn-sm btn-primary" id="mu-open-recap-btn">Weekly Recap &amp; Top Players →</button>
       </div>
 
       <div class="gd-subdeck">
@@ -7562,6 +7587,567 @@
         ["H2H Win% vs All-Play%", "Matchup win odds against scheduled opponent vs average win% against all 9 other league teams this week"],
       ],
       colorKey: "Blue → Emerald highlights higher Win%, Proj EV, Floor & Ceiling; lower remaining SD.",
+    });
+
+    const openRecapBtn = document.getElementById("mu-open-recap-btn");
+    if (openRecapBtn) {
+      openRecapBtn.addEventListener("click", () => switchTab("recap"));
+    }
+  }
+
+  // ------------------------------------------------------------------ TAB: WEEKLY RECAP & TOP PLAYERS
+  async function loadRecap(force = false, opts = {}) {
+    const view = document.getElementById("view-recap");
+    if (!view) return;
+    const reqWeek = state.recapWeek != null ? Number(state.recapWeek) : (state.week ? Number(state.week) : null);
+    const key = `recap:${state.leagueId}:${reqWeek || "live"}`;
+    if (!force && state.cache[key]) {
+      renderRecap(state.cache[key]);
+      return;
+    }
+    view.innerHTML = `<div class="glass-card muted" style="padding:20px;text-align:center;">Loading Week ${reqWeek || ""} recap &amp; top players...</div>`;
+    const q = qs({ league_id: state.leagueId, week: reqWeek || null, user: state.user });
+    const data = await apiGet(`/api/league/recap?${q}`, opts);
+    state.cache[key] = data;
+    renderRecap(data);
+  }
+
+  function renderRecap(data) {
+    const view = document.getElementById("view-recap");
+    if (!view || !data) return;
+
+    const wk = Number(data.week || 1);
+    const liveWk = Number(data.live_week || wk);
+    const isFinal = Boolean(data.is_final);
+    const availWeeks = Array.isArray(data.available_weeks) && data.available_weeks.length
+      ? data.available_weeks
+      : [wk];
+    const sum = data.summary || {};
+    const awards = data.awards || {};
+    const spotlights = Array.isArray(awards.player_spotlights) ? awards.player_spotlights : [];
+    const teamAwards = Array.isArray(awards.team_awards) ? awards.team_awards : [];
+    const sb = data.player_scoreboard || {};
+    const matchups = Array.isArray(data.matchups) ? data.matchups : [];
+    const teamRecap = Array.isArray(data.team_recap) ? data.team_recap : [];
+    const sh = data.season_highs || {};
+
+    const rSub = ["awards", "players", "teams"].includes(state.recapSubTab) ? state.recapSubTab : "awards";
+    const lastFinalWk = liveWk > 1 ? liveWk - 1 : 1;
+
+    const weekOpts = [...availWeeks].reverse().map((w) => {
+      const lbl = w === liveWk ? `Week ${w} · Live` : `Week ${w} · Final`;
+      return `<option value="${w}"${Number(w) === wk ? " selected" : ""}>${lbl}</option>`;
+    }).join("");
+
+    const kpiHtml = `
+      <div class="rc-kpi-grid">
+        <div class="rc-kpi-card">
+          <div class="rc-kpi-lbl">League Avg</div>
+          <div class="rc-kpi-val">${Number(sum.league_avg || 0).toFixed(1)}</div>
+          <div class="rc-kpi-sub">${isFinal ? "Final week avg" : "Live pace avg"} · ${Number(sum.total_players_scored || 0)} players</div>
+        </div>
+        <div class="rc-kpi-card">
+          <div class="rc-kpi-lbl">High Team</div>
+          <div class="rc-kpi-val kpi-pos">${Number(sum.high_team_pts || 0).toFixed(1)}</div>
+          <div class="rc-kpi-sub">${escapeHtml(sum.high_team_name || "—")}</div>
+        </div>
+        <div class="rc-kpi-card">
+          <div class="rc-kpi-lbl">Top NBA FPTS</div>
+          <div class="rc-kpi-val kpi-cyan">${Number(sum.top_fpts_val || 0).toFixed(1)}</div>
+          <div class="rc-kpi-sub">${escapeHtml(sum.top_fpts_name || "—")}</div>
+        </div>
+        <div class="rc-kpi-card">
+          <div class="rc-kpi-lbl">Top Locked</div>
+          <div class="rc-kpi-val kpi-pos">${Number(sum.top_locked_val || 0).toFixed(1)}</div>
+          <div class="rc-kpi-sub">${escapeHtml(sum.top_locked_name || "—")}</div>
+        </div>
+      </div>`;
+
+    const spotlightsHtml = spotlights.length
+      ? spotlights.map((a) => {
+          const tc = getNbaTeamStyle(a.team || "");
+          return `
+            <article class="rc-spotlight-card tone-${escapeHtml(a.tone || "cyan")}">
+              <div class="rc-spotlight-stripe" style="background:${escapeHtml(tc.bg)};"></div>
+              <div class="rc-spotlight-top">
+                <span class="rc-spotlight-tag">${escapeHtml(a.emoji || "")} ${escapeHtml(a.title || "")}</span>
+                <span class="rc-spotlight-metric">${escapeHtml(a.metric || "")}</span>
+              </div>
+              <div class="rc-spotlight-body">
+                ${renderPlayerPortrait(a.player_id || "", a.winner || "", a.team || "", { variant: "bench", eager: false })}
+                <div class="rc-spotlight-info">
+                  <div class="rc-spotlight-name">${escapeHtml(a.winner || "—")}</div>
+                  <div class="rc-spotlight-sub">${escapeHtml(a.metric_sub || "")}</div>
+                  <div class="rc-spotlight-desc">${escapeHtml(a.subtitle || "")}</div>
+                </div>
+              </div>
+            </article>`;
+        }).join("")
+      : `<div class="glass-card muted">No player boxscores found for Week ${wk}.</div>`;
+
+    const teamAwardsHtml = teamAwards.length
+      ? teamAwards.map((a) => {
+          const mgr = a.manager || "";
+          return `
+            <button type="button" class="rc-award-card tone-${escapeHtml(a.tone || "cyan")}" data-rc-mgr="${escapeHtml(mgr)}">
+              <div class="rc-award-top">
+                <span class="rc-award-lbl">${escapeHtml(a.emoji || "")} ${escapeHtml(a.title || "")}</span>
+                <span class="rc-award-val">${escapeHtml(a.metric || "")}</span>
+              </div>
+              <div class="rc-award-winner">${escapeHtml(a.winner || "—")}</div>
+              <div class="rc-award-sub">${escapeHtml(a.metric_sub || a.subtitle || "")}</div>
+            </button>`;
+        }).join("")
+      : `<div class="glass-card muted">No team awards available for Week ${wk}.</div>`;
+
+    const matchupsHtml = matchups.length
+      ? matchups.map((m) => {
+          const ta = m.team_a || {};
+          const tb = m.team_b || {};
+          const aWin = ta.result === "W" || (!m.is_final && Number(ta.points || 0) > Number(tb.points || 0));
+          const bWin = tb.result === "W" || (!m.is_final && Number(tb.points || 0) > Number(ta.points || 0));
+          const tagHtml = (m.tags || []).map((t) => {
+            const cls = t === "Nail-Biter" ? "badge-amber" : (t === "Blowout" ? "badge-rose" : "badge-cyan");
+            return `<span class="badge ${cls}">${escapeHtml(t)}</span>`;
+          }).join("");
+          return `
+            <div class="rc-mu-card">
+              <div class="rc-mu-row">
+                <div class="rc-mu-team${aWin ? " is-win" : ""}">
+                  <button type="button" class="btn-link rc-mu-name" style="background:none;border:none;padding:0;text-align:left;cursor:pointer;" data-rc-mgr="${escapeHtml(ta.manager || "")}">${escapeHtml(ta.manager || "")}</button>
+                  <div class="rc-mu-pts">${Number(ta.points || 0).toFixed(1)}</div>
+                  <div class="rc-mu-top">Top: ${escapeHtml(ta.top_player_name || "—")}${ta.top_player_fpts != null ? ` (${Number(ta.top_player_fpts).toFixed(1)})` : ""}</div>
+                </div>
+                <div class="rc-mu-mid">${m.is_final ? "FINAL" : "LIVE"}<br/>±${Number(m.margin || 0).toFixed(1)}</div>
+                <div class="rc-mu-team right${bWin ? " is-win" : ""}">
+                  <button type="button" class="btn-link rc-mu-name" style="background:none;border:none;padding:0;text-align:right;cursor:pointer;" data-rc-mgr="${escapeHtml(tb.manager || "")}">${escapeHtml(tb.manager || "")}</button>
+                  <div class="rc-mu-pts">${Number(tb.points || 0).toFixed(1)}</div>
+                  <div class="rc-mu-top">Top: ${escapeHtml(tb.top_player_name || "—")}${tb.top_player_fpts != null ? ` (${Number(tb.top_player_fpts).toFixed(1)})` : ""}</div>
+                </div>
+              </div>
+              ${tagHtml ? `<div class="rc-mu-tags">${tagHtml}</div>` : ""}
+            </div>`;
+        }).join("")
+      : `<div class="glass-card muted">No H2H pairings found for Week ${wk}.</div>`;
+
+    view.innerHTML = `
+      <div class="rc-head">
+        <div>
+          <div class="rc-head-title">
+            <div class="section-title">Week ${wk} Recap &amp; Top Players</div>
+            <span class="rc-status-pill${isFinal ? " is-final" : ""}">${isFinal ? "FINAL RECAP" : "LIVE SO FAR"}</span>
+          </div>
+          <div class="section-sub">${escapeHtml(data.week_start || "")} to ${escapeHtml(data.week_end || "")} • Dynamic league scoring &amp; Lock-In awards</div>
+        </div>
+        <div class="rc-week-bar">
+          <button type="button" class="rc-chip${wk === liveWk ? " active" : ""}" id="rc-jump-live">Wk ${liveWk} Live</button>
+          ${liveWk > 1 ? `<button type="button" class="rc-chip${wk === lastFinalWk ? " active" : ""}" id="rc-jump-prev">Wk ${lastFinalWk} Final</button>` : ""}
+          <select id="rc-week-select" class="input-select" aria-label="Choose recap week">${weekOpts}</select>
+          <button type="button" class="btn btn-sm btn-ghost" id="rc-copy-btn">Copy Recap</button>
+        </div>
+      </div>
+
+      <div class="rc-subtabs" role="tablist" aria-label="Weekly Recap sections">
+        <button type="button" role="tab" id="rc-tab-awards" class="rc-subtab" data-rc-sub="awards" aria-selected="${rSub === "awards"}" tabindex="${rSub === "awards" ? "0" : "-1"}">Recap &amp; Awards</button>
+        <button type="button" role="tab" id="rc-tab-players" class="rc-subtab" data-rc-sub="players" aria-selected="${rSub === "players"}" tabindex="${rSub === "players" ? "0" : "-1"}">Top Players</button>
+        <button type="button" role="tab" id="rc-tab-teams" class="rc-subtab" data-rc-sub="teams" aria-selected="${rSub === "teams"}" tabindex="${rSub === "teams" ? "0" : "-1"}">Team Grades</button>
+      </div>
+
+      <div role="tabpanel" id="rc-panel-awards" aria-labelledby="rc-tab-awards"${rSub === "awards" ? "" : " hidden"}>
+        ${kpiHtml}
+        <div class="rc-sec-hdr"><div class="rc-sec-title">Player Spotlights</div><span class="muted" style="font-size:11.5px;">Best, locked, most improved, bust &amp; bench gems</span></div>
+        <div class="rc-spotlight-grid">${spotlightsHtml}</div>
+        <div class="rc-sec-hdr"><div class="rc-sec-title">Team Awards &amp; Superlatives</div><span class="muted" style="font-size:11.5px;">Tap a manager for full history dossier</span></div>
+        <div class="rc-awards-grid">${teamAwardsHtml}</div>
+        <div class="rc-sec-hdr"><div class="rc-sec-title">Matchup Results</div><span class="muted" style="font-size:11.5px;">${isFinal ? "Final H2H box" : "Current live scores"}</span></div>
+        <div class="rc-matchups-grid">${matchupsHtml}</div>
+      </div>
+
+      <div role="tabpanel" id="rc-panel-players" aria-labelledby="rc-tab-players"${rSub === "players" ? "" : " hidden"}>
+        <div class="rc-filter-bar">
+          <div class="rc-chip-row" role="group" aria-label="Scoreboard timeframe">
+            <button type="button" class="rc-chip${state.recapPlayerScope === "week" ? " active" : ""}" data-rc-scope="week">This Week (Wk ${wk})</button>
+            <button type="button" class="rc-chip${state.recapPlayerScope === "season" ? " active" : ""}" data-rc-scope="season">Season Highs (Wks 1–${liveWk})</button>
+          </div>
+          <div class="rc-chip-row" id="rc-owner-filter-row"${state.recapPlayerScope === "week" && state.recapPlayerBoard === "top_fpts" ? "" : " hidden"}>
+            <button type="button" class="rc-chip${state.recapOwnerFilter === "all" ? " active" : ""}" data-rc-own="all">All NBA</button>
+            <button type="button" class="rc-chip${state.recapOwnerFilter === "rostered" ? " active" : ""}" data-rc-own="rostered">Rostered</button>
+            <button type="button" class="rc-chip${state.recapOwnerFilter === "fa" ? " active" : ""}" data-rc-own="fa">Free Agents</button>
+          </div>
+        </div>
+        <div class="rc-chip-row" id="rc-board-chips" style="margin-bottom:12px;"></div>
+        <div id="rc-podium" class="rc-podium-grid"></div>
+        <div id="rc-player-table"></div>
+      </div>
+
+      <div role="tabpanel" id="rc-panel-teams" aria-labelledby="rc-tab-teams"${rSub === "teams" ? "" : " hidden"}>
+        <div class="section-header" style="margin-bottom:8px;">
+          <div>
+            <div class="section-title">Week ${wk} Team Grades &amp; Lock Efficiency</div>
+            <div class="section-sub">Ranked by weekly Lock-In total with All-Play%, Δ vs prior week, Starter Timing Oracle &amp; Capture%</div>
+          </div>
+        </div>
+        <div id="rc-team-table"></div>
+      </div>
+
+      ${renderMethodologyHtml("recap")}
+    `;
+
+    function renderPlayerBoard() {
+      const scope = state.recapPlayerScope === "season" ? "season" : "week";
+      const weekBoards = [
+        ["top_fpts", "👑 Highest FPTS"],
+        ["top_locked", "🔒 Highest Locked"],
+        ["most_improved", "📈 Most Improved"],
+        ["worst_starters", "📉 Biggest Busts"],
+        ["bench_and_fa", "🪑 Bench & FA"],
+      ];
+      const seasonBoards = [
+        ["season_games", "👑 Season Top Games"],
+        ["season_locked", "🔒 Season Top Locks"],
+        ["season_teams", "🏆 Season Top Teams"],
+      ];
+      const boards = scope === "season" ? seasonBoards : weekBoards;
+      let activeBoard = state.recapPlayerBoard;
+      if (!boards.some(([id]) => id === activeBoard)) {
+        activeBoard = boards[0][0];
+        state.recapPlayerBoard = activeBoard;
+      }
+
+      const ownRow = document.getElementById("rc-owner-filter-row");
+      if (ownRow) ownRow.hidden = !(scope === "week" && activeBoard === "top_fpts");
+
+      const chipsEl = document.getElementById("rc-board-chips");
+      if (chipsEl) {
+        chipsEl.innerHTML = boards.map(([id, lbl]) =>
+          `<button type="button" class="rc-chip${id === activeBoard ? " active" : ""}" data-rc-board="${id}">${lbl}</button>`
+        ).join("");
+        chipsEl.querySelectorAll("[data-rc-board]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.recapPlayerBoard = btn.dataset.rcBoard;
+            renderPlayerBoard();
+          });
+        });
+      }
+
+      let rows = [];
+      let podiumHtml = "";
+      let columns = [];
+      let defaultSort = { key: "rank", asc: true };
+
+      if (scope === "week") {
+        if (activeBoard === "top_fpts") {
+          const raw = Array.isArray(sb.top_fpts) ? sb.top_fpts : [];
+          rows = raw.filter((r) => {
+            if (state.recapOwnerFilter === "rostered") return r.roster_status !== "FA";
+            if (state.recapOwnerFilter === "fa") return r.roster_status === "FA";
+            return true;
+          }).map((r, idx) => ({ ...r, rank: idx + 1 }));
+          podiumHtml = rows.slice(0, 3).map((r, i) => `
+            <div class="rc-podium-card rank-${i + 1}">
+              <span class="rc-podium-rank">#${i + 1}</span>
+              ${renderPlayerPortrait(r.player_id, r.player_name, r.team, { variant: "bench" })}
+              <div class="rc-podium-info">
+                <div class="rc-podium-name">${escapeHtml(r.player_name)}</div>
+                <div class="rc-podium-score">${Number(r.peak_fpts || 0).toFixed(1)}</div>
+                <div class="rc-podium-meta">${escapeHtml(r.peak_line || r.peak_opp || "")}</div>
+                <div class="rc-podium-meta muted">${escapeHtml(r.owner || "FA")} · ${escapeHtml(r.lock_state || "")}</div>
+              </div>
+            </div>`).join("");
+          columns = [
+            { key: "rank", label: "#", type: "rank" },
+            { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true },
+            { key: "owner", label: "Owner", type: "text" },
+            { key: "lock_state", label: "State", type: "badge" },
+            { key: "peak_fpts", label: "Peak FPTS", type: "num", decimals: 1, grad: "seq" },
+            { key: "locked_fpts", label: "Locked", type: "num", decimals: 1, grad: "seq" },
+            { key: "season_avg", label: "Szn Avg", type: "num", decimals: 1 },
+            { key: "delta_vs_avg", label: "±Avg", type: "num", decimals: 1, signed: true, grad: "div" },
+            { key: "peak_line", label: "Stat Line", type: "code" },
+            { key: "games_played", label: "G", type: "rank" },
+          ];
+        } else if (activeBoard === "top_locked") {
+          rows = Array.isArray(sb.top_locked) ? sb.top_locked : [];
+          podiumHtml = rows.slice(0, 3).map((r, i) => `
+            <div class="rc-podium-card rank-${i + 1}">
+              <span class="rc-podium-rank">#${i + 1}</span>
+              ${renderPlayerPortrait(r.player_id, r.player_name, r.team, { variant: "bench" })}
+              <div class="rc-podium-info">
+                <div class="rc-podium-name">${escapeHtml(r.player_name)}</div>
+                <div class="rc-podium-score">${Number(r.locked_fpts || 0).toFixed(1)}</div>
+                <div class="rc-podium-meta">${escapeHtml(r.owner || "")} · ${escapeHtml(r.slot || "")}</div>
+                <div class="rc-podium-meta muted">${escapeHtml(r.lock_state || "")}${r.pts_left > 0 ? ` · Left ${Number(r.pts_left).toFixed(1)}` : " · Peak hit!"}</div>
+              </div>
+            </div>`).join("");
+          columns = [
+            { key: "rank", label: "#", type: "rank" },
+            { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true },
+            { key: "owner", label: "Manager", type: "text" },
+            { key: "slot", label: "Slot", type: "badge" },
+            { key: "lock_state", label: "State", type: "badge" },
+            { key: "locked_fpts", label: "Locked FPTS", type: "num", decimals: 1, grad: "seq" },
+            { key: "peak_fpts", label: "Peak", type: "num", decimals: 1, grad: "seq" },
+            { key: "pts_left", label: "Left", type: "num", decimals: 1, grad: "rev" },
+            { key: "season_avg", label: "Szn Avg", type: "num", decimals: 1 },
+          ];
+        } else if (activeBoard === "most_improved") {
+          rows = Array.isArray(sb.most_improved) ? sb.most_improved : [];
+          podiumHtml = rows.slice(0, 3).map((r, i) => `
+            <div class="rc-podium-card rank-${i + 1}">
+              <span class="rc-podium-rank">#${i + 1}</span>
+              ${renderPlayerPortrait(r.player_id, r.player_name, r.team, { variant: "bench" })}
+              <div class="rc-podium-info">
+                <div class="rc-podium-name">${escapeHtml(r.player_name)}</div>
+                <div class="rc-podium-score">+${Number(r.delta_vs_avg || 0).toFixed(1)}</div>
+                <div class="rc-podium-meta">${Number(r.peak_fpts || 0).toFixed(1)} vs ${Number(r.season_avg || 0).toFixed(1)} avg</div>
+                <div class="rc-podium-meta muted">${escapeHtml(r.owner || "FA")} · ${escapeHtml(r.peak_line || "")}</div>
+              </div>
+            </div>`).join("");
+          columns = [
+            { key: "rank", label: "#", type: "rank" },
+            { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true },
+            { key: "owner", label: "Owner", type: "text" },
+            { key: "delta_vs_avg", label: "Spike", type: "num", decimals: 1, signed: true, grad: "seq" },
+            { key: "peak_fpts", label: "Peak FPTS", type: "num", decimals: 1, grad: "seq" },
+            { key: "season_avg", label: "Prior Avg", type: "num", decimals: 1 },
+            { key: "pct_vs_avg", label: "% Lift", type: "pct", decimals: 0 },
+            { key: "peak_line", label: "Stat Line", type: "code" },
+          ];
+        } else if (activeBoard === "worst_starters") {
+          rows = (Array.isArray(sb.worst_starters) ? sb.worst_starters : []).map((r) => ({
+            ...r,
+            bust_label: r.bust_type === "MISSED_SPIKE" ? "Missed Spike" : "Cold Week",
+          }));
+          podiumHtml = rows.slice(0, 3).map((r, i) => `
+            <div class="rc-podium-card rank-${i + 1} is-bust">
+              <span class="rc-podium-rank">#${i + 1}</span>
+              ${renderPlayerPortrait(r.player_id, r.player_name, r.team, { variant: "bench" })}
+              <div class="rc-podium-info">
+                <div class="rc-podium-name">${escapeHtml(r.player_name)}</div>
+                <div class="rc-podium-score">${r.locked_delta_vs_avg != null ? `${Number(r.locked_delta_vs_avg) >= 0 ? "+" : ""}${Number(r.locked_delta_vs_avg).toFixed(1)}` : Number(r.locked_fpts || 0).toFixed(1)}</div>
+                <div class="rc-podium-meta">${Number(r.locked_fpts || 0).toFixed(1)} locked vs ${r.season_avg != null ? `${Number(r.season_avg).toFixed(1)} avg` : "—"}</div>
+                <div class="rc-podium-meta muted">${escapeHtml(r.owner || "")} · ${r.bust_type === "MISSED_SPIKE" ? `Left ${Number(r.pts_left || 0).toFixed(1)}` : "Cold week"}</div>
+              </div>
+            </div>`).join("");
+          columns = [
+            { key: "rank", label: "#", type: "rank" },
+            { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true },
+            { key: "owner", label: "Manager", type: "text" },
+            { key: "bust_label", label: "Type", type: "badge" },
+            { key: "locked_fpts", label: "Locked", type: "num", decimals: 1, grad: "seq" },
+            { key: "season_avg", label: "Prior Avg", type: "num", decimals: 1 },
+            { key: "locked_delta_vs_avg", label: "vs Avg", type: "num", decimals: 1, signed: true, grad: "div" },
+            { key: "peak_fpts", label: "Peak", type: "num", decimals: 1 },
+            { key: "pts_left", label: "Left", type: "num", decimals: 1, grad: "rev" },
+          ];
+        } else {
+          rows = Array.isArray(sb.bench_and_fa) ? sb.bench_and_fa : [];
+          podiumHtml = rows.slice(0, 3).map((r, i) => `
+            <div class="rc-podium-card rank-${i + 1}">
+              <span class="rc-podium-rank">#${i + 1}</span>
+              ${renderPlayerPortrait(r.player_id, r.player_name, r.team, { variant: "bench" })}
+              <div class="rc-podium-info">
+                <div class="rc-podium-name">${escapeHtml(r.player_name)}</div>
+                <div class="rc-podium-score">${Number(r.peak_fpts || 0).toFixed(1)}</div>
+                <div class="rc-podium-meta">${escapeHtml(r.roster_status === "BENCH" ? `Bench · ${r.owner}` : "Free Agent")}</div>
+                <div class="rc-podium-meta muted">${escapeHtml(r.peak_line || r.peak_opp || "")}</div>
+              </div>
+            </div>`).join("");
+          columns = [
+            { key: "rank", label: "#", type: "rank" },
+            { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true },
+            { key: "roster_status", label: "Status", type: "badge" },
+            { key: "owner", label: "Owner", type: "text" },
+            { key: "peak_fpts", label: "Peak FPTS", type: "num", decimals: 1, grad: "seq" },
+            { key: "season_avg", label: "Prior Avg", type: "num", decimals: 1 },
+            { key: "delta_vs_avg", label: "±Avg", type: "num", decimals: 1, signed: true, grad: "div" },
+            { key: "peak_line", label: "Stat Line", type: "code" },
+          ];
+        }
+      } else {
+        if (activeBoard === "season_games") {
+          rows = Array.isArray(sh.top_games) ? sh.top_games : [];
+          podiumHtml = rows.slice(0, 3).map((r, i) => `
+            <div class="rc-podium-card rank-${i + 1}">
+              <span class="rc-podium-rank">#${i + 1}</span>
+              ${renderPlayerPortrait(r.player_id, r.player_name, r.team, { variant: "bench" })}
+              <div class="rc-podium-info">
+                <div class="rc-podium-name">${escapeHtml(r.player_name)}</div>
+                <div class="rc-podium-score">${Number(r.fpts || 0).toFixed(1)}</div>
+                <div class="rc-podium-meta">Wk ${r.week} · ${escapeHtml(r.opp || "")} · ${escapeHtml(r.date || "")}</div>
+                <div class="rc-podium-meta muted">${escapeHtml(r.line || "")}</div>
+              </div>
+            </div>`).join("");
+          columns = [
+            { key: "rank", label: "#", type: "rank" },
+            { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true },
+            { key: "week", label: "Wk", type: "rank" },
+            { key: "fpts", label: "Game FPTS", type: "num", decimals: 1, grad: "seq" },
+            { key: "line", label: "Stat Line", type: "code" },
+            { key: "opp", label: "Opp", type: "text" },
+            { key: "date", label: "Date", type: "code" },
+            { key: "owner", label: "Cur Owner", type: "text" },
+          ];
+        } else if (activeBoard === "season_locked") {
+          rows = Array.isArray(sh.top_locked) ? sh.top_locked : [];
+          podiumHtml = rows.slice(0, 3).map((r, i) => `
+            <div class="rc-podium-card rank-${i + 1}">
+              <span class="rc-podium-rank">#${i + 1}</span>
+              ${renderPlayerPortrait(r.player_id, r.player_name, r.team, { variant: "bench" })}
+              <div class="rc-podium-info">
+                <div class="rc-podium-name">${escapeHtml(r.player_name)}</div>
+                <div class="rc-podium-score">${Number(r.locked_fpts || 0).toFixed(1)}</div>
+                <div class="rc-podium-meta">Wk ${r.week} · ${escapeHtml(r.owner || "")} · ${escapeHtml(r.slot || "")}</div>
+                <div class="rc-podium-meta muted">${r.is_final ? "Final Lock" : "Live"}</div>
+              </div>
+            </div>`).join("");
+          columns = [
+            { key: "rank", label: "#", type: "rank" },
+            { key: "player_name", label: "Player", type: "player", teamKey: "team", pinned: true },
+            { key: "week", label: "Wk", type: "rank" },
+            { key: "owner", label: "Manager", type: "text" },
+            { key: "slot", label: "Slot", type: "badge" },
+            { key: "locked_fpts", label: "Locked FPTS", type: "num", decimals: 1, grad: "seq" },
+          ];
+        } else {
+          rows = Array.isArray(sh.top_teams) ? sh.top_teams : [];
+          podiumHtml = rows.slice(0, 3).map((r, i) => `
+            <div class="rc-podium-card rank-${i + 1}">
+              <span class="rc-podium-rank">#${i + 1}</span>
+              <div class="rc-podium-info">
+                <div class="rc-podium-name">${escapeHtml(r.manager || "")}</div>
+                <div class="rc-podium-score">${Number(r.points || 0).toFixed(1)}</div>
+                <div class="rc-podium-meta">Week ${r.week} · ${escapeHtml(r.result || "")}${r.opp_points != null ? ` (vs ${Number(r.opp_points).toFixed(1)})` : ""}</div>
+              </div>
+            </div>`).join("");
+          columns = [
+            { key: "rank", label: "#", type: "rank" },
+            { key: "manager", label: "Manager", type: "text", pinned: true },
+            { key: "week", label: "Wk", type: "rank" },
+            { key: "points", label: "Team FPTS", type: "num", decimals: 1, grad: "seq" },
+            { key: "opp_points", label: "Opp FPTS", type: "num", decimals: 1 },
+            { key: "result", label: "Result", type: "badge" },
+          ];
+        }
+      }
+
+      const podEl = document.getElementById("rc-podium");
+      if (podEl) podEl.innerHTML = podiumHtml;
+
+      renderTable({
+        container: "#rc-player-table",
+        rows,
+        searchable: true,
+        defaultSort,
+        columns,
+        emptyText: "No qualifying players yet for this filter.",
+      });
+    }
+
+    function renderTeamGrades() {
+      renderTable({
+        container: "#rc-team-table",
+        rows: teamRecap,
+        searchable: false,
+        defaultSort: { key: "rank", asc: true },
+        columns: [
+          { key: "rank", label: "#", type: "rank" },
+          { key: "grade", label: "Grade", type: "badge" },
+          { key: "manager", label: "Manager", type: "player", pinned: true },
+          { key: "result", label: "Res", type: "badge" },
+          { key: "points", label: "FPTS", type: "num", decimals: 1, grad: "seq" },
+          { key: "vs_league_avg", label: "±Avg", type: "num", decimals: 1, signed: true, grad: "div" },
+          { key: "delta_vs_prev_week", label: "Δ Prev", type: "num", decimals: 1, signed: true, grad: "div" },
+          { key: "allplay_pct", label: "All-Play%", type: "pct", decimals: 0, grad: "seq" },
+          { key: "starter_oracle", label: "Max Peak", type: "num", decimals: 1 },
+          { key: "pts_left", label: "Pts Left", type: "num", decimals: 1, grad: "rev" },
+          { key: "capture_pct", label: "Cap%", type: "pct", decimals: 1, grad: "seq" },
+          { key: "top_player_name", label: "Top Starter", type: "text" },
+        ],
+        legend: [
+          ["Max Peak vs Pts Left", "Starter-only Lock-In Oracle (best NBA game per started player). Pts Left measures pure Lock-In timing error."],
+        ],
+      });
+      const teamTbl = document.getElementById("rc-team-table");
+      if (teamTbl) {
+        teamTbl.querySelectorAll("tbody tr").forEach((tr) => {
+          const nameCell = tr.querySelector("td.player-cell");
+          if (nameCell) {
+            nameCell.style.cursor = "pointer";
+            nameCell.addEventListener("click", () => {
+              const nm = nameCell.textContent.trim();
+              if (nm) _openManagerDossierSheet(nm);
+            });
+          }
+        });
+      }
+    }
+
+    // Wire subtabs
+    wireSubDeck(view, "data-rc-sub", "rc-panel-", "recapSubTab", (sub) => {
+      if (sub === "players") renderPlayerBoard();
+      else if (sub === "teams") renderTeamGrades();
+    });
+    if (rSub === "players") renderPlayerBoard();
+    else if (rSub === "teams") renderTeamGrades();
+
+    // Wire scope & owner filters
+    view.querySelectorAll("[data-rc-scope]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.recapPlayerScope = btn.dataset.rcScope;
+        view.querySelectorAll("[data-rc-scope]").forEach((b) => b.classList.toggle("active", b === btn));
+        renderPlayerBoard();
+      });
+    });
+    view.querySelectorAll("[data-rc-own]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.recapOwnerFilter = btn.dataset.rcOwn;
+        view.querySelectorAll("[data-rc-own]").forEach((b) => b.classList.toggle("active", b === btn));
+        renderPlayerBoard();
+      });
+    });
+
+    // Wire week selectors
+    const goWeek = (targetW) => {
+      state.recapWeek = Number(targetW);
+      loadRecap(false);
+    };
+    const wSel = document.getElementById("rc-week-select");
+    if (wSel) wSel.addEventListener("change", () => goWeek(wSel.value));
+    const jLive = document.getElementById("rc-jump-live");
+    if (jLive) jLive.addEventListener("click", () => goWeek(liveWk));
+    const jPrev = document.getElementById("rc-jump-prev");
+    if (jPrev) jPrev.addEventListener("click", () => goWeek(lastFinalWk));
+
+    // Wire Copy Recap button
+    const copyBtn = document.getElementById("rc-copy-btn");
+    if (copyBtn) {
+      copyBtn.addEventListener("click", async () => {
+        const txt = String(data.share_text || "");
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(txt);
+          } else {
+            const ta = document.createElement("textarea");
+            ta.value = txt;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            ta.remove();
+          }
+          showToast(`Copied Week ${wk} recap to clipboard!`);
+        } catch (_) {
+          showToast("Could not copy automatically — select text to copy.", true);
+        }
+      });
+    }
+
+    // Wire manager clicks on award & matchup cards
+    view.querySelectorAll("[data-rc-mgr]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const mgr = el.dataset.rcMgr;
+        if (mgr) _openManagerDossierSheet(mgr);
+      });
     });
   }
 

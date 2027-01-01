@@ -4158,3 +4158,108 @@ def test_cloud_auth_revocation_fallback_and_structured_error_logging(monkeypatch
     codes = {e.get("auth_error_code") for e in dbg["errors"]}
     assert "missing_header" in codes and "verifier_rejected" in codes
     assert "secret_invalid_xyz" not in r_dbg.text
+
+
+def test_weekly_recap_engine_and_api_endpoint(monkeypatch):
+    import json
+    import pandas as pd
+    from fastapi.testclient import TestClient
+    import sleeper_lockin.web.server as srv
+    from sleeper_lockin.data.sleeper import LeagueSnapshot, PlayerInfo, TeamState
+    from sleeper_lockin.engine.weekly_recap import build_weekly_recap
+
+    pdb = {
+        "p_star": PlayerInfo("p_star", "Alpha Star", "alpha star", "BOS", ("PG", "G", "UTIL"), None, "ACT"),
+        "p_bust": PlayerInfo("p_bust", "Cold Guard", "cold guard", "NYK", ("SG", "G", "UTIL"), None, "ACT"),
+        "p_bench": PlayerInfo("p_bench", "Bench Boom", "bench boom", "LAL", ("PG", "G", "UTIL"), None, "ACT"),
+        "p_opp": PlayerInfo("p_opp", "Beta Big", "beta big", "DEN", ("C", "UTIL"), None, "ACT"),
+        "p_fa": PlayerInfo("p_fa", "Waiver Spark", "waiver spark", "MIA", ("SF", "F", "UTIL"), None, "ACT"),
+    }
+    t1 = TeamState(1, "u1", "TeamOne", 5, 4, 0, 1500.0, 1400.0, ["p_star", "p_bust", "p_bench"], ["p_star", "p_bust"], [], {"p_star": 42.0, "p_bust": 6.0, "p_bench": 36.0}, 1, 48.0)
+    t2 = TeamState(2, "u2", "TeamTwo", 4, 5, 0, 1420.0, 1480.0, ["p_opp"], ["p_opp"], [], {"p_opp": 30.0}, 1, 30.0)
+    snap = LeagueSnapshot(
+        league_id="L_RC",
+        league_name="Recap Test League",
+        season="2026",
+        week=5,
+        season_start_date="2026-10-20",
+        playoff_week_start=20,
+        playoff_teams=4,
+        num_teams=2,
+        roster_positions=["PG", "C", "BN"],
+        scoring_settings={"pts": 1.0, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5, "dd": 0.0, "td": 0.0, "bonus_pt_40p": 0.0, "bonus_pt_50p": 0.0},
+        teams={1: t1, 2: t2},
+        players_db=pdb,
+        rostered_ids={"p_star", "p_bust", "p_bench", "p_opp"},
+        free_agent_ids=["p_fa"],
+        injured_out_keys_by_team={},
+        live_week=6,
+    )
+
+    # Prior weeks (Wk 1-4) strictly before Wk 5 (2026-11-16..2026-11-22)
+    rows = []
+    for d in ("2026-10-26", "2026-11-02", "2026-11-09", "2026-11-12"):
+        rows.append({"game_id": f"s_{d}", "game_date": d, "season": 2026, "player_id": "p_star", "player_name": "Alpha Star", "player_key": "alpha star", "team": "BOS", "opponent": "MIA", "home": 1.0, "minutes": 32.0, "pts": 20.0, "reb": 5.0, "ast": 5.0, "stl": 0.0, "blk": 0.0, "fg3m": 0.0, "tov": 0.0})
+        rows.append({"game_id": f"b_{d}", "game_date": d, "season": 2026, "player_id": "p_bust", "player_name": "Cold Guard", "player_key": "cold guard", "team": "NYK", "opponent": "DET", "home": 1.0, "minutes": 30.0, "pts": 18.0, "reb": 2.0, "ast": 2.0, "stl": 0.0, "blk": 0.0, "fg3m": 0.0, "tov": 0.0})
+        rows.append({"game_id": f"o_{d}", "game_date": d, "season": 2026, "player_id": "p_opp", "player_name": "Beta Big", "player_key": "beta big", "team": "DEN", "opponent": "PHX", "home": 1.0, "minutes": 32.0, "pts": 15.0, "reb": 10.0, "ast": 2.0, "stl": 0.0, "blk": 0.0, "fg3m": 0.0, "tov": 0.0})
+        rows.append({"game_id": f"f_{d}", "game_date": d, "season": 2026, "player_id": "p_fa", "player_name": "Waiver Spark", "player_key": "waiver spark", "team": "MIA", "opponent": "ORL", "home": 1.0, "minutes": 20.0, "pts": 10.0, "reb": 2.0, "ast": 2.0, "stl": 0.0, "blk": 0.0, "fg3m": 0.0, "tov": 0.0})
+
+    # Target Week 5 (2026-11-16..2026-11-22)
+    rows.extend([
+        {"game_id": "w5_s1", "game_date": "2026-11-17", "season": 2026, "player_id": "p_star", "player_name": "Alpha Star", "player_key": "alpha star", "team": "BOS", "opponent": "CLE", "home": 1.0, "minutes": 35.0, "pts": 32.0, "reb": 6.0, "ast": 4.0, "stl": 0.0, "blk": 0.0, "fg3m": 0.0, "tov": 0.0},
+        {"game_id": "w5_s2", "game_date": "2026-11-19", "season": 2026, "player_id": "p_star", "player_name": "Alpha Star", "player_key": "alpha star", "team": "BOS", "opponent": "MIL", "home": 0.0, "minutes": 36.0, "pts": 40.0, "reb": 8.0, "ast": 6.0, "stl": 0.0, "blk": 0.0, "fg3m": 0.0, "tov": 0.0},
+        {"game_id": "w5_b1", "game_date": "2026-11-18", "season": 2026, "player_id": "p_bust", "player_name": "Cold Guard", "player_key": "cold guard", "team": "NYK", "opponent": "PHI", "home": 1.0, "minutes": 24.0, "pts": 6.0, "reb": 0.0, "ast": 0.0, "stl": 0.0, "blk": 0.0, "fg3m": 0.0, "tov": 0.0},
+        {"game_id": "w5_bn1", "game_date": "2026-11-18", "season": 2026, "player_id": "p_bench", "player_name": "Bench Boom", "player_key": "bench boom", "team": "LAL", "opponent": "GSW", "home": 1.0, "minutes": 30.0, "pts": 26.0, "reb": 6.0, "ast": 4.0, "stl": 0.0, "blk": 0.0, "fg3m": 0.0, "tov": 0.0},
+        {"game_id": "w5_o1", "game_date": "2026-11-18", "season": 2026, "player_id": "p_opp", "player_name": "Beta Big", "player_key": "beta big", "team": "DEN", "opponent": "UTA", "home": 1.0, "minutes": 32.0, "pts": 20.0, "reb": 10.0, "ast": 0.0, "stl": 0.0, "blk": 0.0, "fg3m": 0.0, "tov": 0.0},
+        {"game_id": "w5_f1", "game_date": "2026-11-18", "season": 2026, "player_id": "p_fa", "player_name": "Waiver Spark", "player_key": "waiver spark", "team": "MIA", "opponent": "TOR", "home": 1.0, "minutes": 34.0, "pts": 30.0, "reb": 6.0, "ast": 8.0, "stl": 0.0, "blk": 0.0, "fg3m": 0.0, "tov": 0.0},
+    ])
+    hist_df = pd.DataFrame(rows)
+    weekly_records = [
+        {"season": "2026", "week": 4, "roster_id": 1, "manager": "TeamOne", "matchup_id": 1, "points": 30.0, "opp_points": 35.0, "h2h_win": 0.0, "starters": ["p_star", "p_bust"], "starters_points": [20.0, 10.0], "players": ["p_star", "p_bust", "p_bench"]},
+        {"season": "2026", "week": 4, "roster_id": 2, "manager": "TeamTwo", "matchup_id": 1, "points": 35.0, "opp_points": 30.0, "h2h_win": 1.0, "starters": ["p_opp"], "starters_points": [35.0], "players": ["p_opp"]},
+        {"season": "2026", "week": 5, "roster_id": 1, "manager": "TeamOne", "matchup_id": 1, "points": 48.0, "opp_points": 30.0, "h2h_win": 1.0, "starters": ["p_star", "p_bust"], "starters_points": [42.0, 6.0], "players": ["p_star", "p_bust", "p_bench"]},
+        {"season": "2026", "week": 5, "roster_id": 2, "manager": "TeamTwo", "matchup_id": 1, "points": 30.0, "opp_points": 48.0, "h2h_win": 0.0, "starters": ["p_opp"], "starters_points": [30.0], "players": ["p_opp"]},
+    ]
+
+    recap = build_weekly_recap(
+        snapshot=snap,
+        history_df=hist_df,
+        weekly_records=weekly_records,
+        target_week=5,
+        week_start="2026-11-16",
+        week_end="2026-11-22",
+    )
+    assert recap["is_final"] is True
+    assert recap["player_scoreboard"]["top_fpts"][0]["player_name"] == "Alpha Star"
+    assert recap["player_scoreboard"]["top_fpts"][0]["peak_fpts"] == 54.0  # dynamic scoring: 40+8+6
+    assert recap["player_scoreboard"]["top_locked"][0]["player_name"] == "Alpha Star"
+    assert recap["player_scoreboard"]["top_locked"][0]["locked_fpts"] == 42.0
+    assert recap["player_scoreboard"]["top_locked"][0]["is_confirmed_lock"] is True
+    assert recap["player_scoreboard"]["most_improved"][0]["player_name"] == "Waiver Spark"  # 44 vs 14 (+30)
+    assert recap["player_scoreboard"]["worst_starters"][0]["player_name"] == "Cold Guard"  # 6 vs 22 (-16)
+    assert any(r["player_name"] == "Bench Boom" for r in recap["player_scoreboard"]["bench_and_fa"])
+    assert any(r["player_name"] == "Waiver Spark" for r in recap["player_scoreboard"]["bench_and_fa"])
+
+    t1_rec = next(t for t in recap["team_recap"] if t["roster_id"] == 1)
+    # Starter oracle = 54 (Alpha) + 6 (Cold) = 60.0; Full-roster slot-constrained (PG, C) with Bench Boom (36 PG) cannot exceed 54+6 since C slot empty -> 60.0
+    assert t1_rec["starter_oracle"] == 60.0
+    assert t1_rec["pts_left"] == 12.0
+    assert t1_rec["delta_vs_prev_week"] == 18.0
+    assert recap["season_highs"]["top_games"][0]["fpts"] == 54.0
+    assert recap["season_highs"]["top_locked"][0]["locked_fpts"] == 42.0
+    assert recap["season_highs"]["top_teams"][0]["points"] == 48.0
+    assert "Week 5 Recap" in recap["share_text"]
+    assert len(recap["awards"]["player_spotlights"]) >= 5
+    assert len(recap["awards"]["team_awards"]) >= 5
+
+    # API test: GET /api/league/recap returns 200 and strictly valid JSON (no NaN/Inf)
+    srv.clear_caches()
+    monkeypatch.setattr(srv, "_load_snapshot_bundles", lambda cfg, wk: (snap, pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), "2026-11-16", "2026-11-22"))
+    monkeypatch.setattr(srv, "_load_logs_cached", lambda cfg: hist_df)
+    monkeypatch.setattr(srv, "_load_manager_history_cached", lambda cfg: weekly_records)
+    client = TestClient(srv.create_app(firebase_config=srv.FirebaseRuntimeConfig(enabled=False)))
+    r = client.get("/api/league/recap?league_id=L_RC&week=5")
+    assert r.status_code == 200
+    parsed = json.loads(r.text, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(f"Bad JSON constant: {c}")))
+    assert parsed["week"] == 5 and parsed["player_scoreboard"]["top_fpts"][0]["peak_fpts"] == 54.0
+
