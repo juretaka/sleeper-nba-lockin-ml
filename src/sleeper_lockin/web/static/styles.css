@@ -7203,6 +7203,9 @@ body.tab-gameday #top-win-pill {
 }
 .ck-sheet-dialog.is-dragging {
   transition: none !important;
+  user-select: none;
+  -webkit-user-select: none;
+  will-change: transform;
 }
 .ck-sheet-dialog.is-dragging .ck-sheet-handle-bar {
   cursor: grabbing;

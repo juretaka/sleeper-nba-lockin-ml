@@ -3877,6 +3877,28 @@
     dlg.removeAttribute("data-closing");
   }
 
+  function _isSheetAtScrollTop(dlg, target) {
+    if ((dlg.scrollTop || 0) > 1) return false;
+    let el = target instanceof Element ? target : null;
+    while (el && el !== dlg) {
+      if ((el.scrollTop || 0) > 1) {
+        const oy = window.getComputedStyle(el).overflowY;
+        if ((oy === "auto" || oy === "scroll" || oy === "overlay") && el.scrollHeight > el.clientHeight + 1) {
+          return false;
+        }
+      }
+      el = el.parentElement;
+    }
+    return true;
+  }
+
+  function _isDragExcludedControl(target) {
+    return Boolean(
+      target instanceof Element &&
+      target.closest('input, textarea, select, [contenteditable="true"], .pc-stage')
+    );
+  }
+
   const _wiredSheetIds = new Set();
   function _wireSheetDialog(dlgId) {
     if (_wiredSheetIds.has(dlgId)) return;
@@ -3908,91 +3930,26 @@
       });
     }
 
-    // Swipe / drag down to dismiss (handle, hero band, sticky sheet header, or top of scrolled sheet)
-    let tracking = false;
-    let dragging = false;
-    let activePointerId = null;
-    let startX = 0;
-    let startY = 0;
-    let startTime = 0;
-    let startedOnGrip = false;
-    let lastDy = 0;
+    let suppressClickUntil = 0;
+    dlg.addEventListener("click", (e) => {
+      if (suppressClickUntil > performance.now()) {
+        suppressClickUntil = 0;
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
 
-    const resetGesture = () => {
-      tracking = false;
-      dragging = false;
-      activePointerId = null;
-      lastDy = 0;
+    const applyDragOffset = (offsetPx) => {
+      const clamped = Math.max(0, offsetPx);
+      dlg.style.transform = `translateY(${clamped.toFixed(1)}px)`;
+      const fade = Math.max(0.25, 1 - clamped / 260);
+      dlg.style.setProperty("--sheet-drag-fade", fade.toFixed(3));
     };
 
-    dlg.addEventListener("pointerdown", (e) => {
-      if (!dlg.open || dlg.hasAttribute("data-closing")) return;
-      if (e.isPrimary === false || (e.pointerType === "mouse" && e.button !== 0)) return;
-      const target = e.target;
-      if (!(target instanceof Element)) return;
-      if (target.closest("button, a, select, input, textarea, summary, .ck-stair-hit, .pc-stage")) return;
-      const r = dlg.getBoundingClientRect();
-      if (e.clientY < r.top || e.clientY > r.bottom) return;
-
-      startedOnGrip = Boolean(target.closest(".ck-sheet-handle-bar, .ck-hero-band, .ck-sheet-hdr"));
-      if (!startedOnGrip && dlg.scrollTop > 1) return;
-
-      tracking = true;
-      dragging = false;
-      activePointerId = e.pointerId;
-      startX = e.clientX;
-      startY = e.clientY;
-      startTime = performance.now();
-      lastDy = 0;
-    });
-
-    dlg.addEventListener("pointermove", (e) => {
-      if (!tracking || e.pointerId !== activePointerId) return;
-      const dx = e.clientX - startX;
-      const dy = e.clientY - startY;
-      lastDy = dy;
-
-      if (!dragging) {
-        if (dy < -8 && !startedOnGrip) {
-          resetGesture();
-          return;
-        }
-        if (dy > 8 && Math.abs(dy) > Math.abs(dx) * 1.15) {
-          if (!startedOnGrip && dlg.scrollTop > 1) {
-            resetGesture();
-            return;
-          }
-          dragging = true;
-          dlg.classList.remove("is-snap-back");
-          dlg.classList.add("is-dragging");
-          try { dlg.setPointerCapture(e.pointerId); } catch (_) {}
-        } else {
-          return;
-        }
-      }
-
-      if (dragging) {
-        if (e.cancelable) e.preventDefault();
-        const offsetY = dy >= 0 ? dy : dy * 0.18;
-        const clamped = Math.max(0, offsetY);
-        dlg.style.transform = `translateY(${clamped.toFixed(1)}px)`;
-        const fade = Math.max(0.25, 1 - clamped / 260);
-        dlg.style.setProperty("--sheet-drag-fade", fade.toFixed(3));
-      }
-    });
-
-    const finishDrag = (e) => {
-      if (!tracking || (activePointerId != null && e.pointerId !== activePointerId)) return;
-      const wasDragging = dragging;
-      const dy = lastDy;
-      const elapsed = Math.max(16, performance.now() - startTime);
-      const vy = dy / elapsed;
-      const dismissThreshold = Math.min(125, (dlg.offsetHeight || 500) * 0.24);
-      resetGesture();
-      if (!wasDragging) return;
-
+    const settleDrag = (offsetPx, velocityPxPerMs) => {
+      const dismissThreshold = Math.min(125, (dlg.offsetHeight || 500) * 0.22);
       dlg.classList.remove("is-dragging");
-      if (dy > dismissThreshold || (dy > 36 && vy > 0.45)) {
+      if (offsetPx > dismissThreshold || (offsetPx > 32 && velocityPxPerMs > 0.42)) {
         const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
         if (reduced) {
           _resetSheetDragStyles(dlg);
@@ -4015,6 +3972,231 @@
         dlg.style.removeProperty("--sheet-drag-fade");
         setTimeout(() => dlg.classList.remove("is-snap-back"), 220);
       }
+    };
+
+    // Dedicated Touch Events path so pulling down from anywhere in the sheet body works smoothly
+    // even over buttons/cards and when transitioning seamlessly out of scrolling back to top.
+    let touchId = null;
+    let tStartX = 0;
+    let tStartY = 0;
+    let tPrevY = 0;
+    let tPrevTime = 0;
+    let tStartTarget = null;
+    let tStartedOnGrip = false;
+    let tMode = "idle"; // "idle" | "undecided" | "scroll" | "horizontal" | "drag"
+    let tDragAnchorY = 0;
+    let tDragOffset = 0;
+    let tRecentVy = 0;
+
+    const resetTouch = () => {
+      touchId = null;
+      tStartTarget = null;
+      tStartedOnGrip = false;
+      tMode = "idle";
+      tDragOffset = 0;
+      tRecentVy = 0;
+    };
+
+    const findTouch = (touchList, id) => {
+      for (let i = 0; i < touchList.length; i++) {
+        if (touchList[i].identifier === id) return touchList[i];
+      }
+      return null;
+    };
+
+    dlg.addEventListener("touchstart", (e) => {
+      if (!dlg.open || dlg.hasAttribute("data-closing") || e.touches.length !== 1) return;
+      if (_isDragExcludedControl(e.target)) return;
+      const t = e.touches[0];
+      const r = dlg.getBoundingClientRect();
+      if (t.clientY < r.top || t.clientY > r.bottom) return;
+
+      touchId = t.identifier;
+      tStartX = t.clientX;
+      tStartY = t.clientY;
+      tPrevY = t.clientY;
+      tPrevTime = performance.now();
+      tStartTarget = e.target;
+      tStartedOnGrip = Boolean(
+        e.target instanceof Element &&
+        e.target.closest(".ck-sheet-handle-bar, .ck-hero-band, .ck-sheet-hdr")
+      );
+      tMode = "undecided";
+      tDragAnchorY = t.clientY;
+      tDragOffset = 0;
+      tRecentVy = 0;
+    }, { passive: true });
+
+    dlg.addEventListener("touchmove", (e) => {
+      if (touchId == null) return;
+      if (e.touches.length > 1) {
+        const wasDrag = tMode === "drag";
+        const offset = tDragOffset;
+        const vy = tRecentVy;
+        resetTouch();
+        if (wasDrag) settleDrag(offset, vy);
+        return;
+      }
+      const t = findTouch(e.touches, touchId);
+      if (!t) return;
+
+      const dx = t.clientX - tStartX;
+      const dy = t.clientY - tStartY;
+      const stepDy = t.clientY - tPrevY;
+      const now = performance.now();
+      const dt = Math.max(8, now - tPrevTime);
+      const instVy = stepDy / dt;
+      tRecentVy = tRecentVy * 0.45 + instVy * 0.55;
+
+      if (tMode === "undecided") {
+        if (Math.abs(dx) < 6 && Math.abs(dy) < 6) {
+          tPrevY = t.clientY;
+          tPrevTime = now;
+          return;
+        }
+        if (Math.abs(dx) > Math.abs(dy) * 1.15) {
+          tMode = "horizontal";
+        } else if (dy > 0 && (tStartedOnGrip || _isSheetAtScrollTop(dlg, tStartTarget))) {
+          tMode = "drag";
+          tDragAnchorY = t.clientY;
+          dlg.classList.remove("is-snap-back");
+          dlg.classList.add("is-dragging");
+          if (e.cancelable) e.preventDefault();
+        } else {
+          tMode = "scroll";
+        }
+      } else if (tMode === "scroll") {
+        if (stepDy > 0 && _isSheetAtScrollTop(dlg, tStartTarget) && e.cancelable) {
+          tMode = "drag";
+          tDragAnchorY = t.clientY;
+          dlg.classList.remove("is-snap-back");
+          dlg.classList.add("is-dragging");
+          e.preventDefault();
+        }
+      } else if (tMode === "drag") {
+        if (e.cancelable) e.preventDefault();
+        tDragOffset = Math.max(0, t.clientY - tDragAnchorY);
+        applyDragOffset(tDragOffset);
+      }
+
+      tPrevY = t.clientY;
+      tPrevTime = now;
+    }, { passive: false });
+
+    const finishTouch = (e) => {
+      if (touchId == null) return;
+      if (e.touches && findTouch(e.touches, touchId)) return;
+      const wasDrag = tMode === "drag";
+      const offset = tDragOffset;
+      const vy = tRecentVy;
+      resetTouch();
+      if (wasDrag) {
+        if (offset > 6) suppressClickUntil = performance.now() + 320;
+        settleDrag(offset, vy);
+      }
+    };
+
+    dlg.addEventListener("touchend", finishTouch, { passive: true });
+    dlg.addEventListener("touchcancel", finishTouch, { passive: true });
+
+    // Mouse / pen Pointer Events path (touch is handled above to avoid conflicts)
+    let tracking = false;
+    let dragging = false;
+    let activePointerId = null;
+    let startX = 0;
+    let startY = 0;
+    let dragAnchorY = 0;
+    let prevY = 0;
+    let prevTime = 0;
+    let startedOnGrip = false;
+    let startTarget = null;
+    let dragOffset = 0;
+    let recentVy = 0;
+
+    const resetGesture = () => {
+      tracking = false;
+      dragging = false;
+      activePointerId = null;
+      startTarget = null;
+      dragOffset = 0;
+      recentVy = 0;
+    };
+
+    dlg.addEventListener("pointerdown", (e) => {
+      if (e.pointerType === "touch") return;
+      if (!dlg.open || dlg.hasAttribute("data-closing")) return;
+      if (e.isPrimary === false || (e.pointerType === "mouse" && e.button !== 0)) return;
+      const target = e.target;
+      if (!(target instanceof Element)) return;
+      if (_isDragExcludedControl(target)) return;
+      const r = dlg.getBoundingClientRect();
+      if (e.clientY < r.top || e.clientY > r.bottom) return;
+
+      startedOnGrip = Boolean(target.closest(".ck-sheet-handle-bar, .ck-hero-band, .ck-sheet-hdr"));
+      if (!startedOnGrip && !_isSheetAtScrollTop(dlg, target)) return;
+
+      tracking = true;
+      dragging = false;
+      activePointerId = e.pointerId;
+      startTarget = target;
+      startX = e.clientX;
+      startY = e.clientY;
+      dragAnchorY = e.clientY;
+      prevY = e.clientY;
+      prevTime = performance.now();
+      dragOffset = 0;
+      recentVy = 0;
+    });
+
+    dlg.addEventListener("pointermove", (e) => {
+      if (!tracking || e.pointerId !== activePointerId) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      const stepDy = e.clientY - prevY;
+      const now = performance.now();
+      const dt = Math.max(8, now - prevTime);
+      recentVy = recentVy * 0.45 + (stepDy / dt) * 0.55;
+
+      if (!dragging) {
+        if (dy < -8 && !startedOnGrip) {
+          resetGesture();
+          return;
+        }
+        if (dy > 8 && Math.abs(dy) > Math.abs(dx) * 1.25) {
+          if (!startedOnGrip && !_isSheetAtScrollTop(dlg, startTarget)) {
+            resetGesture();
+            return;
+          }
+          dragging = true;
+          dragAnchorY = e.clientY;
+          dlg.classList.remove("is-snap-back");
+          dlg.classList.add("is-dragging");
+          try { dlg.setPointerCapture(e.pointerId); } catch (_) {}
+        } else {
+          prevY = e.clientY;
+          prevTime = now;
+          return;
+        }
+      }
+
+      if (dragging) {
+        if (e.cancelable) e.preventDefault();
+        dragOffset = Math.max(0, e.clientY - dragAnchorY);
+        applyDragOffset(dragOffset);
+      }
+      prevY = e.clientY;
+      prevTime = now;
+    });
+
+    const finishDrag = (e) => {
+      if (!tracking || (activePointerId != null && e.pointerId !== activePointerId)) return;
+      const wasDragging = dragging;
+      const offset = dragOffset;
+      const vy = recentVy;
+      resetGesture();
+      if (!wasDragging) return;
+      if (offset > 6) suppressClickUntil = performance.now() + 320;
+      settleDrag(offset, vy);
     };
 
     dlg.addEventListener("pointerup", finishDrag);
