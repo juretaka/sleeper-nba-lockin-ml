@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./static/styles.css?v=0.14.0" />
+  <link rel="stylesheet" href="./static/styles.css?v=0.16.0" />
 </head>
 <body>
   <div id="app-shell" class="app-shell">
@@ -152,13 +152,15 @@
           <div id="view-trade" class="hub-panel"></div>
         </section>
 
-        <!-- Hub 3: League (Scoreboard | Power & Playoffs) -->
+        <!-- Hub 3: League (Scoreboard | Weekly Recap | Power & Playoffs) -->
         <section id="hub-league" class="tab-view hub-shell" aria-label="League hub">
           <div class="hub-subbar" role="tablist" aria-label="League sections">
             <button type="button" class="hub-subtab" role="tab" aria-selected="true" data-hub="league" data-sub="matchups">Scoreboard</button>
+            <button type="button" class="hub-subtab" role="tab" aria-selected="false" tabindex="-1" data-hub="league" data-sub="recap">Weekly Recap</button>
             <button type="button" class="hub-subtab" role="tab" aria-selected="false" tabindex="-1" data-hub="league" data-sub="rankings">Power &amp; Playoffs</button>
           </div>
           <div id="view-matchups" class="hub-panel active"></div>
+          <div id="view-recap" class="hub-panel"></div>
           <div id="view-rankings" class="hub-panel"></div>
         </section>
 
@@ -285,9 +287,9 @@
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script>window.LOCKIN_STATIC_MODE = true;</script>
-  <script src="./static/tables.js?v=0.14.0" defer></script>
-  <script src="./static/charts.js?v=0.14.0" defer></script>
-  <script src="./static/auth.js?v=0.14.0" defer></script>
-  <script src="./static/app.js?v=0.14.0" defer></script>
+  <script src="./static/tables.js?v=0.16.0" defer></script>
+  <script src="./static/charts.js?v=0.16.0" defer></script>
+  <script src="./static/auth.js?v=0.16.0" defer></script>
+  <script src="./static/app.js?v=0.16.0" defer></script>
 </body>
 </html>
